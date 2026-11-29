@@ -19,4 +19,21 @@ public sealed class AgentConversationRulesTests
         AgentConversationRules.SameConstraints(state with { DishOffered = true }, state).Should().BeTrue();
         AgentConversationRules.SameConstraints(state with { BudgetAmount = (state.BudgetAmount ?? 0) + 1 }, state).Should().BeFalse();
     }
+
+    // TEST-02: What a suggestion turn remembers (shown dishes, branch question, budget offer) is not a constraint, so a draft stays savable after it.
+    /// <summary>Replan, then "gợi ý các món ở Hồ Gươm", then save: the suggestion must not make the draft uncommittable.</summary>
+    [Fact]
+    public void SameConstraints_SuggestionMemory_IsIgnored()
+    {
+        // STEP-01: Get state from AgentTestData.State.
+        var state = AgentTestData.State();
+
+        // STEP-02: Assert AgentConversationRules.SameConstraints() ignores the remembered suggestion values.
+        AgentConversationRules.SameConstraints(state with
+        {
+            OfferedDishes = [new(615, "Sushi cá hồi", 23, "OMA Nhà Hàng Nhật Bản")],
+            CatalogChoices = ["GÀ"],
+            BudgetOffer = 900000m
+        }, state).Should().BeTrue();
+    }
 }

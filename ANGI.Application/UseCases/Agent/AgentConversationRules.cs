@@ -75,7 +75,10 @@ public static class AgentConversationRules
         DayAreas = state.DayAreas is { Length: > 0 } areas ? areas.OrderBy(x => x.DayNumber).Select(x => x with { Latitude = Number(x.Latitude)!.Value,
             Longitude = Number(x.Longitude)!.Value, RadiusKm = Number(x.RadiusKm)!.Value }).ToArray() : null,
         PendingDayArea = null, NamedAreaLabel = null, WidenedMeals = null, PendingStateChange = null, PendingPlanningRequest = null, PendingSave = null, DishOffered = null, PlanningIntake = null, SourceRoadmapUpdatedAt = null, HistoryStartSequence = null, TranscriptStartSequence = null, LastSuggestion = null, OfferedLists = null,
-        ReplacedDishNames = null
+        ReplacedDishNames = null,
+        // Backend-owned memory of what the chat showed (a dish suggestion, a branch question, a budget offer) is no trip constraint:
+        // "gợi ý các món ở Hồ Gươm" after a replan must not stop the user saving the plan on the card.
+        OfferedDishes = null, CatalogChoices = null, BudgetOffer = null
     };
 
     /// <summary>Removes insignificant decimal scale while preserving the exact numeric value.</summary>
