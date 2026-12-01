@@ -727,9 +727,9 @@ public sealed class AgentToolExecutor(IDishRepository dishes, ITagRepository tag
             // is pointed back to its tag (compared with catalog tag names, not with the user's wording: conversation 20 searched "đồ uống" as a dish).
             if (op.Op is not ("add" or "replace" or "remove"))
                 return ArgumentError(context, $"ops[{index}]: op là add, replace hoặc remove.");
-            if (op.Op == "add" && !(named == 1 || named == 0 && wish is not null) || op.Op == "replace" && named > 1 || op.Op == "remove" && (named > 0 || wish is not null) ||
-                wish?.Length > MaxPlaceName * 2)
-                return ArgumentError(context, $"ops[{index}]: add điền đúng một trong dishId, dishName, kindTagIds; replace điền tối đa một (để trống là đổi sang món khác); remove không điền món.");
+            if (op.Op == "add" && !(named == 1 || named == 0 && wish is not null) || op.Op == "replace" && named > 1 || op.Op == "remove" && (named > 1 || wish is not null) ||
+                op.Whole && (op.Op != "remove" || named > 0 || op.TargetItemKey is not null) || wish?.Length > MaxPlaceName * 2)
+                return ArgumentError(context, $"ops[{index}]: add điền đúng một trong dishId, dishName, kindTagIds; replace điền tối đa một (để trống là đổi sang món khác); remove điền tối đa một để chỉ món cần bỏ, hoặc whole=true để bỏ cả bữa/cả ngày (khi đó không điền món).");
             if (kind.Any(id => !tagIds.Contains(id)))
                 return ArgumentError(context, $"ops[{index}]: kindTagIds chỉ dùng ID có trong catalogTags.");
             if (name is not null && catalogTags.FirstOrDefault(tag => AgentScopedPlanning.Normalize(tag.Name) == AgentScopedPlanning.Normalize(name)) is { } asTag)
@@ -739,30 +739,21 @@ public sealed class AgentToolExecutor(IDishRepository dishes, ITagRepository tag
                 return ArgumentError(context, $"ops[{index}]: targetItemKey chỉ dùng cho replace/remove và phải là itemKey có trong source.items.");
             if (op.MealSlot is not null && !AgentStateValidator.Meals.Contains(op.MealSlot) || op.DayNumber is { } given && (given < 1 || given > state.NumDays))
                 return ArgumentError(context, $"ops[{index}]: dayNumber phải trong 1–{state.NumDays}, mealSlot là breakfast, lunch, dinner, snack hoặc late_night.");
-            // A meal removed with no day ("bỏ bữa trưa toàn chuyến") goes from every day.
-            if (op.Op == "remove" && target is null && op.DayNumber is null && op.MealSlot is { } everyDay)
-            {
-                var all = source.Items.Where(item => item.MealSlot == everyDay).ToArray();
-                if (all.Length == 0) { waiting = true; results.Add(new { op = index, status = "nothing_there", mealSlot = everyDay }); continue; }
-                foreach (var item in all.Where(item => touched.Add(item.ItemKey))) changes.Add(new AgentChange("remove", item.ItemKey, null));
-                results.Add(new { op = index, status = "ready", removed = all.Select(item => new { item.ItemKey, item.DayNumber, item.MealSlot, item.DishName }).ToArray() });
-                continue;
-            }
-            // STEP-03: Read the day; a longer trip with no day named is asked, never guessed.
-            short? day = target?.DayNumber ?? op.DayNumber ?? (state.NumDays == 1 ? (short)1 : null);
-            if (day is not { } dayNumber) { waiting = true; results.Add(new { op = index, status = "needs_day", numDays = state.NumDays }); continue; }
-            var dayMeals = AgentStateValidator.Meals.Where(meal => source.Items.Any(item => item.DayNumber == dayNumber && item.MealSlot == meal)).ToArray();
-            var mealSlot = target?.MealSlot ?? op.MealSlot;
-            // STEP-04: Remove the dish named by key, every dish of the meal, or every dish of the day.
+            // STEP-03: A removal takes the dish named by key, by name, id or kind, or a whole meal or day only when the model read that (whole=true).
+            // A meal with several dishes and nothing naming one is asked about: "xóa trà đá" sent only as lunch of day 1 took the rice too (review 2026-12-01).
             if (op.Op == "remove")
             {
-                var gone = target is not null ? [target]
-                    : source.Items.Where(item => item.DayNumber == dayNumber && (mealSlot is null || item.MealSlot == mealSlot)).ToArray();
-                if (gone.Length == 0) { waiting = true; results.Add(new { op = index, status = "nothing_there", dayNumber, mealSlot, meals = dayMeals }); continue; }
+                var removal = await RemovalAsync(source, state, op, target, name, kind, ct);
+                if (removal.Gone is not { } gone) { waiting = true; results.Add(new { op = index, status = removal.Status, dayNumber = removal.DayNumber, mealSlot = removal.MealSlot, dishes = removal.Dishes }); continue; }
                 foreach (var item in gone.Where(item => touched.Add(item.ItemKey))) changes.Add(new AgentChange("remove", item.ItemKey, null));
                 results.Add(new { op = index, status = "ready", removed = gone.Select(item => new { item.ItemKey, item.DayNumber, item.MealSlot, item.DishName }).ToArray() });
                 continue;
             }
+            // STEP-04: Read the day; a longer trip with no day named is asked, never guessed.
+            short? day = target?.DayNumber ?? op.DayNumber ?? (state.NumDays == 1 ? (short)1 : null);
+            if (day is not { } dayNumber) { waiting = true; results.Add(new { op = index, status = "needs_day", numDays = state.NumDays }); continue; }
+            var dayMeals = AgentStateValidator.Meals.Where(meal => source.Items.Any(item => item.DayNumber == dayNumber && item.MealSlot == meal)).ToArray();
+            var mealSlot = target?.MealSlot ?? op.MealSlot;
             // STEP-05: A replacement needs one dish to replace: the key, or the meal's only dish. Several dishes in the meal are asked about.
             if (op.Op == "replace" && target is null)
             {
@@ -865,6 +856,40 @@ public sealed class AgentToolExecutor(IDishRepository dishes, ITagRepository tag
     }
 
     /// <summary>True when the dish carries the main-dish tag (or no catalog row says otherwise); drinks, desserts and sides are not main.</summary>
+    /// <summary>What one remove op takes out, or why nothing yet: the dish it points at, a whole meal or day only with whole=true, and otherwise the only
+    /// dish there. Several candidates are listed for the user to pick instead of all going (the same dish on two days too, unless whole).</summary>
+    private async Task<AgentRemoval> RemovalAsync(AgentSnapshot source, AgentState state, AgentEditOp op, AgentItem? target, string? name, int[] kind, CancellationToken ct)
+    {
+        if (target is not null) return new("ready", [target]);
+        short? day = op.DayNumber ?? (state.NumDays == 1 ? (short)1 : null);
+        var scope = source.Items.Where(item => (day is null || item.DayNumber == day) && (op.MealSlot is null || item.MealSlot == op.MealSlot)).ToArray();
+        static object[] List(IEnumerable<AgentItem> items) => items.Select(item => (object)new { item.ItemKey, item.DishName, item.DayNumber, item.MealSlot }).ToArray();
+        if (op.DishId is null && name is null && kind.Length == 0)
+        {
+            // Nothing names a dish: a meal on every day or a day needs whole=true; a longer trip with neither day nor meal is asked.
+            if (day is null && op.MealSlot is null) return new("needs_day", null, day, op.MealSlot);
+            if (scope.Length == 0) return new("nothing_there", null, day, op.MealSlot);
+            return op.Whole || scope.Length == 1 ? new("ready", scope) : new("needs_target", null, day, op.MealSlot, List(scope));
+        }
+        // A dish named by id, by name (the catalog name contains it, accents ignored) or by kind (one of the tags), looked up in the catalog because a plan
+        // item may carry no name.
+        var cards = (await dishes.GetCardDishesAsync([.. scope.Select(item => item.DishId).Distinct()], ct)).ToDictionary(card => card.Id);
+        static string? Folded(string? text) => string.IsNullOrWhiteSpace(text) ? null
+            : string.Join(' ', Places.AgentPlaceResolver.Fold(text.Normalize(System.Text.NormalizationForm.FormC)).Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
+        var wanted = Folded(name);
+        var matches = scope.Where(item => op.DishId is { } id ? item.DishId == id
+            : cards.TryGetValue(item.DishId, out var card) && (wanted is not null
+                ? Folded(card.Name) is { } known && (known.Contains(wanted, StringComparison.Ordinal) || wanted.Contains(known, StringComparison.Ordinal))
+                : card.DishTags.Any(tag => kind.Contains(tag.TagId)))).ToArray();
+        if (matches.Length == 0) return new("nothing_there", null, day, op.MealSlot, List(scope.Take(MaxRemovalChoices)));
+        return matches.Length == 1 || op.Whole ? new("ready", matches) : new("needs_target", null, day, op.MealSlot, List(matches.Take(MaxRemovalChoices)));
+    }
+
+    // Dishes listed back when a removal is asked about: enough for a meal or a day, short enough for the reply.
+    private const int MaxRemovalChoices = 12;
+
+    private sealed record AgentRemoval(string Status, AgentItem[]? Gone, short? DayNumber = null, string? MealSlot = null, object[]? Dishes = null);
+
     private async Task<bool> IsMainAsync(int dishId, CancellationToken ct) =>
         (await dishes.GetCardDishesAsync([dishId], ct)).FirstOrDefault(dish => dish.Id == dishId) is not { } card ||
         card.DishTags.Any(tag => tag.Tag?.Code == AgentScopedPlanning.MainTagCode) || card.DishTags.All(tag => tag.Tag?.TagType != ANGI.Domain.Enums.TagType.Category);
@@ -2011,7 +2036,7 @@ public sealed record AgentEditInput(AgentEditOp[]? Ops = null);
 /// of a dish id, a dish name or a kind of dish as catalog tags.
 /// </summary>
 public sealed record AgentEditOp(string Op = "add", short? DayNumber = null, string? MealSlot = null, string? TargetItemKey = null, int? DishId = null,
-    string? DishName = null, int[]? KindTagIds = null, string? Wish = null);
+    string? DishName = null, int[]? KindTagIds = null, string? Wish = null, bool Whole = false);
 
 /// <summary>Allowlisted recommendation arguments; caller identity is deliberately absent.</summary>
 public sealed record AgentRecommendationInput(AgentState? State = null, string? Province = null, string Scope = "full",

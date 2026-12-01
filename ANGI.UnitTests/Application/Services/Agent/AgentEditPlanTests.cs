@@ -91,14 +91,18 @@ public sealed class AgentEditPlanTests
     }
 
     // TEST-04: An op's shape is checked, and only a plan can be edited.
-    /// <summary>A double target, a dish on a removal and a chat with no plan are sent back to the model.</summary>
+    /// <summary>A double target, a removal naming two dishes or a dish beside whole=true, whole on an addition and a chat with no plan are sent back to the model.</summary>
     [Fact]
     public async Task BadOps_AreSentBack()
     {
         var (tools, context) = Setup();
         (await tools.ExecuteAsync(context, Call(new AgentEditOp("add", DayNumber: 1, MealSlot: "lunch", DishId: 6, KindTagIds: [40])), CancellationToken.None))
             .GetProperty("status").GetString().Should().Be("invalid_arguments");
-        (await tools.ExecuteAsync(context, Call(new AgentEditOp("remove", DayNumber: 1, MealSlot: "lunch", DishId: 6)), CancellationToken.None))
+        (await tools.ExecuteAsync(context, Call(new AgentEditOp("remove", DayNumber: 1, MealSlot: "lunch", DishId: 6, DishName: "Cơm thố")), CancellationToken.None))
+            .GetProperty("status").GetString().Should().Be("invalid_arguments");
+        (await tools.ExecuteAsync(context, Call(new AgentEditOp("remove", DayNumber: 1, MealSlot: "lunch", DishName: "Trà đá", Whole: true)), CancellationToken.None))
+            .GetProperty("status").GetString().Should().Be("invalid_arguments");
+        (await tools.ExecuteAsync(context, Call(new AgentEditOp("add", DayNumber: 1, MealSlot: "lunch", DishId: 6, Whole: true)), CancellationToken.None))
             .GetProperty("status").GetString().Should().Be("invalid_arguments");
 
         var (noPlanTools, noPlan) = Setup(withPlan: false);
@@ -154,12 +158,54 @@ public sealed class AgentEditPlanTests
 
         await tools.ExecuteAsync(context, Call(new AgentEditOp("remove", TargetItemKey: "l2")), CancellationToken.None);
         context.PreparedChanges!.Select(change => change.TargetItemKey).Should().Equal("l2");
-        await tools.ExecuteAsync(context, Call(new AgentEditOp("remove", DayNumber: 1, MealSlot: "lunch")), CancellationToken.None);
+        await tools.ExecuteAsync(context, Call(new AgentEditOp("remove", DayNumber: 1, MealSlot: "lunch", Whole: true)), CancellationToken.None);
         context.PreparedChanges!.Select(change => change.TargetItemKey).Should().BeEquivalentTo(new[] { "l", "l2" });
-        await tools.ExecuteAsync(context, Call(new AgentEditOp("remove", DayNumber: 1)), CancellationToken.None);
+        await tools.ExecuteAsync(context, Call(new AgentEditOp("remove", DayNumber: 1, Whole: true)), CancellationToken.None);
         context.PreparedChanges!.Should().HaveCount(4).And.OnlyContain(change => change.Type == "remove");
-        await tools.ExecuteAsync(context, Call(new AgentEditOp("remove", MealSlot: "dinner")), CancellationToken.None);
+        await tools.ExecuteAsync(context, Call(new AgentEditOp("remove", MealSlot: "dinner", Whole: true)), CancellationToken.None);
         context.PreparedChanges!.Select(change => change.TargetItemKey).Should().Equal("d");
+    }
+
+    // TEST-08: "xóa trà đá" read as lunch of day 1 took the rice too (committee review 2026-12-01). A removal that names a dish by name, id or kind takes
+    // only that dish; one that names nothing in a meal of two dishes is asked about instead of emptying the meal.
+    /// <summary>By name, by kind and by id only the drink goes; with nothing named the result is needs_target and nothing changes.</summary>
+    [Fact]
+    public async Task Remove_InMealWithTwoDishes_TakesOnlyTheNamedDish_OrAsks()
+    {
+        var (tools, context) = Setup(extra: AgentTestData.Item(5, "l2", 1, "lunch") with { SortOrder = 1 });
+
+        var byName = await tools.ExecuteAsync(context, Call(new AgentEditOp("remove", DayNumber: 1, MealSlot: "lunch", DishName: "tra da")), CancellationToken.None);
+        byName.GetProperty("status").GetString().Should().Be("ready");
+        context.PreparedChanges!.Select(change => change.TargetItemKey).Should().Equal("l2");
+
+        await tools.ExecuteAsync(context, Call(new AgentEditOp("remove", DayNumber: 1, KindTagIds: [40])), CancellationToken.None);
+        context.PreparedChanges!.Select(change => change.TargetItemKey).Should().Equal("l2");
+
+        await tools.ExecuteAsync(context, Call(new AgentEditOp("remove", DayNumber: 1, MealSlot: "lunch", DishId: 5)), CancellationToken.None);
+        context.PreparedChanges!.Select(change => change.TargetItemKey).Should().Equal("l2");
+
+        var ask = await tools.ExecuteAsync(context, Call(new AgentEditOp("remove", DayNumber: 1, MealSlot: "lunch")), CancellationToken.None);
+        ask.GetProperty("results")[0].GetProperty("status").GetString().Should().Be("needs_target");
+        ask.GetProperty("results")[0].GetProperty("dishes").GetArrayLength().Should().Be(2);
+        context.PreparedChanges.Should().BeNull();
+
+        var missing = await tools.ExecuteAsync(context, Call(new AgentEditOp("remove", DayNumber: 1, MealSlot: "lunch", DishName: "bún chả")), CancellationToken.None);
+        missing.GetProperty("results")[0].GetProperty("status").GetString().Should().Be("nothing_there");
+        context.PreparedChanges.Should().BeNull();
+    }
+
+    // TEST-09: A meal's only dish needs no whole flag, and a dish named with no day is found on the trip.
+    /// <summary>Dinner of day 1 holds one dish and goes; "Trà đá" with no day or meal is the one lunch drink.</summary>
+    [Fact]
+    public async Task Remove_OnlyDishOfMeal_AndNamedDishWithoutDay_AreTaken()
+    {
+        var (tools, context) = Setup(extra: AgentTestData.Item(5, "l2", 1, "lunch") with { SortOrder = 1 });
+
+        await tools.ExecuteAsync(context, Call(new AgentEditOp("remove", DayNumber: 1, MealSlot: "dinner")), CancellationToken.None);
+        context.PreparedChanges!.Select(change => change.TargetItemKey).Should().Equal("d");
+
+        await tools.ExecuteAsync(context, Call(new AgentEditOp("remove", DishName: "Trà đá")), CancellationToken.None);
+        context.PreparedChanges!.Select(change => change.TargetItemKey).Should().Equal("l2");
     }
 
     /// <summary>A two-day trip with breakfast 1, lunch 2 (a main dish) and dinner 3 on day 1; dish 5 is a drink, dish 6 a main dish serving lunch and dinner.</summary>
@@ -185,6 +231,6 @@ public sealed class AgentEditPlanTests
     /// <summary>Serializes the strict edit_plan call: every op field present, kindTagIds an empty array when unused.</summary>
     private static AgentToolCall Call(params AgentEditOp[] ops) => new("e", "edit_plan", JsonSerializer.SerializeToElement(new
     {
-        ops = ops.Select(op => new { op = op.Op, targetItemKey = op.TargetItemKey, dayNumber = op.DayNumber, mealSlot = op.MealSlot, dishId = op.DishId, dishName = op.DishName, kindTagIds = op.KindTagIds ?? [], wish = op.Wish })
+        ops = ops.Select(op => new { op = op.Op, targetItemKey = op.TargetItemKey, dayNumber = op.DayNumber, mealSlot = op.MealSlot, dishId = op.DishId, dishName = op.DishName, kindTagIds = op.KindTagIds ?? [], wish = op.Wish, whole = op.Whole })
     }));
 }
