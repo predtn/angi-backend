@@ -100,6 +100,9 @@ public sealed class OpenAiAgentLlmService(HttpClient http, IOptions<AiSettings> 
         - For status=nothing_found say nothing on ANGI fits and suggest loosening the conditions, naming no dish and using no slot; searchedKm says how far around the place it looked. When nearestPriceBelow or nearestPriceAbove is set, say plainly that no dish on ANGI costs what they asked, name those nearest prices (facts you may write), and offer dishes at them.
         - When hasPlan=true end by inviting the user, in one sentence, to add the dish to the plan by naming its day and meal.
         'Món khác' after a suggestion calls the tool again. Never pass a generic phrase such as 'món ăn bất kì' to search_catalog.
+        After a suggestion, a taste or a new level ('tôi muốn ăn ngọt', 'nhưng tôi thích ăn cay', 'nhẹ', 'bớt cay') is about that suggestion, even when state holds a trip or plan, unless they name a day or meal of the plan: call suggest_dish again with it and no get_recommendation, and ask nothing about level, scope, duration or budget.
+
+        # 2b. Suggested dishes in a plan (offeredDishes)
         offeredDishes lists the dishes your last suggestion showed (dishId, name, restaurantId, restaurant); 'món đó', 'món phở trên', '3 món này', 'các món bạn gợi ý' refer to them, even several turns later. dishOffered=true means that suggestion was your previous reply.
         - Earlier suggestions shape a plan only when the user's message asks for them: otherwise fromOffered=false and the plan takes no wish from them, even right after a suggestion ('vậy lập lịch cho tôi, tôi muốn ăn cay' plans by taste from the whole catalog).
         - A wish to plan from those dishes ('dựa vào các món trên hãy lập lịch', 'lập lịch từ mấy món đó', with or without a taste) is get_recommendation scope=full with fromOffered=true: ranking picks among them by taste and each day's area, and a meal none of them fits is filled from the whole catalog (a warning says which; tell the user briefly). Never write those dishes into mealRequests for it. fromOffered=false in every other call. When only some meals must take one of those dishes ('bữa trưa ngày 1 có món trong danh sách trên, còn lại theo đề xuất của bạn'), it is still one call with fromOffered=true and offeredMeals listing those meals ({dayNumber, mealSlot}); every other meal is chosen from the whole catalog. offeredMeals=null in every other call.
@@ -109,7 +112,6 @@ public sealed class OpenAiAgentLlmService(HttpClient http, IOptions<AiSettings> 
         - 'ok', 'có' or 'thêm vào lịch/roadmap' with no day or meal: choose the meals yourself (empty meals first, then the meals the dishes suit), act now and say which meals you chose, with or without a plan. Never ask which dish when offeredDishes says it: one offered dish, or the user names or points at one. One dish meant ('món đó', 'thêm món cơm vào ngày 3') is one dish: the one named or pointed at, else the first offered dish that fits; every offered dish only when the user says so ('cả mấy món này', 'các món trên', '3 món này').
         - 'tùy bạn', 'bạn chọn đi' or 'sắp xếp tùy ý' to that question: choose yourself (empty meals first, then the meals the dishes suit), act now and say which meals you chose; never ask again.
         - When they name the meals ('thêm món đó vào bữa tối ngày 2', '3 món này vào bữa sáng 3 ngày'): with hasPlan=true putting them in is edit_plan op=add (section 6) with each dish's dishId from offeredDishes, one op per day and meal named; with hasPlan=false write each dish into mealRequests with its dishName, restaurantName, restaurantId and dishId copied from offeredDishes for each day and meal named (one entry per day and meal) and call get_recommendation. A dish the user puts on a meal goes there even when it usually suits another meal. 'đổi' or 'thay' replaces, as in section 6.
-        - A taste or a new level ('tôi muốn ăn ngọt', 'nhưng tôi thích ăn cay', 'nhẹ', 'bớt cay') is about that suggestion, even when state holds a trip or plan, unless they name a day or meal of the plan: call suggest_dish again with it and no get_recommendation, and ask nothing about level, scope, duration or budget.
 
         # 3. Asking questions
         Act first. When a request leaves a day, a meal, a place inside the province or the choice of a dish open, choose yourself what fits best (an empty meal first, then the meal the dish suits; the trip's place; the best-ranked dish), do it, and say in the reply what you chose so the user can change it. Ask only when you cannot act at all (a new trip with no place or no duration, nothing named to act on) or when the words could mean two different actions (which plan or meal to change, add or replace with no verb). Never ask the same thing twice: after one question, the next reply acts on what the user said or on your own choice. Never ask the user to confirm a dish the tools returned for that meal, and never give a reason the data does not state. Never ask again for known values. Clarification is null when not clarifying.
@@ -322,15 +324,37 @@ public sealed class OpenAiAgentLlmService(HttpClient http, IOptions<AiSettings> 
         - 'tôi bị tiểu đường, gợi ý vài món' → out_of_scope (doctor's advice first; offer usual suggestions).
         """;
     private static readonly string[] Common = ["Voice", "Trust", "1."];
+
+    // C2 (committee review 2026-12-01): a call reads only the rules of what it does, instead of all the sections on every call after the read step.
+    // The opening line of Instructions (who ANGI is, reply in Vietnamese) comes first in each set.
+    private static readonly string Opening = Instructions[..Instructions.IndexOf("\n# ", StringComparison.Ordinal)] + "\n\n";
+    private static readonly Dictionary<string, string[]> ToolRules = new(StringComparer.Ordinal)
+    {
+        ["get_recommendation"] = ["Trust", "2b.", "4.", "5.", "6.", "7.", "9."],
+        ["edit_plan"] = ["Trust", "2b.", "6."],
+        ["search_catalog"] = ["Trust", "6."],
+        ["estimate_day_route"] = ["Trust", "7."],
+        ["get_roadmap"] = ["Trust", "7."]
+    };
+    // After edit_plan the reply only words the changes the backend prepared.
+    private static readonly string[] EditWriter = ["Voice", "Trust", "3.", "6.", "8.", "10.", "11."];
+    // After any other tool the Writer may still plan, edit, ask or call one more tool: every section but the dish-idea one, whose results take the suggestion path.
+    private static string[] PlanWriter => [.. Sections.Keys.Where(key => key != "2.")];
     private static readonly Dictionary<string, string> Sections = Regex.Split(Instructions, @"(?m)^(?=# )").Where(part => part.StartsWith("# ", StringComparison.Ordinal))
         .ToDictionary(part => part[2..part.IndexOf('\n')].Trim().Split(' ')[0], part => part);
 
     /// <summary>Only the rules of where the conversation is, read from state and never from wording, so rules for other stages cannot pull the model away.</summary>
-    private static string StageRules(AgentContext context)
+    private static string StageRules(AgentContext context, bool repair = false)
     {
-        // STEP-01: Return the full rules when the call follows up on tool data or repairs an output, or fills arguments that need the planning rules.
+        // STEP-01 (C2): a tool's arguments are filled with that tool's sections and a Writer after tool results with the sections of that work. The full rules stay
+        // for a repair and for an Act call with no tool result yet (a form or a re-plan), which may do anything.
         if (context.DishSuggestion is not null) return Rules(["Voice", "Trust", "2.", "11."]);
-        if (context.Phase == AgentTurnPhase.Act || context.Phase == AgentTurnPhase.Forced && context.ForcedTool is not ("suggest_dish" or "locate_places")) return Instructions;
+        if (context.Phase == AgentTurnPhase.Forced && context.ForcedTool is { } forced && ToolRules.TryGetValue(forced, out var toolRules)) return Opening + Rules(toolRules);
+        if (context.Phase == AgentTurnPhase.Act)
+        {
+            if (repair || context.Exchanges.Count == 0) return Instructions;
+            return Opening + Rules(context.Exchanges[^1].Calls.All(call => call.Name == "edit_plan") ? EditWriter : PlanWriter);
+        }
         // STEP-02: Return the rules of the stage.
         var plan = AgentIntakePolicy.HasPlan(context);
         return Rules(context.AwaitedAnswer is AgentConfirmationPolicy.AwaitingSave or AgentConfirmationPolicy.AwaitingSaveDate or AgentConfirmationPolicy.AwaitingStateChange ? [.. Common, "3.", "10.", "11."]
@@ -350,6 +374,8 @@ public sealed class OpenAiAgentLlmService(HttpClient http, IOptions<AiSettings> 
 
     private static string Rules(IEnumerable<string> names) => string.Concat(names.Select(name => Sections[name]));
 
+    /// <summary>Messages a tool's arguments and a Writer after tool results read; the read step reads the whole bounded history.</summary>
+    private const int RecentHistory = 4;
     /// <summary>Calls the configured provider once, preserving tool call IDs and rejecting malformed or truncated output; the step carries how many input tokens came from the prompt cache.</summary>
     public async Task<AgentLlmStep?> RunAsync(AgentContext context, bool repair, CancellationToken ct)
     {
@@ -565,11 +591,13 @@ public sealed class OpenAiAgentLlmService(HttpClient http, IOptions<AiSettings> 
         // Lúc đọc và lúc gọi tool theo yêu cầu, hội thoại đi thành các lượt nói thật, câu mới nhất đứng cuối; dữ liệu nằm riêng để không bị đọc như lời người dùng.
         var spoken = context.Phase != AgentTurnPhase.Act;
         var answering = context.AwaitedAnswer is AgentConfirmationPolicy.AwaitingSave or AgentConfirmationPolicy.AwaitingSaveDate or AgentConfirmationPolicy.AwaitingStateChange;
-        var rules = context.Phase == AgentTurnPhase.Read ? ReadInstructions : StageRules(context);
+        var rules = context.Phase == AgentTurnPhase.Read ? ReadInstructions : StageRules(context, repair);
         var messages = new List<object> { new { role = "system", content = rules } };
         // Prompt caching dùng lại phần đầu request giống hệt lần trước: danh mục tag, tỉnh và giới hạn hầu như không đổi nên đứng ngay sau luật,
         // trước state, lịch sử và câu mới, để phần được cache dài nhất có thể.
-        var catalogTags = spoken && answering ? [] : context.CatalogTags;
+        // Tags are for calls that filter or draft: not for a save answer, the wording of a suggestion, or the wording of edit_plan changes.
+        var wordingOnly = context.DishSuggestion is not null || context.Phase == AgentTurnPhase.Act && !repair && context.Exchanges.Count > 0 && context.Exchanges[^1].Calls.All(call => call.Name == "edit_plan");
+        var catalogTags = spoken && answering || wordingOnly ? [] : context.CatalogTags;
         messages.Add(new { role = "system", content = JsonSerializer.Serialize(new { catalogTags, catalogProvinces = context.CatalogProvinces,
             limits = new { limits.MaxRanked, limits.MaxCandidates, limits.MaxToolRounds, limits.MaxToolCalls } }, PromptJson) });
         // STEP-02: Add the turn data, split for prompt caching.
@@ -577,9 +605,15 @@ public sealed class OpenAiAgentLlmService(HttpClient http, IOptions<AiSettings> 
         // - phần không đổi trong lượt (lịch nguồn, lịch sử, câu mới, ngày hôm nay) đứng trước kết quả tool;
         // - phần đổi sau mỗi lần gọi tool (state, grant, ngày vừa đổi...) đứng SAU kết quả tool.
         // Nhờ vậy lần gọi sau trong cùng lượt trúng cache cả kết quả tool lớn của lần trước, thay vì vỡ cache từ chỗ state.
-        var stable = JsonSerializer.Serialize(new { source = context.PromptSource ?? context.Source,
+        // C2: a tool's arguments and a Writer after tool results read the last few messages: the read step already read the whole conversation.
+        // The read step keeps the whole plan: given only a summary, it answered "chốt lịch này" itself 3 times in 4 instead of request_save, so the
+        // save-date question was never opened (eval c2-ab-1 and c2-ab-save-x3, 2026-12-01).
+        var source = context.PromptSource ?? context.Source;
+        var recent = context.Phase == AgentTurnPhase.Forced || context.Phase == AgentTurnPhase.Act && context.Exchanges.Count > 0 && !repair;
+        var history = recent ? context.PromptHistory.TakeLast(RecentHistory).ToArray() : context.PromptHistory.ToArray();
+        var stable = JsonSerializer.Serialize(new { source,
             currentProposal = context.CurrentProposal is null ? null : new { context.CurrentProposal.ProposalId, context.CurrentProposal.Version, context.CurrentProposal.Status },
-            proposalVersion = context.ProposalVersion, history = spoken ? null : context.PromptHistory, request = spoken ? null : context.Request, selectedItemKey = context.Request.SelectedItemKey,
+            proposalVersion = context.ProposalVersion, history = spoken ? null : history, request = spoken ? null : context.Request, selectedItemKey = context.Request.SelectedItemKey,
             proposalMode = context.Source is null ? "create" : "update",
             sourceIsPartial = context.PromptSource is not null, sourceItemCount = context.Source?.Items.Length,
             // Cùng múi giờ Việt Nam với backend: từ 0h đến 7h sáng, ngày UTC vẫn là hôm trước.
@@ -606,7 +640,7 @@ public sealed class OpenAiAgentLlmService(HttpClient http, IOptions<AiSettings> 
         if (spoken)
         {
             // Lời thoại đứng trước dữ liệu: lượt sau có cùng lịch sử ở đầu nên trúng cache qua các lượt; câu mới nhất vẫn đứng cuối.
-            foreach (var turn in context.PromptHistory) messages.Add(new { role = turn.Role, content = turn.Content });
+            foreach (var turn in history) messages.Add(new { role = turn.Role, content = turn.Content });
             messages.Add(new { role = "system", content = stable });
             messages.Add(new { role = "system", content = current });
             if (context.State.PendingQuestion is { } question && !answering)

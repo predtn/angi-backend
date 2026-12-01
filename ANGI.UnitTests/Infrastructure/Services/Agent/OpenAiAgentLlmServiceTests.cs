@@ -807,6 +807,45 @@ public sealed class OpenAiAgentLlmServiceTests
         (await Service(handler).RunAsync(context, false, CancellationToken.None))!.Output.Should().NotBeNull();
     }
 
+    // TEST-C2: Each call reads only its kind of context (committee review 2026-12-01): a tool's arguments that tool's sections, a Writer after edit_plan only the
+    // wording sections and no tags, and a Writer after other tools every section but dish ideas.
+    /// <summary>The rules and data each step sends, checked on the request body.</summary>
+    [Fact]
+    public async Task RunAsync_EachStep_ReadsOnlyItsContext()
+    {
+        static async Task<JsonElement[]> Sent(AgentContext context)
+        {
+            JsonElement[] messages = [];
+            var handler = new Handler(async request =>
+            {
+                using var body = JsonDocument.Parse(await request.Content!.ReadAsStringAsync());
+                messages = [.. body.RootElement.GetProperty("messages").EnumerateArray().Select(message => message.Clone())];
+                return Response(new { choices = new[] { new { finish_reason = "stop", message = new { content = Output() } } } });
+            });
+            await Service(handler).RunAsync(context, false, CancellationToken.None);
+            return messages;
+        }
+        static AgentContext After(string tool)
+        {
+            var context = AgentTestData.Context(AgentTestData.Snapshot(AgentTestData.Item(1, "a", 1) with { DishName = "Phở", Latitude = 21m, Longitude = 105m }));
+            context.Phase = AgentTurnPhase.Act;
+            context.Exchanges.Add(new([new AgentToolCall("c1", tool, JsonSerializer.SerializeToElement(new { }))], [JsonSerializer.SerializeToElement(new { status = "ready" })]));
+            return context;
+        }
+
+        var forced = AgentTestData.Context();
+        forced.Phase = AgentTurnPhase.Forced;
+        forced.ForcedTool = "get_recommendation";
+        var forcedRules = (await Sent(forced))[0].GetProperty("content").GetString();
+        forcedRules.Should().Contain("# 7. Getting candidates").And.Contain("# 2b.").And.NotContain("# 2. Dish ideas").And.NotContain("# 8. Building");
+
+        var edited = await Sent(After("edit_plan"));
+        edited[0].GetProperty("content").GetString().Should().Contain("# 6.").And.NotContain("# 4. A new trip").And.NotContain("# 7. Getting candidates");
+        JsonDocument.Parse(edited[1].GetProperty("content").GetString()!).RootElement.GetProperty("catalogTags").GetArrayLength().Should().Be(0);
+
+        (await Sent(After("get_recommendation")))[0].GetProperty("content").GetString().Should().Contain("# 8. Building").And.NotContain("# 2. Dish ideas");
+    }
+
     // TEST-35: The forced step shows the state the read step gave, right before the message; other steps do not.
     /// <summary>Conversation 558: without its own reading the forced call read "các món trên" again and dropped the ten suggested dishes.</summary>
     [Fact]
