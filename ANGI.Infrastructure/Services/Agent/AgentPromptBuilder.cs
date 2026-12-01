@@ -2,6 +2,7 @@ using System.Text.Json;
 using System.Text.Encodings.Web;
 using System.Text.RegularExpressions;
 using ANGI.Application.Common.Models.Agent;
+using ANGI.Application.Services.Agent;
 using ANGI.Application.Services.Agent.Conversation;
 using ANGI.Application.Services.Agent.Intake;
 using ANGI.Application.UseCases.Validators.Agent;
@@ -9,10 +10,9 @@ using ANGI.Application.UseCases.Validators.Agent;
 namespace ANGI.Infrastructure.Services.Agent;
 
 /// <summary>
-/// Builds what one LLM call reads: the rules and data of its step only (the "context for the intent", committee review 2026-12-01).
-/// The read step gets the routing rules with the trip state, the plan and the bounded history; the step that fills a tool's arguments gets that tool's
-/// rule sections, what the read step understood and the last few messages; the Writer after tool results gets the sections of that work.
-/// OpenAiAgentLlmService sends the result to the provider and checks the answer.
+/// Turns the context plan of one LLM call into the provider's prompt: the rule text of the chosen group and the Chat Completions messages, ordered
+/// for prompt caching. What the call reads (rule group, how many messages, tags, the read step's reading) is decided in Application by
+/// AgentContextPolicy; OpenAiAgentLlmService sends the result to the provider and checks the answer.
 /// </summary>
 internal sealed class AgentPromptBuilder(AgentLimits limits, TimeProvider clock)
 {
@@ -22,7 +22,7 @@ internal sealed class AgentPromptBuilder(AgentLimits limits, TimeProvider clock)
         Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping
     };
     // Bộ luật đầy đủ, chia thành các mục "# ...". Bước đọc không dùng nó (dùng ReadInstructions bên dưới); các bước khác nhận đúng các mục của việc
-    // mình làm qua StageRules, và chỉ lần sửa lỗi hoặc lần Act chưa có kết quả tool (form, lập lại lịch) mới nhận đủ cả bộ.
+    // mình làm (AgentContextPolicy chọn nhóm, RulesFor ghép các mục), và chỉ lần sửa lỗi hoặc lần Act chưa có kết quả tool (form, lập lại lịch) mới nhận đủ cả bộ.
     // Prompt hướng dẫn model; backend vẫn cưỡng chế schema và nghiệp vụ bằng code ở các bước phía sau.
     private const string Instructions = """
         You are ANGI, a food-trip assistant chatting with a Vietnamese traveler. Reply in Vietnamese, as 'mình' speaking to 'bạn'.
@@ -340,28 +340,25 @@ internal sealed class AgentPromptBuilder(AgentLimits limits, TimeProvider clock)
         .ToDictionary(part => part[2..part.IndexOf('\n')].Trim().Split(' ')[0], part => part);
 
     /// <summary>
-    /// The rule sections of one call after the read step, chosen from the step and the state, never from wording: a dish suggestion's wording, a tool's
-    /// arguments (that tool's sections), a Writer after tool results (the sections of that work), or for suggest_dish and locate_places the sections
-    /// of the conversation stage, so rules for other work cannot pull the model away.
+    /// The rule text of the group AgentContextPolicy chose. Which group a call gets is decided in Application from the step and the state, never
+    /// from wording; this adapter only knows which sections of its own prompt make up each group.
     /// </summary>
-    private static string StageRules(AgentContext context, bool repair = false)
+    private static string RulesFor(AgentContextPlan plan) => plan.Rules switch
     {
-        // STEP-01 (C2): a tool's arguments are filled with that tool's sections and a Writer after tool results with the sections of that work. The full rules stay
-        // for a repair and for an Act call with no tool result yet (a form or a re-plan), which may do anything.
-        if (context.DishSuggestion is not null) return Rules(["Voice", "Trust", "2.", "11."]);
-        if (context.Phase == AgentTurnPhase.Forced && context.ForcedTool is { } forced && ToolRules.TryGetValue(forced, out var toolRules)) return Opening + Rules(toolRules);
-        if (context.Phase == AgentTurnPhase.Act)
+        AgentRuleSet.Read => ReadInstructions,
+        AgentRuleSet.Full => Instructions,
+        AgentRuleSet.SuggestionWording => Rules(["Voice", "Trust", "2.", "11."]),
+        AgentRuleSet.ToolArguments => Opening + Rules(ToolRules[plan.Tool!]),
+        AgentRuleSet.EditWording => Opening + Rules(EditWriter),
+        AgentRuleSet.AfterTool => Opening + Rules(PlanWriter),
+        _ => Rules(plan.Stage switch
         {
-            if (repair || context.Exchanges.Count == 0) return Instructions;
-            return Opening + Rules(context.Exchanges[^1].Calls.All(call => call.Name == "edit_plan") ? EditWriter : PlanWriter);
-        }
-        // STEP-02: suggest_dish and locate_places arguments: the rules of the conversation stage (awaiting a save answer, over a plan, intake done, intake).
-        var plan = AgentIntakePolicy.HasPlan(context);
-        return Rules(context.AwaitedAnswer is AgentConfirmationPolicy.AwaitingSave or AgentConfirmationPolicy.AwaitingSaveDate or AgentConfirmationPolicy.AwaitingStateChange ? [.. Common, "3.", "10.", "11."]
-            : plan ? [.. Common, "2.", "3.", "5.", "6.", "7.", "8.", "9.", "10.", "11."]
-            : context.IntakeComplete ? [.. Common, "2.", "3.", "4.", "5.", "6.", "7.", "8.", "9.", "11."]
-            : [.. Common, "2.", "3.", "4.", "5.", "11."]);
-    }
+            AgentRuleStage.AwaitingAnswer => [.. Common, "3.", "10.", "11."],
+            AgentRuleStage.OverPlan => [.. Common, "2.", "3.", "5.", "6.", "7.", "8.", "9.", "10.", "11."],
+            AgentRuleStage.IntakeDone => [.. Common, "2.", "3.", "4.", "5.", "6.", "7.", "8.", "9.", "11."],
+            _ => [.. Common, "2.", "3.", "4.", "5.", "11."]
+        })
+    };
 
     /// <summary>
     /// A turn-only reminder of something that happened to the saved plan outside this chat, read from context flags, never from wording.
@@ -374,9 +371,6 @@ internal sealed class AgentPromptBuilder(AgentLimits limits, TimeProvider clock)
 
     private static string Rules(IEnumerable<string> names) => string.Concat(names.Select(name => Sections[name]));
 
-    /// <summary>Messages a tool's arguments and a Writer after tool results read; the read step reads the whole bounded history.</summary>
-    private const int RecentHistory = 4;
-
     /// <summary>Builds the rules and the messages of one LLM call; ToolsExhausted tells the caller to offer no further tool round.</summary>
     public AgentPrompt Build(AgentContext context, bool repair)
     {
@@ -384,15 +378,16 @@ internal sealed class AgentPromptBuilder(AgentLimits limits, TimeProvider clock)
         // Đặt rules ở system message; state/catalog/history/request là dữ liệu để model tham khảo.
         // Câu "sửa roadmap cho tôi" được hiểu trong Source hiện có, không tự tìm roadmap khác của user.
         // Lúc đọc và lúc gọi tool theo yêu cầu, hội thoại đi thành các lượt nói thật, câu mới nhất đứng cuối; dữ liệu nằm riêng để không bị đọc như lời người dùng.
+        // What this call reads (rule group, messages, tags, the read step's reading) is decided in Application by AgentContextPolicy; this method only
+        // turns that plan into the provider's messages.
+        var plan = AgentContextPolicy.For(context, repair);
         var spoken = context.Phase != AgentTurnPhase.Act;
         var answering = context.AwaitedAnswer is AgentConfirmationPolicy.AwaitingSave or AgentConfirmationPolicy.AwaitingSaveDate or AgentConfirmationPolicy.AwaitingStateChange;
-        var rules = context.Phase == AgentTurnPhase.Read ? ReadInstructions : StageRules(context, repair);
+        var rules = RulesFor(plan);
         var messages = new List<object> { new { role = "system", content = rules } };
         // Prompt caching dùng lại phần đầu request giống hệt lần trước: danh mục tag, tỉnh và giới hạn hầu như không đổi nên đứng ngay sau luật,
         // trước state, lịch sử và câu mới, để phần được cache dài nhất có thể.
-        // Tags are for calls that filter or draft: not for a save answer, the wording of a suggestion, or the wording of edit_plan changes.
-        var wordingOnly = context.DishSuggestion is not null || context.Phase == AgentTurnPhase.Act && !repair && context.Exchanges.Count > 0 && context.Exchanges[^1].Calls.All(call => call.Name == "edit_plan");
-        var catalogTags = spoken && answering || wordingOnly ? [] : context.CatalogTags;
+        var catalogTags = plan.CatalogTags ? context.CatalogTags : [];
         messages.Add(new { role = "system", content = JsonSerializer.Serialize(new { catalogTags, catalogProvinces = context.CatalogProvinces,
             limits = new { limits.MaxRanked, limits.MaxCandidates, limits.MaxToolRounds, limits.MaxToolCalls } }, PromptJson) });
         // STEP-02: Add the turn data, split for prompt caching.
@@ -400,12 +395,10 @@ internal sealed class AgentPromptBuilder(AgentLimits limits, TimeProvider clock)
         // - phần không đổi trong lượt (lịch nguồn, lịch sử, câu mới, ngày hôm nay) đứng trước kết quả tool;
         // - phần đổi sau mỗi lần gọi tool (state, grant, ngày vừa đổi...) đứng SAU kết quả tool.
         // Nhờ vậy lần gọi sau trong cùng lượt trúng cache cả kết quả tool lớn của lần trước, thay vì vỡ cache từ chỗ state.
-        // C2: a tool's arguments and a Writer after tool results read the last few messages: the read step already read the whole conversation.
-        // The read step keeps the whole plan: given only a summary, it answered "chốt lịch này" itself 3 times in 4 instead of request_save, so the
-        // save-date question was never opened (eval c2-ab-1 and c2-ab-save-x3, 2026-12-01).
+        // The plan says how many messages this call reads. Every call keeps the whole plan (source): given only a summary, the read step answered
+        // "chốt lịch này" itself 3 times in 4 instead of request_save, so the save-date question was never opened (eval c2-ab-1, c2-ab-save-x3, 2026-12-01).
         var source = context.PromptSource ?? context.Source;
-        var recent = context.Phase == AgentTurnPhase.Forced || context.Phase == AgentTurnPhase.Act && context.Exchanges.Count > 0 && !repair;
-        var history = recent ? context.PromptHistory.TakeLast(RecentHistory).ToArray() : context.PromptHistory.ToArray();
+        var history = plan.RecentMessages is { } recent ? context.PromptHistory.TakeLast(recent).ToArray() : context.PromptHistory.ToArray();
         var stable = JsonSerializer.Serialize(new { source,
             currentProposal = context.CurrentProposal is null ? null : new { context.CurrentProposal.ProposalId, context.CurrentProposal.Version, context.CurrentProposal.Status },
             proposalVersion = context.ProposalVersion, history = spoken ? null : history, request = spoken ? null : context.Request, selectedItemKey = context.Request.SelectedItemKey,
@@ -443,7 +436,7 @@ internal sealed class AgentPromptBuilder(AgentLimits limits, TimeProvider clock)
                 messages.Add(new { role = "system", content = $"You just asked: \"{question}\". If the next message answers it, read it that way. A message outside ANGI is still out_of_scope, and a request for a dish idea still follows the dish rules." });
             if (RoadmapEvent(context) is { } roadmapEvent) messages.Add(new { role = "system", content = roadmapEvent });
             // Lần gọi tool theo yêu cầu thấy lại đúng điều bước đọc đã hiểu, để không phải đọc lại tin nhắn từ đầu và đọc khác đi.
-            if (context.Phase == AgentTurnPhase.Forced && context.ReadState is { } read)
+            if (plan.ReadState && context.ReadState is { } read)
                 messages.Add(new { role = "system", content = $"You already read the next message in the step before this one, and your reading gave this state: {JsonSerializer.Serialize(read, PromptJson)}. Fill the {context.ForcedTool} arguments from that reading; do not read the message again from scratch." });
             messages.Add(new { role = "user", content = context.Request.Content });
         }
