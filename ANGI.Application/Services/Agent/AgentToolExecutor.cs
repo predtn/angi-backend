@@ -1367,7 +1367,7 @@ public sealed class AgentToolExecutor(IDishRepository dishes, ITagRepository tag
         input = meals.Length > 1 ? input with { MealSlot = null, MealSlots = meals, Count = Math.Clamp(input.Count, 1, AgentDishSuggestionPolicy.MaxCount) } : input with { MealSlots = null };
         context.Suggested = new AgentLastSuggestion(input.MealSlot, input.TagIds, input.ExcludeTagIds, input.MinPrice, input.BudgetShare ? null : input.MaxPrice,
             input.Count, input.NameQuery, input.DishForm, input.Area, input.BudgetShare, input.SortBy, input.Now, input.DishNames is { Length: > 0 } ? input.DishNames : null, input.MealSlots,
-            input.AreaKind, input.AreaParts is { Length: > 0 } ? input.AreaParts : null, string.IsNullOrWhiteSpace(input.Wish) ? null : input.Wish.Trim());
+            input.AreaKind, input.AreaParts is { Length: > 0 } ? input.AreaParts : null, string.IsNullOrWhiteSpace(input.Wish) ? null : input.Wish.Trim(), input.Mixed);
         context.SuggestionZone = null; context.SuggestionSearchedKm = null; context.SuggestionWidenedKm = null; context.SuggestionNoDataProvince = false; context.SuggestionProvince = null;
         // STEP-02: Prepare suggestion, record what was searched and return the result.
         var suggestion = context.DishSuggestion = meals.Length > 1 ? await SuggestByMealAsync(context, input, meals, chosen, ct) : await SuggestAsync(context, input, ct, chosen);
@@ -1401,7 +1401,11 @@ public sealed class AgentToolExecutor(IDishRepository dishes, ITagRepository tag
             // Only when they matter: how far it looked when nothing fitted, and how far it had to reach. Sent on every success, the model repeated "trong phạm vi 3 km" each time.
             searchedKm = suggestion.Dishes.Length == 0 ? context.SuggestionSearchedKm : null, widenedKm = context.SuggestionWidenedKm,
             // Chữ về bữa ăn do backend điền vào ô {meals1}: đưa chữ này cho model thì nó viết lại lần nữa và câu trả lời bị lặp.
-            dishes = suggestion.Dishes.Select(dish => new { dish.Name, dish.Restaurant, dish.Price, dish.Address, hasMeals = dish.Meals is not null }) };
+            // Why these dishes: personalized (taste ranking), community (likes, ratings) or mixed (groups the backend labels itself). aiDishesWanted asks the
+            // model for up to five dishes the province is known for, from common knowledge, which the backend looks up and shows as their own group.
+            basis = suggestion.Mixed ? "mixed" : suggestion.Personalized ? AgentSuggestionBasis.Personalized : AgentSuggestionBasis.Community,
+            aiDishesWanted = suggestion.AiWanted ? true : (bool?)null,
+            dishes = suggestion.Dishes.Select(dish => new { dish.Name, dish.Restaurant, dish.Price, dish.Address, hasMeals = dish.Meals is not null, dish.Basis }) };
     }
 
     /// <summary>
@@ -1571,8 +1575,8 @@ public sealed class AgentToolExecutor(IDishRepository dishes, ITagRepository tag
         if (input.SortBy is "likes" or "rating" && qualified.Length > 0)
         {
             var top = SortedTop(matching.Where(dish => !UsedInThisDay(dish)), input.SortBy).Take(Math.Clamp(input.Count, 1, AgentDishSuggestionPolicy.MaxCount)).ToArray();
-            return AgentDishSuggestionPolicy.Suggestion(top, aroundPin, false, hasPlan, named?.Label, areaNotFound, mealAsked,
-                distance);
+            var sorted = AgentDishSuggestionPolicy.Suggestion(top, aroundPin, false, hasPlan, named?.Label, areaNotFound, mealAsked, distance);
+            return sorted with { Dishes = sorted.Dishes.Select(dish => dish with { Basis = AgentSuggestionBasis.Community }).ToArray(), Province = filter.Province };
         }
         if (candidates.Length == 0)
         {
@@ -1651,8 +1655,66 @@ public sealed class AgentToolExecutor(IDishRepository dishes, ITagRepository tag
         var perRestaurant = new Dictionary<long, int>();
         var varied = ordered.Where(dish => (perRestaurant[dish.RestaurantId] = perRestaurant.GetValueOrDefault(dish.RestaurantId) + 1) <= AgentDishSuggestionPolicy.MaxPerRestaurant).Take(count).ToList();
         varied.AddRange(ordered.Where(dish => !varied.Contains(dish)).Take(count - varied.Count));
-        return AgentDishSuggestionPolicy.Suggestion(varied, aroundPin, personalized, hasPlan, named?.Label, areaNotFound, mealAsked,
-            distance) with { WishApplied = wishApplied };
+        var province = filter.Province;
+        // STEP-08: A broad idea ("Hà Nội có gì ngon", committee review 2026-12-01) shows its dishes by basis: the taste ranking's top half when the user has a
+        // taste profile, then the most liked of the rest. A narrow request (a name, a price order, a wish, several meals) keeps one list.
+        if (input.Mixed && count >= 2 && nameQuery is null && !chosen && wishApplied is null && input.SortBy is null && usedNames is null)
+        {
+            var personal = personalized ? varied.Take((count + 1) / 2).ToArray() : [];
+            var taken = personal.Select(dish => AgentScopedPlanning.Normalize(dish.Name)).ToHashSet();
+            var rest = (fresh.Length > 0 ? fresh : qualified).Where(dish => !taken.Contains(AgentScopedPlanning.Normalize(dish.Name)));
+            var byRestaurant = new Dictionary<long, int>();
+            var community = SortedTop(rest, "likes")
+                .Where(dish => (byRestaurant[dish.RestaurantId] = byRestaurant.GetValueOrDefault(dish.RestaurantId) + 1) <= AgentDishSuggestionPolicy.MaxPerRestaurant)
+                .Take(count - personal.Length).ToArray();
+            var mixed = AgentDishSuggestionPolicy.Suggestion([.. personal, .. community], aroundPin, personalized, hasPlan, named?.Label, areaNotFound, mealAsked, distance);
+            mixed = mixed with
+            {
+                Dishes = mixed.Dishes.Select((dish, index) => dish with { Basis = index < personal.Length ? AgentSuggestionBasis.Personalized : AgentSuggestionBasis.Community }).ToArray(),
+                Mixed = true, AiWanted = named is null, Province = province
+            };
+            telemetry.Record("suggest_mixed", context.ConversationId, context.TurnId, context.AttemptId, new { personal = personal.Length, community = community.Length, ai = mixed.AiWanted });
+            return mixed with { FixedReply = AgentDishSuggestionPolicy.MixedReply(mixed) };
+        }
+        var single = AgentDishSuggestionPolicy.Suggestion(varied, aroundPin, personalized, hasPlan, named?.Label, areaNotFound, mealAsked, distance);
+        var basis = personalized ? AgentSuggestionBasis.Personalized : AgentSuggestionBasis.Community;
+        return single with { Dishes = single.Dishes.Select(dish => dish with { Basis = basis }).ToArray(), WishApplied = wishApplied, Province = province };
+    }
+
+    /// <summary>Most dishes the model may name from common knowledge for one suggestion.</summary>
+    public const int MaxAiDishes = 5;
+
+    /// <summary>
+    /// Looks up the dishes the model named from common knowledge in the suggestion's province. A name the catalog holds becomes an ai_knowledge dish with
+    /// the catalog's own restaurant and price (so it can be planned); one the list already shows, or the catalog lacks, stays a name with its reason.
+    /// The model's words never reach the plan: only catalog ids do.
+    /// </summary>
+    public async Task<AgentDishSuggestion> WithAiDishesAsync(AgentContext context, AgentDishSuggestion suggestion, AgentAiDish[]? named, CancellationToken ct)
+    {
+        if (!suggestion.AiWanted || named is not { Length: > 0 }) return suggestion;
+        var shown = suggestion.Dishes.Select(dish => AgentScopedPlanning.Normalize(dish.Name)).ToHashSet();
+        var used = suggestion.Dishes.Select(dish => dish.DishId).ToHashSet();
+        var found = new List<AgentSuggestedDish>();
+        var only = new List<AgentAiDish>();
+        foreach (var ai in named.Where(ai => !string.IsNullOrWhiteSpace(ai.Name) && ai.Name.Length <= MaxPlaceName)
+            .DistinctBy(ai => AgentScopedPlanning.Normalize(ai.Name)).Take(MaxAiDishes))
+        {
+            var name = AgentReplyBuilder.Safe(ai.Name.Trim());
+            var reason = AgentReplyBuilder.Safe((ai.Reason ?? "").Trim()).TrimEnd('.', '!', ';', ',', ' ');
+            if (reason.Length > MaxPlaceName * 2) reason = reason[..(MaxPlaceName * 2)].TrimEnd() + "…";
+            var matches = catalogSearch is null ? [] : await catalogSearch.SearchAsync("dish", ai.Name.Trim(), suggestion.Province, 10, ct);
+            var available = matches.Where(match => match.Available).ToArray();
+            if (available.Any(match => shown.Contains(AgentScopedPlanning.Normalize(match.Name)))) { only.Add(new(name, reason, OnAngi: true)); continue; }
+            var card = available.Length == 0 ? null
+                : (await dishes.GetCardDishesAsync([.. available.Select(match => (int)match.Id)], ct)).Where(dish => !used.Contains(dish.Id)).MinBy(dish => dish.Price);
+            if (card is null) { only.Add(new(name, reason)); continue; }
+            used.Add(card.Id);
+            found.Add(new(AgentReplyBuilder.Safe(card.Name), AgentReplyBuilder.Safe(card.Restaurant.Name), card.Price,
+                string.IsNullOrWhiteSpace(card.Restaurant.AddressLine) ? null : AgentReplyBuilder.Safe(card.Restaurant.AddressLine), null, card.Id, card.RestaurantId,
+                AgentSuggestionBasis.AiKnowledge, reason));
+        }
+        telemetry.Record("ai_dishes", context.ConversationId, context.TurnId, context.AttemptId, new { named = named.Length, onAngi = found.Count, notOnAngi = only.Count(ai => !ai.OnAngi), alreadyShown = only.Count(ai => ai.OnAngi) });
+        return suggestion with { Dishes = [.. suggestion.Dishes, .. found], AiOnly = [.. only] };
     }
 
     /// <summary>
@@ -1686,6 +1748,8 @@ public sealed class AgentToolExecutor(IDishRepository dishes, ITagRepository tag
     public static IEnumerable<ANGI.Domain.Entities.Dish> SortedTop(IEnumerable<ANGI.Domain.Entities.Dish> dishes, string sortBy) => sortBy == "likes"
         ? dishes.GroupBy(dish => AgentScopedPlanning.Normalize(dish.Name)).Select(branches => branches.MaxBy(dish => dish.LikeCount - dish.DislikeCount)!)
             .OrderByDescending(dish => dish.LikeCount - dish.DislikeCount).ThenByDescending(dish => dish.LikeCount)
+            // Few dishes have likes yet (206 of 1,040 on 2026-12-01, at most 3), so equal counts fall back to the restaurant's reviews instead of catalog order.
+            .ThenByDescending(dish => dish.Restaurant.RatingCount >= MinRatingReviews).ThenByDescending(dish => dish.Restaurant.RatingAvg).ThenByDescending(dish => dish.Restaurant.RatingCount)
         : dishes.OrderByDescending(dish => dish.Restaurant.RatingCount >= MinRatingReviews).ThenByDescending(dish => dish.Restaurant.RatingAvg)
             .ThenByDescending(dish => dish.Restaurant.RatingCount).DistinctBy(dish => AgentScopedPlanning.Normalize(dish.Name));
 
@@ -2047,7 +2111,7 @@ public sealed record AgentRecommendationInput(AgentState? State = null, string? 
 /// <summary>What a dish suggestion is limited to; every value comes from the user's own request.</summary>
 public sealed record AgentSuggestionInput(string? Province = null, string? MealSlot = null, short[]? TagIds = null, short[]? ExcludeTagIds = null, decimal? MaxPrice = null, int Count = 1, AgentTasteTarget[]? TasteTargets = null, string? Area = null,
     decimal? MinPrice = null, string? NameQuery = null, string? DishForm = null, bool BudgetShare = false, string? SortBy = null, bool Now = false, string[]? DishNames = null, string[]? MealSlots = null,
-    string? AreaKind = null, string[]? AreaParts = null, string? Wish = null);
+    string? AreaKind = null, string[]? AreaParts = null, string? Wish = null, bool Mixed = false);
 
 /// <summary>The places of a new trip as the model read them; a stop with no place is a day with no fixed place.</summary>
 public sealed record AgentLocateInput(string? TripArea = null, AgentLocateStop[]? Stops = null, string? TripAreaKind = null, string[]? TripAreaParts = null);

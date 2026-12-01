@@ -314,7 +314,23 @@ public sealed record AgentMealCoverage(short DayNumber, string MealSlot, int Ava
 
 /// <summary>One dish suggest_dish picked, with the only facts a reply may state about it.</summary>
 /// <param name="Meals">The meals the dish fits, in words; null when it fits any meal or the user already named one.</param>
-public sealed record AgentSuggestedDish(string Name, string Restaurant, decimal Price, string? Address, string? Meals = null, int DishId = 0, long RestaurantId = 0);
+/// <param name="Basis">Why the dish is shown: personalized (the user's taste ranking), community (likes and ratings) or ai_knowledge (a dish the model named
+/// from common knowledge that the catalog holds); set by the backend, never by the model.</param>
+/// <param name="Note">For an ai_knowledge dish, the model's one-line reason.</param>
+public sealed record AgentSuggestedDish(string Name, string Restaurant, decimal Price, string? Address, string? Meals = null, int DishId = 0, long RestaurantId = 0,
+    string? Basis = null, string? Note = null);
+
+/// <summary>A dish the model named from common knowledge for a broad suggestion: its name and a one-line reason. OnAngi marks a name the catalog holds that
+/// the list above already shows.</summary>
+public sealed record AgentAiDish(string Name, string Reason, bool OnAngi = false);
+
+/// <summary>The three bases a suggestion can show, in display order.</summary>
+public static class AgentSuggestionBasis
+{
+    public const string Personalized = "personalized";
+    public const string Community = "community";
+    public const string AiKnowledge = "ai_knowledge";
+}
 
 /// <summary>
 /// The suggest_dish conditions of the latest suggestion; BudgetShare means the price cap is the trip budget shared over every meal, worked out again from the current budget,
@@ -323,10 +339,11 @@ public sealed record AgentSuggestedDish(string Name, string Restaurant, decimal 
 /// </summary>
 public sealed record AgentLastSuggestion(string? MealSlot = null, short[]? TagIds = null, short[]? ExcludeTagIds = null, decimal? MinPrice = null, decimal? MaxPrice = null,
     int Count = 10, string? NameQuery = null, string? DishForm = null, string? Area = null, bool BudgetShare = false, string? SortBy = null, bool Now = false,
-    string[]? DishNames = null, string[]? MealSlots = null, string? AreaKind = null, string[]? AreaParts = null, string? Wish = null);
+    string[]? DishNames = null, string[]? MealSlots = null, string? AreaKind = null, string[]? AreaParts = null, string? Wish = null, bool Mixed = false);
 
 /// <summary>One suggestion list the chat showed: its id, the conditions that made it and its dishes.</summary>
-public sealed record AgentOfferedList(int Id, AgentLastSuggestion? Conditions, AgentOfferedDish[] Dishes)
+/// <param name="AiOnly">Dishes the model named from common knowledge that ANGI does not hold: shown for reference, never planned.</param>
+public sealed record AgentOfferedList(int Id, AgentLastSuggestion? Conditions, AgentOfferedDish[] Dishes, AgentAiDish[]? AiOnly = null)
 {
     /// <summary>How many suggestion lists the state keeps.</summary>
     public const int MaxKept = 5;
@@ -336,7 +353,7 @@ public sealed record AgentOfferedList(int Id, AgentLastSuggestion? Conditions, A
 public sealed record AgentPriceTierRange(decimal From, decimal To, decimal Lowest, decimal Highest, int Kept);
 
 /// <summary>A dish a suggestion showed: enough for the model to put it on a day and meal later without searching again.</summary>
-public sealed record AgentOfferedDish(int DishId, string Name, long RestaurantId, string Restaurant);
+public sealed record AgentOfferedDish(int DishId, string Name, long RestaurantId, string Restaurant, string? Basis = null);
 
 /// <summary>The dishes picked for a suggestion, whether they were really ranked by the user's taste, and the fixed reply shown for a suggestion by meal or when the model wrote no reply.</summary>
 /// <param name="Area">The place the user named that the search stayed around.</param>
@@ -347,7 +364,17 @@ public sealed record AgentOfferedDish(int DishId, string Name, long RestaurantId
 /// <param name="WishApplied">Null when no wish was asked; true when the dishes were picked for the wish; false when the pick step failed and the list
 /// was ranked without it, so the reply must not claim they match the wish.</param>
 public sealed record AgentDishSuggestion(AgentSuggestedDish[] Dishes, bool Personalized, bool AroundPin, string FixedReply, bool HasPlan = false, string? Area = null, string? AreaNotFound = null,
-    decimal? PriceBelow = null, decimal? PriceAbove = null, bool ByMeal = false, bool? WishApplied = null);
+    decimal? PriceBelow = null, decimal? PriceAbove = null, bool ByMeal = false, bool? WishApplied = null)
+{
+    /// <summary>A broad suggestion shown in groups by basis (personalized, community, then the model's ai_knowledge dishes).</summary>
+    public bool Mixed { get; init; }
+    /// <summary>The model may add up to five dishes from common knowledge: a mixed suggestion for a province, not around a place the user named.</summary>
+    public bool AiWanted { get; init; }
+    /// <summary>The province the suggestion searched, where the model's dish names are looked up.</summary>
+    public string? Province { get; init; }
+    /// <summary>The model's dishes the catalog does not hold, or already shows above (OnAngi).</summary>
+    public AgentAiDish[] AiOnly { get; init; } = [];
+}
 
 /// <summary>What the first ranking call of a turn chose about earlier suggestions and the plan wish.</summary>
 public sealed record AgentPlanChoice(bool FromOffered, int[]? OfferedListIds, AgentScope[]? OfferedMeals, string? Wish);
@@ -408,6 +435,9 @@ public sealed record AgentOutput
     public string? AnswerEndDate { get; init; }
     /// <summary>With action use_tool: the one tool the model asks for, because it has no tools while it reads a message.</summary>
     public string? Tool { get; init; }
+    /// <summary>Only after a mixed suggest_dish result with aiDishesWanted: up to five dishes the province is known for, named from common knowledge.
+    /// The backend looks each up in the catalog; any other output leaves it empty.</summary>
+    public AgentAiDish[]? AiDishes { get; init; } = [];
 }
 
 /// <summary>What a provider call may do. A model holding tools tends to call one even when none fits, so it first reads the message with none.</summary>

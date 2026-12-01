@@ -119,11 +119,10 @@ public static class AgentDishSuggestionPolicy
     private static string AsList(string template, AgentDishSuggestion suggestion)
     {
         const string ListSlot = "{dishes}";
-        // STEP-01: One dish stays in the sentence; {dishes} for it is its own slots.
-        if (suggestion.Dishes.Length < 2) return template.Replace(ListSlot, "{name1} ở {restaurant1}, khoảng {price1}", StringComparison.Ordinal);
+        // STEP-01: One dish stays in the sentence; {dishes} for it is its own slots. A mixed suggestion is always the labelled list, whatever its size.
+        if (suggestion.Dishes.Length < 2 && !suggestion.Mixed) return template.Replace(ListSlot, "{name1} ở {restaurant1}, khoảng {price1}", StringComparison.Ordinal);
         // STEP-02: Prepare the list, one line per dish; WithAddresses adds each address after its restaurant.
-        var lines = string.Join('\n', suggestion.Dishes.Select((dish, index) =>
-            $"- {{name{index + 1}}}{(dish.Meals is not null ? $" (hợp {{meals{index + 1}}})" : "")} ở {{restaurant{index + 1}}}, khoảng {{price{index + 1}}}"));
+        var lines = suggestion.Mixed ? GroupedLines(suggestion) : string.Join('\n', suggestion.Dishes.Select((dish, index) => Line(dish, index)));
         // STEP-03: Find where the list goes: the {dishes} slot, else the stretch of the dishes' slots, else after the words.
         int start, end;
         if (template.IndexOf(ListSlot, StringComparison.Ordinal) is var at and >= 0) (start, end) = (at, at + ListSlot.Length);
@@ -135,6 +134,42 @@ public static class AgentDishSuggestionPolicy
         if (opening.Length > 0 && !".:!?…".Contains(opening[^1])) opening += ":";
         var closing = template[end..].TrimStart(' ', ';', ',', '.', ')').Trim();
         return (opening.Length > 0 ? opening + "\n" : "") + lines + (closing.Length > 0 ? "\n" + closing : "");
+    }
+
+    private static string Line(AgentSuggestedDish dish, int index) =>
+        $"- {{name{index + 1}}}{(dish.Meals is not null ? $" (hợp {{meals{index + 1}}})" : "")} ở {{restaurant{index + 1}}}, khoảng {{price{index + 1}}}";
+
+    /// <summary>The label of each basis group, as the chat shows it; the backend writes them so the model can never mislabel a dish.</summary>
+    public const string PersonalizedLabel = "🎯 Hợp khẩu vị của bạn:";
+    public const string CommunityLabel = "👥 Được cộng đồng ANGI yêu thích:";
+    public const string AiLabel = "✨ Theo hiểu biết của AI (đặc trưng nơi này):";
+    public const string NoTasteNote = "(Bạn chưa có hồ sơ khẩu vị nên chưa có nhóm hợp khẩu vị riêng; làm khảo sát khẩu vị để mình gợi ý sát hơn nhé.)";
+
+    /// <summary>
+    /// A mixed suggestion's dishes by basis, each group under its label, slots numbered in the order of Dishes. The AI group lists the catalog dishes found for
+    /// the model's names first (they can be planned), then the names ANGI does not hold, for reference only.
+    /// </summary>
+    private static string GroupedLines(AgentDishSuggestion suggestion)
+    {
+        var groups = new List<string>();
+        string Group(string basis) => string.Join('\n', suggestion.Dishes.Select((dish, index) => (dish, index)).Where(pair => pair.dish.Basis == basis)
+            .Select(pair => Line(pair.dish, pair.index) + (pair.dish.Note is { Length: > 0 } note ? $" ({note}; có trên ANGI)" : "")));
+        var personal = Group(AgentSuggestionBasis.Personalized);
+        groups.Add(personal.Length > 0 ? $"{PersonalizedLabel}\n{personal}" : NoTasteNote);
+        if (Group(AgentSuggestionBasis.Community) is { Length: > 0 } community) groups.Add($"{CommunityLabel}\n{community}");
+        var ai = Group(AgentSuggestionBasis.AiKnowledge);
+        var names = string.Join('\n', suggestion.AiOnly.Select(dish => $"- {dish.Name}{(dish.Reason.Length > 0 ? $": {dish.Reason}" : "")}" +
+            (dish.OnAngi ? " (có trên ANGI, xem ở trên)" : " (chưa có trên ANGI, chỉ để tham khảo)")));
+        if (ai.Length > 0 || names.Length > 0) groups.Add($"{AiLabel}\n{string.Join('\n', new[] { ai, names }.Where(part => part.Length > 0))}");
+        return string.Join("\n\n", groups);
+    }
+
+    /// <summary>The reply of a mixed suggestion when the model wrote none: the labelled groups between a fixed opening and closing.</summary>
+    public static string MixedReply(AgentDishSuggestion suggestion)
+    {
+        var near = suggestion.Area is not null ? $" quanh {AgentReplyBuilder.Safe(suggestion.Area)}" : suggestion.AroundPin ? " quanh điểm bạn đã chấm trên bản đồ" : "";
+        var next = suggestion.HasPlan ? "Muốn cho món nào vào lịch thì nhắn mình ngày và bữa nhé." : "Muốn lập lịch từ các món này hay đổi món khác cứ nhắn mình nhé.";
+        return FillSlots($"Mình gợi ý vài món{near} nhé: {{dishes}} {next}", suggestion);
     }
 
     /// <summary>

@@ -2778,4 +2778,29 @@ public sealed class AgentToolExecutorTests
         dish.Restaurant.Longitude = Center.Longitude;
         return dish;
     }
+
+    // TEST-B2: The dishes the model names from common knowledge are looked up in the suggestion's province: one the catalog holds becomes an ai_knowledge dish
+    // with the catalog's own facts, one the list already shows or the catalog lacks stays a name with its reason. Nothing is added unless asked for.
+    /// <summary>Bún chả is found, phở gà is already in the list, bún thang is not on ANGI.</summary>
+    [Fact]
+    public async Task WithAiDishesAsync_LooksUpTheModelsNames()
+    {
+        var fixture = AgentTestData.Validator(Named(7, "Bún Chả Hàng Mành"), Named(8, "Phở Gà"));
+        var catalog = new Mock<ANGI.Application.Common.Interfaces.Repositories.Agent.IAgentCatalogRepository>();
+        catalog.Setup(x => x.SearchAsync("dish", "Bún chả", "Hà Nội", 10, It.IsAny<CancellationToken>())).ReturnsAsync([new(7, "Bún Chả Hàng Mành", 10, "Quán A", "Hà Nội", "1 A", true)]);
+        catalog.Setup(x => x.SearchAsync("dish", "Phở gà", "Hà Nội", 10, It.IsAny<CancellationToken>())).ReturnsAsync([new(8, "Phở Gà", 11, "Quán B", "Hà Nội", "2 B", true)]);
+        catalog.Setup(x => x.SearchAsync("dish", "Bún thang", "Hà Nội", 10, It.IsAny<CancellationToken>())).ReturnsAsync([]);
+        var tools = new AgentToolExecutor(fixture.Dishes.Object, fixture.Tags.Object, Mock.Of<IRecommendationService>(), new(),
+            new(fixture.Routes.Object), new(), Mock.Of<IAgentTelemetry>(), catalogSearch: catalog.Object);
+        var suggestion = new AgentDishSuggestion([new("Phở Gà", "Quán B", 50000, null, DishId: 8, Basis: AgentSuggestionBasis.Community)], false, false, "")
+            { Mixed = true, AiWanted = true, Province = "Hà Nội" };
+        AgentAiDish[] named = [new("Bún chả", "nướng than đặc trưng"), new("Phở gà", "món sáng"), new("Bún thang", "món cầu kỳ")];
+
+        var result = await tools.WithAiDishesAsync(AgentTestData.Context(null), suggestion, named, CancellationToken.None);
+
+        result.Dishes.Should().HaveCount(2);
+        result.Dishes[1].Should().Match<AgentSuggestedDish>(dish => dish.DishId == 7 && dish.Basis == AgentSuggestionBasis.AiKnowledge && dish.Note == "nướng than đặc trưng");
+        result.AiOnly.Should().BeEquivalentTo(new[] { new AgentAiDish("Phở gà", "món sáng", OnAngi: true), new AgentAiDish("Bún thang", "món cầu kỳ") });
+        (await tools.WithAiDishesAsync(AgentTestData.Context(null), suggestion with { AiWanted = false }, named, CancellationToken.None)).Dishes.Should().HaveCount(1);
+    }
 }

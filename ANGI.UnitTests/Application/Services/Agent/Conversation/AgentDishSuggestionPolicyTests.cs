@@ -153,4 +153,30 @@ public sealed class AgentDishSuggestionPolicyTests
         AgentDishSuggestionPolicy.FillSlots("Quanh Bạch Mai nhé. Bạn thử {name1} ở {restaurant1}, khoảng {price1} ({address1}); {name2} ở {restaurant2}, khoảng {price2}. Muốn đổi cứ nhắn.", suggestion)
             .Should().Be("Quanh Bạch Mai nhé. Bạn thử:\n- Phở Bò ở Phở Hùng (12 Lĩnh Nam), khoảng 65.000 đồng\n- Bún Chả ở Quán B, khoảng 45.000 đồng\nMuốn đổi cứ nhắn.");
     }
+
+    // TEST-B1: A broad suggestion is shown by basis under labels the backend writes (committee review 2026-12-01): the user's taste, the community's likes,
+    // then the dishes the model named from common knowledge, those on ANGI with their catalog facts and the others for reference only.
+    /// <summary>The model writes only the opening, {dishes} and the closing; every label, fact and note comes from the backend.</summary>
+    [Fact]
+    public void FillSlots_MixedSuggestion_GroupsDishesByBasis()
+    {
+        var suggestion = new AgentDishSuggestion([
+            new("Bún Chả", "Quán A", 45000, null, DishId: 1, Basis: AgentSuggestionBasis.Personalized),
+            new("Phở Gà", "Quán B", 50000, null, DishId: 2, Basis: AgentSuggestionBasis.Community),
+            new("Chả Cá", "Quán C", 120000, null, DishId: 3, Basis: AgentSuggestionBasis.AiKnowledge, Note: "cá nướng nghệ nổi tiếng")], true, false, "")
+        { Mixed = true, AiOnly = [new("Bún thang", "món cầu kỳ của Hà Nội xưa"), new("Phở gà", "món sáng quen thuộc", OnAngi: true)] };
+
+        var reply = AgentDishSuggestionPolicy.FillSlots("Hà Nội có nhiều món ngon nè: {dishes} Bạn muốn lập lịch từ các món này không?", suggestion);
+
+        const string NL = "\n";
+        reply.Should().Be("Hà Nội có nhiều món ngon nè:" + NL +
+            AgentDishSuggestionPolicy.PersonalizedLabel + NL + "- Bún Chả ở Quán A, khoảng 45.000 đồng" + NL + NL +
+            AgentDishSuggestionPolicy.CommunityLabel + NL + "- Phở Gà ở Quán B, khoảng 50.000 đồng" + NL + NL +
+            AgentDishSuggestionPolicy.AiLabel + NL + "- Chả Cá ở Quán C, khoảng 120.000 đồng (cá nướng nghệ nổi tiếng; có trên ANGI)" + NL +
+            "- Bún thang: món cầu kỳ của Hà Nội xưa (chưa có trên ANGI, chỉ để tham khảo)" + NL + "- Phở gà: món sáng quen thuộc (có trên ANGI, xem ở trên)" + NL +
+            "Bạn muốn lập lịch từ các món này không?");
+        // With no taste profile there is no taste group: a note says why instead of an empty label.
+        AgentDishSuggestionPolicy.FillSlots("{dishes}", suggestion with { Dishes = [suggestion.Dishes[1]], AiOnly = [] })
+            .Should().Be(AgentDishSuggestionPolicy.NoTasteNote + NL + NL + AgentDishSuggestionPolicy.CommunityLabel + NL + "- Phở Gà ở Quán B, khoảng 50.000 đồng");
+    }
 }

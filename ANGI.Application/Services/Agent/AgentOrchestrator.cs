@@ -777,15 +777,23 @@ public sealed class AgentOrchestrator(IAgentLlmService llm, AgentToolExecutor to
         // Chỉ điền các ô {name1}…; không kiểm câu. Không có câu model (provider lỗi, hết giờ hay hết lượt gọi đúng lúc viết câu, hoặc câu rỗng) thì dùng
         // câu cố định dựng từ cùng các món: trước đây lượt đó chỉ còn danh sách món trơn, hoặc tin nhắn rỗng khi có 0 hay 1 món.
         var fixedReply = suggestion.ByMeal || string.IsNullOrWhiteSpace(output?.Reply);
+        // A broad suggestion may carry dishes the model named from common knowledge: the backend looks them up and shows them as their own group.
+        if (suggestion.Mixed)
+        {
+            suggestion = await tools.WithAiDishesAsync(context, suggestion, output?.AiDishes, ct);
+            suggestion = suggestion with { FixedReply = AgentDishSuggestionPolicy.MixedReply(suggestion) };
+        }
         var reply = fixedReply ? suggestion.FixedReply : Raw(AgentDishSuggestionPolicy.FillSlots(output!.Reply, suggestion));
-        telemetry.Record("dish_suggestion", context.ConversationId, context.TurnId, context.AttemptId, new { provider = true, suggestion.Personalized, fixedReply });
+        telemetry.Record("dish_suggestion", context.ConversationId, context.TurnId, context.AttemptId, new { provider = true, suggestion.Personalized, fixedReply, suggestion.Mixed });
         // STEP-02: Return the new result. The user moved on, so an earlier question no longer waits; the plan being built stays in the state and the question in the history.
         // The shown dishes are remembered past this turn, so a later "thêm món đó vào bữa tối ngày 2" or "3 món này vào bữa sáng" knows which dishes are meant.
-        var offered = suggestion.Dishes.Where(dish => dish.DishId > 0).Select(dish => new AgentOfferedDish(dish.DishId, dish.Name, dish.RestaurantId, dish.Restaurant)).ToArray();
+        var offered = suggestion.Dishes.Where(dish => dish.DishId > 0).Select(dish => new AgentOfferedDish(dish.DishId, dish.Name, dish.RestaurantId, dish.Restaurant, dish.Basis)).ToArray();
         // Each list shown is kept with its conditions (at most five), so a later "dựa vào các món like nhiều nhất" can name that list (conversation 597).
+        // The model's dishes ANGI does not hold are kept beside it, so "lập lịch theo đề xuất của bạn" can say which of them cannot be planned.
         var lists = turnState.OfferedLists ?? [];
+        var aiOnly = suggestion.AiOnly.Where(dish => !dish.OnAngi).ToArray();
         if (offered.Length > 0)
-            lists = [.. lists, new AgentOfferedList(lists.Length == 0 ? 1 : lists.Max(list => list.Id) + 1, context.Suggested, offered)];
+            lists = [.. lists, new AgentOfferedList(lists.Length == 0 ? 1 : lists.Max(list => list.Id) + 1, context.Suggested, offered, aiOnly.Length > 0 ? aiOnly : null)];
         // A trip with no province yet takes the catalog province the suggestion was located in: the user already said where they are eating.
         var province = string.IsNullOrWhiteSpace(turnState.Province) && !AgentIntakePolicy.HasPlan(context) ? context.SuggestionProvince ?? turnState.Province : turnState.Province;
         return new(reply, turnState with { Province = province, DishOffered = true, PendingQuestion = null, OfferedDishes = offered.Length > 0 ? offered : turnState.OfferedDishes,

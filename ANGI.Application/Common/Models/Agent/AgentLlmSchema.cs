@@ -68,7 +68,8 @@ public static class AgentLlmSchema
             ["type"] = Choice("add", "replace", "remove", "move"), ["targetItemKey"] = Nullable(Scalar("string")), ["item"] = Nullable(Item)
         })),
         ["dishNotes"] = ArrayOf(Obj(new() { ["dishId"] = Scalar("integer"), ["intro"] = Scalar("string"), ["reason"] = Scalar("string") })),
-        ["daySummaries"] = ArrayOf(Obj(new() { ["dayNumber"] = Scalar("integer"), ["summary"] = Scalar("string") }))
+        ["daySummaries"] = ArrayOf(Obj(new() { ["dayNumber"] = Scalar("integer"), ["summary"] = Scalar("string") })),
+        ["aiDishes"] = ArrayOf(Obj(new() { ["name"] = Scalar("string"), ["reason"] = Scalar("string") }))
     });
     public static readonly IReadOnlyDictionary<string, object> Tools = new Dictionary<string, object>
     {
@@ -103,7 +104,7 @@ public static class AgentLlmSchema
             ["dishNames"] = Nullable(ArrayOf(Scalar("string"))),
             ["mealSlots"] = Nullable(ArrayOf(Choice("breakfast", "lunch", "dinner", "snack", "late_night"))),
             ["areaKind"] = Nullable(Choice(PlaceKinds)), ["areaParts"] = Nullable(ArrayOf(Scalar("string"))),
-            ["wish"] = Nullable(Scalar("string"))
+            ["wish"] = Nullable(Scalar("string")), ["mixed"] = Scalar("boolean")
         }),
         // Adds, replaces or removes dishes of the plan. Each op targets a dish by itemKey or by day and meal, and names the new dish (add: exactly one,
         // replace: at most one) by id from a list the chat showed, by name, or as a kind by catalog tags. The backend finds and checks every dish.
