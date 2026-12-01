@@ -69,7 +69,7 @@ public static class AgentLlmSchema
         })),
         ["dishNotes"] = ArrayOf(Obj(new() { ["dishId"] = Scalar("integer"), ["intro"] = Scalar("string"), ["reason"] = Scalar("string") })),
         ["daySummaries"] = ArrayOf(Obj(new() { ["dayNumber"] = Scalar("integer"), ["summary"] = Scalar("string") })),
-        ["aiDishes"] = ArrayOf(Obj(new() { ["name"] = Scalar("string"), ["reason"] = Scalar("string") }))
+        ["aiDishes"] = ArrayOf(Obj(new() { ["name"] = Scalar("string"), ["reason"] = Scalar("string"), ["aliases"] = ArrayOf(Scalar("string")) }))
     });
     public static readonly IReadOnlyDictionary<string, object> Tools = new Dictionary<string, object>
     {

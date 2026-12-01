@@ -1684,6 +1684,9 @@ public sealed class AgentToolExecutor(IDishRepository dishes, ITagRepository tag
     /// <summary>Most dishes the model may name from common knowledge for one suggestion.</summary>
     public const int MaxAiDishes = 5;
 
+    /// <summary>Other spellings of one AI dish tried in the catalog.</summary>
+    private const int MaxAiAliases = 3;
+
     /// <summary>
     /// Looks up the dishes the model named from common knowledge in the suggestion's province. A name the catalog holds becomes an ai_knowledge dish with
     /// the catalog's own restaurant and price (so it can be planned); one the list already shows, or the catalog lacks, stays a name with its reason.
@@ -1702,8 +1705,16 @@ public sealed class AgentToolExecutor(IDishRepository dishes, ITagRepository tag
             var name = AgentReplyBuilder.Safe(ai.Name.Trim());
             var reason = AgentReplyBuilder.Safe((ai.Reason ?? "").Trim()).TrimEnd('.', '!', ';', ',', ' ');
             if (reason.Length > MaxPlaceName * 2) reason = reason[..(MaxPlaceName * 2)].TrimEnd() + "…";
-            var matches = catalogSearch is null ? [] : await catalogSearch.SearchAsync("dish", ai.Name.Trim(), suggestion.Province, 10, ct);
-            var available = matches.Where(match => match.Available).ToArray();
+            // The name first, then the other spellings the model gave, until one is found: the catalog writes "Cafe trứng" where the model says
+            // "Cà phê trứng" (live run 2026-12-01). No synonym list in code; the model knows how a dish is usually spelled.
+            AgentCatalogMatch[] available = [];
+            foreach (var spelling in (ai.Aliases ?? []).Where(alias => !string.IsNullOrWhiteSpace(alias) && alias.Length <= MaxPlaceName).Take(MaxAiAliases)
+                .Prepend(ai.Name).Select(text => text.Trim()).DistinctBy(AgentScopedPlanning.Normalize))
+            {
+                if (catalogSearch is null) break;
+                available = (await catalogSearch.SearchAsync("dish", spelling, suggestion.Province, 10, ct)).Where(match => match.Available).ToArray();
+                if (available.Length > 0) break;
+            }
             if (available.Any(match => shown.Contains(AgentScopedPlanning.Normalize(match.Name)))) { only.Add(new(name, reason, OnAngi: true)); continue; }
             var card = available.Length == 0 ? null
                 : (await dishes.GetCardDishesAsync([.. available.Select(match => (int)match.Id)], ct)).Where(dish => !used.Contains(dish.Id)).MinBy(dish => dish.Price);

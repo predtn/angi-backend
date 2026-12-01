@@ -2785,20 +2785,24 @@ public sealed class AgentToolExecutorTests
     [Fact]
     public async Task WithAiDishesAsync_LooksUpTheModelsNames()
     {
-        var fixture = AgentTestData.Validator(Named(7, "Bún Chả Hàng Mành"), Named(8, "Phở Gà"));
+        var fixture = AgentTestData.Validator(Named(7, "Bún Chả Hàng Mành"), Named(8, "Phở Gà"), Named(9, "Cafe trứng"));
         var catalog = new Mock<ANGI.Application.Common.Interfaces.Repositories.Agent.IAgentCatalogRepository>();
         catalog.Setup(x => x.SearchAsync("dish", "Bún chả", "Hà Nội", 10, It.IsAny<CancellationToken>())).ReturnsAsync([new(7, "Bún Chả Hàng Mành", 10, "Quán A", "Hà Nội", "1 A", true)]);
         catalog.Setup(x => x.SearchAsync("dish", "Phở gà", "Hà Nội", 10, It.IsAny<CancellationToken>())).ReturnsAsync([new(8, "Phở Gà", 11, "Quán B", "Hà Nội", "2 B", true)]);
         catalog.Setup(x => x.SearchAsync("dish", "Bún thang", "Hà Nội", 10, It.IsAny<CancellationToken>())).ReturnsAsync([]);
+        // The catalog writes "Cafe trứng": the model's name finds nothing, the spelling it gave beside it does.
+        catalog.Setup(x => x.SearchAsync("dish", "Cà phê trứng", "Hà Nội", 10, It.IsAny<CancellationToken>())).ReturnsAsync([]);
+        catalog.Setup(x => x.SearchAsync("dish", "Cafe trứng", "Hà Nội", 10, It.IsAny<CancellationToken>())).ReturnsAsync([new(9, "Cafe trứng", 12, "Quán C", "Hà Nội", "3 C", true)]);
         var tools = new AgentToolExecutor(fixture.Dishes.Object, fixture.Tags.Object, Mock.Of<IRecommendationService>(), new(),
             new(fixture.Routes.Object), new(), Mock.Of<IAgentTelemetry>(), catalogSearch: catalog.Object);
         var suggestion = new AgentDishSuggestion([new("Phở Gà", "Quán B", 50000, null, DishId: 8, Basis: AgentSuggestionBasis.Community)], false, false, "")
             { Mixed = true, AiWanted = true, Province = "Hà Nội" };
-        AgentAiDish[] named = [new("Bún chả", "nướng than đặc trưng"), new("Phở gà", "món sáng"), new("Bún thang", "món cầu kỳ")];
+        AgentAiDish[] named = [new("Bún chả", "nướng than đặc trưng"), new("Phở gà", "món sáng"), new("Bún thang", "món cầu kỳ"), new("Cà phê trứng", "kem trứng béo", Aliases: ["Cafe trứng"])];
 
         var result = await tools.WithAiDishesAsync(AgentTestData.Context(null), suggestion, named, CancellationToken.None);
 
-        result.Dishes.Should().HaveCount(2);
+        result.Dishes.Should().HaveCount(3);
+        result.Dishes[2].Should().Match<AgentSuggestedDish>(dish => dish.DishId == 9 && dish.Basis == AgentSuggestionBasis.AiKnowledge);
         result.Dishes[1].Should().Match<AgentSuggestedDish>(dish => dish.DishId == 7 && dish.Basis == AgentSuggestionBasis.AiKnowledge && dish.Note == "nướng than đặc trưng");
         result.AiOnly.Should().BeEquivalentTo(new[] { new AgentAiDish("Phở gà", "món sáng", OnAngi: true), new AgentAiDish("Bún thang", "món cầu kỳ") });
         (await tools.WithAiDishesAsync(AgentTestData.Context(null), suggestion with { AiWanted = false }, named, CancellationToken.None)).Dishes.Should().HaveCount(1);

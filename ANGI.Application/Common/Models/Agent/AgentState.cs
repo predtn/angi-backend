@@ -321,8 +321,8 @@ public sealed record AgentSuggestedDish(string Name, string Restaurant, decimal 
     string? Basis = null, string? Note = null);
 
 /// <summary>A dish the model named from common knowledge for a broad suggestion: its name and a one-line reason. OnAngi marks a name the catalog holds that
-/// the list above already shows.</summary>
-public sealed record AgentAiDish(string Name, string Reason, bool OnAngi = false);
+/// the list above already shows. Aliases are other usual spellings the model gives ("Cafe trứng" for "Cà phê trứng"), used only for the catalog lookup.</summary>
+public sealed record AgentAiDish(string Name, string Reason, bool OnAngi = false, string[]? Aliases = null);
 
 /// <summary>The three bases a suggestion can show, in display order.</summary>
 public static class AgentSuggestionBasis
