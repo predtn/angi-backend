@@ -22,7 +22,7 @@ namespace ANGI.Application.UseCases.Agent.SendMessage;
 public sealed class SendAgentMessageUseCase(IValidator<SendAgentMessageRequestDto> validator, IAgentRepository repository,
     IRoadmapRepository roadmaps, ICurrentUserService user, IUnitOfWork unitOfWork, TimeProvider clock,
     AgentLimits limits, AgentContextBuilder contextBuilder, AgentOrchestrator orchestrator, IAgentTelemetry telemetry,
-    AgentProposalCommitter committer) : ISendAgentMessageUseCase
+    AgentProposalCommitter committer, IAgentWebSearch? web = null) : ISendAgentMessageUseCase
 {
     /// <summary>Replays completed requests before version checks and prevents late or concurrent attempts from writing state.</summary>
     public async Task<AgentTurnDto> ExecuteAsync(long id, SendAgentMessageRequestDto request, CancellationToken ct)
@@ -168,6 +168,23 @@ public sealed class SendAgentMessageUseCase(IValidator<SendAgentMessageRequestDt
                 context = await contextBuilder.BuildAsync(conversation, request, ct);
                 context.TurnId = message.TurnId;
                 context.AttemptId = attemptId;
+                // One bounded web search may answer this turn: asked by the composer web switch, or by the read step when the user asks to search the web
+                // in words. A web turn answers with the web result alone, without an ANGI plan or suggestion (user decision 2026-12-03: the user asked for the
+                // web, and the extra planning cost model calls). Its places are reference only.
+                if (web is not null)
+                {
+                    var known = context.State;
+                    var webRequest = new AgentWebRequest(userId, request.Content, known.NamedAreaLabel ?? known.LastSuggestion?.Area ?? known.Province, known.NumDays);
+                    context.WebStarter = () => web.SearchAsync(webRequest, ct);
+                }
+                // The web switch is on: no model call at all; the state, the open questions and the draft stay as they were.
+                if (context.WebStarter is not null && request.WebSearch)
+                {
+                    context.StartWeb();
+                    prepared = new("", context.State, null, null, AgentOrchestrator.WebOnly);
+                }
+                else
+                {
                 // (b) Lấy ra hai "lời mời" lượt trước để lại, rồi xóa chúng khỏi state. Mỗi lời mời chỉ có hiệu lực cho đúng lượt ngay sau nó:
                 //     - pendingSave: lượt trước Agent vừa hỏi "Bạn có muốn lưu lịch không?" (hoặc "lưu từ ngày nào?").
                 //     - DishOffered: lượt trước Agent vừa gợi ý thêm món.
@@ -218,6 +235,7 @@ public sealed class SendAgentMessageUseCase(IValidator<SendAgentMessageRequestDt
                 if (prepared.Action == "reset") prepared = prepared with { State = await ResetStateAsync(conversation, message.SequenceNo, ct) };
                 else if (prepared.Action == "discard") prepared = prepared with
                     { State = context.State with { PendingQuestion = null, PendingStateChange = null, PendingPlanningRequest = null, PlanningIntake = null, FocusDay = null, FocusMeal = null } };
+                }
             }
             // STEP-32: When context exists and prepared.Snapshot exists, set prepared.
             // Mọi đường tạo bản nháp, kể cả không qua model, đều đi qua đây nên phần giới thiệu luôn khớp với món cuối cùng.
@@ -226,6 +244,15 @@ public sealed class SendAgentMessageUseCase(IValidator<SendAgentMessageRequestDt
             // turn resolve it to a branch with a longer name (Round 3, AG-22: a branch was picked on the first turn without asking).
             if (context is { AmbiguousNames.Count: > 0 })
                 prepared = prepared with { State = prepared.State with { CatalogChoices = [.. (prepared.State.CatalogChoices ?? []).Concat(context.AmbiguousNames).Distinct().TakeLast(10)] } };
+            // STEP-32b: The web search ends within its own timeout (a failure, timeout or used-up daily limit gives a short notice, not an error); on a web turn
+            // its block is the whole reply.
+            if (context?.WebTask is { } webTask)
+            {
+                var found = await webTask;
+                telemetry.Record("web_search", id, message.TurnId, attemptId, new { found.Status, places = found.Places.Length, found.Searches, found.InputTokens, found.CachedTokens, found.OutputTokens, found.ElapsedMs, found.UsedToday,
+                    found.Trace?.ProviderStatus, found.Trace?.IncompleteReason, found.Trace?.Actions, found.Trace?.ReasoningTokens, found.Trace?.HasMessage, found.Trace?.HttpStatus, found.Trace?.Error, found.Trace?.Retried, found.Trace?.FirstTry });
+                prepared = prepared with { Reply = AgentWebBlock.Append(prepared.Reply, found) };
+            }
             // STEP-33: Return the result of FinishAsync.
             // Giai đoạn 3: nhận lại khóa và kiểm tra quyền ghi trước khi lưu trọn kết quả một lượt.
             return await FinishAsync(conversation.Id, userId, message, attemptId, claimedVersion, request, context, prepared, ct);

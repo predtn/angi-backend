@@ -25,7 +25,7 @@ public sealed class AgentPlaceResolverTests
     public void IsProvince_NameWithoutPrefix_IsTheCatalogProvince(string place, bool expected) =>
         AgentPlaceResolver.IsProvince(place, ["Thành phố Hà Nội", "Tỉnh Lào Cai"]).Should().Be(expected);
 
-    // TEST-01: The reported itinerary resolves without asking for the province; districts come from addresses, the landmark from its alias, and the far place from the map with a wider radius.
+    // TEST-01: The reported itinerary resolves without asking for the province; districts come from addresses, the landmark from its alias, and the far place from the map with the widest radius allowed (12 km).
     /// <summary>Ensures the failed test message now yields a place for each day, the map being called only for the name addresses cannot answer.</summary>
     [Fact]
     public async Task LocateAsync_ReportedItinerary_ResolvesEachDay()
@@ -46,9 +46,34 @@ public sealed class AgentPlaceResolverTests
         trip.DayAreas[0].RadiusKm.Should().Be(3m);
         trip.DayAreas[1].Latitude.Should().Be(21.0368m, "the landmark uses its own position, not the middle of its district");
         trip.DayAreas[1].Longitude.Should().Be(105.8347m);
-        trip.DayAreas[2].RadiusKm.Should().BeGreaterThan(AgentPlaceResolver.WideRadiusKm);
+        trip.DayAreas[2].RadiusKm.Should().Be(AgentPlaceResolver.WideRadiusKm, "a far place with few restaurants is searched no wider than 12 km (user decision 2026-12-02)");
         // STEP-03: Verify SearchAsync is called once.
         search.Verify(x => x.SearchAsync(It.IsAny<string>(), It.IsAny<decimal?>(), It.IsAny<decimal?>(), It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    // TEST-01b: "Công viên Yên Sở" (conversation 191): the map has no such park, only parks with other names and the ward "Yên Sở", so the park is located at
+    // the ward; a business that only borrows the rest of the name ("Yên Sở Plaza") is not taken.
+    /// <summary>A park named after its ward is found through the ward.</summary>
+    [Theory]
+    [InlineData("locality", "Yên Sở", true)]
+    [InlineData("poi", "Yên Sở Plaza", false)]
+    public async Task LocateAsync_ParkNamedAfterWard_IsTheWard(string type, string name, bool located)
+    {
+        var search = new Mock<IPlaceSearchService>();
+        search.Setup(x => x.SearchAsync("Công viên Yên Sở, Hà Nội", It.IsAny<decimal?>(), It.IsAny<decimal?>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync([new AgentPlaceCandidate("Công Viên Văn Hóa Thông Tin Yên Sở", "Yên Sở, Hà Nội", "poi", 21.043m, 105.680m),
+                new AgentPlaceCandidate("Yên Sở", "Hà Nội, Việt Nam", "locality", 20.9638m, 105.8687m)]);
+        search.Setup(x => x.SearchAsync("Yên Sở, Hà Nội", It.IsAny<decimal?>(), It.IsAny<decimal?>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync([new AgentPlaceCandidate(name, "Hà Nội, Việt Nam", type, 20.9638m, 105.8687m)]);
+
+        var trip = await Locate(Resolver(search.Object), "Hà Nội", (1, "Công viên Yên Sở"));
+
+        if (located)
+        {
+            trip!.DayAreas.Should().ContainSingle().Which.Label.Should().Be("Công Viên Yên Sở");
+            trip.DayAreas[0].Latitude.Should().Be(20.9638m);
+        }
+        else trip!.Unresolved.Should().Equal("Công viên Yên Sở");
     }
 
     // TEST-02: A map answer that only looks similar is refused; covers the real "Lăng Bác" style mismatch, the city returned for nonsense, no result and an unavailable service.
@@ -210,6 +235,18 @@ public sealed class AgentPlaceResolverTests
         (await Resolver(search.Object).LocateAsync("Hà Nội", "Hà Nội", true, Provinces, default)).Should().BeNull();
         (await Resolver(search.Object).LocateAsync("Times City", "Hà Nội", false, Provinces, default)).Should().BeNull();
         (await Resolver(search.Object).LocateAsync("Cầu Giấy", "Hà Nội", false, Provinces, default))!.Label.Should().Be("Cầu Giấy");
+    }
+
+    // TEST-10b: A place written with its administrative word ("thị xã Sơn Tây" in conversation 171, "quận Cầu Giấy") is located by its name when the whole
+    // phrase finds nothing, as addresses and the map write it.
+    [Theory]
+    [InlineData("quận Cầu Giấy")]
+    [InlineData("thị xã Cầu Giấy")]
+    public async Task LocateAsync_AdministrativeWord_LocatesTheName(string place)
+    {
+        var search = new Mock<IPlaceSearchService>(MockBehavior.Strict);
+
+        (await Resolver(search.Object).LocateAsync(place, "Hà Nội", false, Provinces, default))!.Label.Should().Be("Cầu Giấy");
     }
 
     // TEST-11: A province or city the model read as one (kind=province) is never located inside the trip's province, even though the map offers a business with that name;
@@ -510,6 +547,31 @@ public sealed class AgentPlaceResolverTests
         trip.TripAreaMissed.Should().BeTrue();
         moved.OriginMode.Should().Be(originKept ? "gps" : "none");
         AgentScopedPlanning.Area(moved, 1).Should().Match<object?>(area => (area != null) == originKept);
+    }
+
+    // TEST-40: A landmark the map cannot confirm is placed by the ward or district the model said it is in (conversation 192, "Bảo tàng Lịch sử Quốc gia").
+    /// <summary>Without parts the landmark stays unresolved; with them it takes the first part that is found, keeps its own label and is reported.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task LocateAsync_LandmarkWithParts_IsPlacedByItsArea(bool withParts)
+    {
+        // STEP-01: Locate day 1 at the museum with no map service, with or without the parts the model gave.
+        string[]? parts = withParts ? ["Không Có Phường", "Hoàn Kiếm"] : null;
+        var trip = await Resolver(null).LocateAsync(null, [new AgentLocateStop([1], "Bảo tàng Lịch sử Quốc gia", "landmark", parts)], new AgentState { Province = "Hà Nội" }, Provinces, default);
+
+        // STEP-02: Assert the day sits in Hoàn Kiếm under the museum's name only when parts were given.
+        if (!withParts)
+        {
+            trip.DayAreas.Should().BeEmpty();
+            trip.Unresolved.Should().Equal("Bảo tàng Lịch sử Quốc gia");
+            trip.ViaParts.Should().BeNull();
+            return;
+        }
+        trip.DayAreas.Single().Label.Should().Be("Bảo Tàng Lịch Sử Quốc Gia");
+        trip.DayAreas.Single().Latitude.Should().BeApproximately(21.03m, 0.01m);
+        trip.Unresolved.Should().BeEmpty();
+        trip.ViaParts.Should().Equal("Bảo tàng Lịch sử Quốc gia → Hoàn Kiếm");
     }
 
     /// <summary>Locates day 1 at a place read with the given kind.</summary>

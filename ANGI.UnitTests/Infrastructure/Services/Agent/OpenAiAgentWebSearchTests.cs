@@ -1,0 +1,200 @@
+using System.Net;
+using System.Text;
+using System.Text.Json;
+using ANGI.Application.Common.Models.Agent;
+using ANGI.Application.Services.Agent.Conversation;
+using ANGI.Infrastructure.Services.Agent;
+using ANGI.Infrastructure.Services.Ai;
+using FluentAssertions;
+using Microsoft.Extensions.Caching.Memory;
+using Microsoft.Extensions.Options;
+
+namespace ANGI.UnitTests.Infrastructure.Services.Agent;
+
+/// <summary>Verifies the bounded web search request, the reading of a Responses API answer, the daily limit and the reply block.</summary>
+public sealed class OpenAiAgentWebSearchTests
+{
+    // TEST-01: The request carries the fixed budget (web_search tool, max_tool_calls, strict schema); the answer's places, searches and usage are read,
+    // places beyond five are cut, and the reply block labels them as unverified web places with time and searches.
+    [Fact]
+    public async Task SearchAsync_SendsFixedBudgetAndReadsPlaces()
+    {
+        JsonElement sent = default;
+        var handler = new Handler(async request =>
+        {
+            request.RequestUri!.AbsolutePath.Should().EndWith("/responses");
+            sent = JsonDocument.Parse(await request.Content!.ReadAsStringAsync()).RootElement.Clone();
+            var places = Enumerable.Range(1, 7).Select(i => new { name = $"Quán {i}", dish = "Phở", address = (string?)null, url = $"https://example.vn/{i}", why = "nổi tiếng" });
+            return Answer(new { places, note = "Đây là 5 điểm nổi bật để tham khảo." }, searches: 2);
+        });
+
+        var result = await Search(handler).SearchAsync(new AgentWebRequest(7, "ăn ở Hà Nội 3 ngày", "Thành phố Hà Nội", 3), CancellationToken.None);
+
+        sent.GetProperty("max_tool_calls").GetInt32().Should().Be(3);
+        sent.GetProperty("max_output_tokens").GetInt32().Should().Be(5000);
+        sent.GetProperty("tools")[0].GetProperty("type").GetString().Should().Be("web_search");
+        sent.GetProperty("text").GetProperty("format").GetProperty("strict").GetBoolean().Should().BeTrue();
+        sent.GetProperty("input").GetString().Should().Contain("Số ngày chuyến đi: 3");
+        result.Status.Should().Be("ok");
+        result.Places.Should().HaveCount(AgentWebRequest.MaxPlaces);
+        result.Searches.Should().Be(2);
+        (result.InputTokens, result.CachedTokens, result.OutputTokens).Should().Be((5000, 1000, 400));
+        var block = AgentWebBlock.Append("Lịch 3 ngày xong rồi nè.", result with { ElapsedMs = 61_400 });
+        block.Should().StartWith("Lịch 3 ngày xong rồi nè.\n\n" + AgentWebBlock.Label + " · 61 giây:\n- Phở – Quán 1: nổi tiếng https://example.vn/1");
+        block.Should().EndWith("Đây là 5 điểm nổi bật để tham khảo.");
+    }
+
+    // TEST-01b: A schedule answer (places with day and meal) keeps one place per day and meal within three days and the trip's days, ordered by day
+    // then breakfast, lunch, dinner; the block groups it under "Ngày N:" with the meal at the start of each line. The schema asks for day and meal.
+    [Fact]
+    public async Task SearchAsync_ScheduleByDayAndMeal()
+    {
+        JsonElement sent = default;
+        var handler = new Handler(async request =>
+        {
+            sent = JsonDocument.Parse(await request.Content!.ReadAsStringAsync()).RootElement.Clone();
+            object Place(string name, int? day, string? meal) => new { name, dish = "Phở", address = (string?)null, url = (string?)null, why = (string?)null, day, meal };
+            var places = new[]
+            {
+                Place("Tối 1", 1, "dinner"), Place("Sáng 1", 1, "breakfast"), Place("Trưa 1", 1, "lunch"), Place("Trưa 1 lặp", 1, "lunch"),
+                Place("Sáng 2", 2, "breakfast"), Place("Sáng 3", 3, "breakfast"), Place("Không bữa", 2, null), Place("Bữa lạ", 2, "snack")
+            };
+            return Answer(new { places, note = (string?)null }, searches: 3);
+        });
+
+        var result = await Search(handler).SearchAsync(new AgentWebRequest(7, "lập lịch ăn ở Hà Nội", "Thành phố Hà Nội", 2), CancellationToken.None);
+
+        var item = sent.GetProperty("text").GetProperty("format").GetProperty("schema").GetProperty("properties").GetProperty("places").GetProperty("items");
+        item.GetProperty("required").EnumerateArray().Select(name => name.GetString()).Should().Contain(["day", "meal"]);
+        result.Places.Select(place => place.Name).Should().Equal("Sáng 1", "Trưa 1", "Tối 1", "Sáng 2");
+        AgentWebBlock.Block(result with { ElapsedMs = 15_000 }).Should().Be(
+            AgentWebBlock.Label + " · 15 giây:\nNgày 1:\n- Sáng: Phở – Sáng 1\n- Trưa: Phở – Trưa 1\n- Tối: Phở – Tối 1\nNgày 2:\n- Sáng: Phở – Sáng 2");
+    }
+
+    // TEST-01d: A place the schedule already used stays (no empty meal) and is marked with the day it first appeared.
+    [Fact]
+    public void Block_MarksRepeatedPlace()
+    {
+        var web = new AgentWebResult("ok", [new("Phở Gà Nguyệt", null, null, null, null, 1, "breakfast"), new("Bún chả", null, null, null, null, 1, "lunch"),
+            new("Phở gà Nguyệt", null, null, null, null, 2, "dinner")], null, 3, 0, 0, 0, 20_000);
+
+        AgentWebBlock.Block(web).Should().EndWith("Ngày 1:\n- Sáng: Phở Gà Nguyệt\n- Trưa: Bún chả\nNgày 2:\n- Tối: Phở gà Nguyệt (quán đã gợi ý ở Ngày 1)");
+    }
+
+    // TEST-01e: A schedule line is the dish, the place and the first two address parts, without plus code, postal code, country or the provider's reason
+    // (conversation 191: full addresses and reasons made a three-day schedule hard to read).
+    [Fact]
+    public void Block_ScheduleLine_IsShort()
+    {
+        var place = new AgentWebPlace("Bún thang Phố Hiến xưa", "Bún thang lươn", "M3C5+FPX, Trần Quang Khải, Phố Hiến, Hưng Yên 17000, Việt Nam",
+            "https://example.vn/a", "Thử món bún thang lươn đặc trưng.", 1, "breakfast");
+        var web = new AgentWebResult("ok", [place], null, 4, 0, 0, 0, 16_000);
+
+        AgentWebBlock.Block(web).Should().EndWith("Ngày 1:\n- Sáng: Bún thang lươn – Bún thang Phố Hiến xưa (Trần Quang Khải, Phố Hiến) https://example.vn/a");
+    }
+
+    // TEST-01c: Without any day and meal the answer is a plain list of at most five places, and a stray day alone does not make it a schedule.
+    [Fact]
+    public void Capped_PlainListWithoutSchedule()
+    {
+        var places = Enumerable.Range(1, 7).Select(i => new AgentWebPlace($"Quán {i}", null, null, null, null, i == 1 ? 1 : null)).ToArray();
+
+        var capped = OpenAiAgentWebSearch.Capped(places, null);
+
+        capped.Should().HaveCount(AgentWebRequest.MaxPlaces);
+        capped.Should().OnlyContain(place => place.Day == null && place.Meal == null);
+    }
+
+    // TEST-02: The daily limit is counted per user: past it no provider call is made and the block says the searches are used up; a provider error is sent
+    // once more and then failed, and the two calls count as one search of the day.
+    [Fact]
+    public async Task SearchAsync_LimitAndFailure()
+    {
+        var handler = new Handler(_ => Task.FromResult(new HttpResponseMessage(HttpStatusCode.InternalServerError)));
+        var search = Search(handler, perDay: 1);
+
+        var first = await search.SearchAsync(new AgentWebRequest(7, "phở", null, null), CancellationToken.None);
+        var second = await search.SearchAsync(new AgentWebRequest(7, "phở", null, null), CancellationToken.None);
+        var other = await search.SearchAsync(new AgentWebRequest(8, "phở", null, null), CancellationToken.None);
+
+        first.Status.Should().Be("failed");
+        second.Status.Should().Be("limit");
+        other.Status.Should().Be("failed");
+        handler.Calls.Should().Be(4);
+        AgentWebBlock.Block(second).Should().Be("🌐 Hôm nay bạn đã dùng hết 1 lượt tìm trên web, mai bạn thử lại nhé.");
+    }
+
+    private static OpenAiAgentWebSearch Search(Handler handler, int perDay = 5) => new(new HttpClient(handler) { BaseAddress = new("https://api.example.test/v1/") },
+        Options.Create(new AiSettings { ApiKey = "test-key", Model = "gpt-6-luna" }), new MemoryCache(new MemoryCacheOptions()),
+        new AgentLimits { WebSearchesPerDay = perDay });
+
+    // TEST-03: An answer without a final message is sent once more; when the second has none either the search is failed, and the trace keeps what the
+    // provider said about it: status, incomplete reason, each call by action and status, reasoning tokens (replay c192-1203d-x2: 25 calls and no message,
+    // with nothing in the logs to say why). The usage of both calls is reported.
+    [Fact]
+    public async Task SearchAsync_NoMessage_IsSentOnceMoreThenFailedWithTheProviderTrace()
+    {
+        var handler = new Handler(_ => Task.FromResult(NoMessage()));
+
+        var result = await Search(handler).SearchAsync(new AgentWebRequest(7, "michelin", "Hà Nội", 3), CancellationToken.None);
+
+        handler.Calls.Should().Be(2);
+        result.Status.Should().Be("failed");
+        result.Searches.Should().Be(6);
+        result.InputTokens.Should().Be(1800);
+        result.Trace.Should().BeEquivalentTo(new AgentWebTrace("incomplete", "max_tool_calls",
+            new Dictionary<string, int> { ["search:completed"] = 2, ["open_page:completed"] = 1 }, 40, false, Retried: true,
+            FirstTry: "incomplete (max_tool_calls)/no message, search:completed=2, open_page:completed=1"));
+    }
+
+    // TEST-03b: A second call that answers gives the places, marked as retried; a refused request (4xx other than 429) is not sent again.
+    [Fact]
+    public async Task SearchAsync_SecondCallAnswers_RefusedIsNotRetried()
+    {
+        var calls = 0;
+        var handler = new Handler(_ => Task.FromResult(++calls == 1 ? NoMessage() : Answer(new { places = new[] { new { name = "Quán 1", dish = "Phở", address = (string?)null, url = (string?)null, why = (string?)null } }, note = (string?)null }, searches: 1)));
+        var result = await Search(handler).SearchAsync(new AgentWebRequest(7, "phở", "Hà Nội", null), CancellationToken.None);
+        result.Status.Should().Be("ok");
+        result.Places.Should().ContainSingle();
+        result.Trace!.Retried.Should().BeTrue();
+        result.UsedToday.Should().Be(1);
+
+        var refused = new Handler(_ => Task.FromResult(new HttpResponseMessage(HttpStatusCode.BadRequest)));
+        (await Search(refused).SearchAsync(new AgentWebRequest(7, "phở", null, null), CancellationToken.None)).Status.Should().Be("failed");
+        refused.Calls.Should().Be(1);
+    }
+
+    private static HttpResponseMessage NoMessage() => new(HttpStatusCode.OK)
+    {
+        Content = new StringContent(JsonSerializer.Serialize(new
+        {
+            status = "incomplete",
+            incomplete_details = new { reason = "max_tool_calls" },
+            output = new object[]
+            {
+                new { type = "web_search_call", status = "completed", action = new { type = "search" } },
+                new { type = "web_search_call", status = "completed", action = new { type = "search" } },
+                new { type = "web_search_call", status = "completed", action = new { type = "open_page" } }
+            },
+            usage = new { input_tokens = 900, output_tokens = 60, output_tokens_details = new { reasoning_tokens = 40 } }
+        }), Encoding.UTF8, "application/json")
+    };
+
+    private static HttpResponseMessage Answer(object content, int searches) => new(HttpStatusCode.OK)
+    {
+        Content = new StringContent(JsonSerializer.Serialize(new
+        {
+            status = "completed",
+            output = Enumerable.Range(0, searches).Select(_ => (object)new { type = "web_search_call", status = "completed" })
+                .Append(new { type = "message", content = new[] { new { type = "output_text", text = JsonSerializer.Serialize(content) } } }),
+            usage = new { input_tokens = 5000, input_tokens_details = new { cached_tokens = 1000 }, output_tokens = 400 }
+        }), Encoding.UTF8, "application/json")
+    };
+
+    private sealed class Handler(Func<HttpRequestMessage, Task<HttpResponseMessage>> send) : HttpMessageHandler
+    {
+        public int Calls;
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        { Interlocked.Increment(ref Calls); return send(request); }
+    }
+}

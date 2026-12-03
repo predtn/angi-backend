@@ -320,6 +320,18 @@ public sealed class AgentProposalBuilderTests
         ((Action)(() => new AgentProposalBuilder().Build(context, ungranted))).Should().Throw<ConflictException>();
     }
 
+    // TEST-12b: With no plan yet, an alternative fetched for one meal never blocks the first whole-trip draft (all75-1203i: refused twice, then 503).
+    /// <summary>A first draft for the whole trip is built although an alternative scope was recorded.</summary>
+    [Fact]
+    public void Build_FirstPlanAfterAlternativeFetch_IsNotLimitedToThatMeal()
+    {
+        var context = AgentTestData.Context();
+        context.AlternativeScopes.Add(new(1, "dinner"));
+        var output = new AgentOutput { Action = "create_proposal", Reply = "Plan", Scope = new(), Items = [AgentTestData.Item(2, "d1d")] };
+
+        new AgentProposalBuilder().Build(context, output).Items.Should().ContainSingle(item => item.DishId == 2);
+    }
+
     // TEST-13: A broad alternative search answered with a narrow patch keeps the other meals and the side dish unchanged.
     /// <summary>Ensures a narrow change after a broad search does not drop unrelated meals or side dishes.</summary>
     [Fact]

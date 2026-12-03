@@ -9,4 +9,6 @@ public sealed class SendAgentMessageRequestDto
     public string? SelectedItemKey { get; set; }
     public string Command { get; set; } = "chat";
     public Common.Models.Agent.AgentState? ConfirmedState { get; set; }
+    /// <summary>The composer's web switch: this message also runs one bounded web search, shown in the reply as reference only.</summary>
+    public bool WebSearch { get; set; }
 }

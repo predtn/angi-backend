@@ -8,8 +8,8 @@ namespace ANGI.UnitTests.Application.Services.Agent.Places;
 /// <summary>Checks that a day's meals stay close together and that a family dish name ("cà ri") matches its members.</summary>
 public sealed class AgentDayClusteringTests
 {
-    // Hoàn Kiếm, Ba Đình (~2 km apart) and Hà Đông (~12 km south).
-    private static readonly (double Lat, double Lng) HoanKiem = (21.0287, 105.8524), BaDinh = (21.0368, 105.8347), HaDong = (20.9715, 105.7788);
+    // Hoàn Kiếm, Ba Đình (~2 km apart) Hà Đông (~10 km south-west) and Sơn Tây (~38 km west).
+    private static readonly (double Lat, double Lng) HoanKiem = (21.0287, 105.8524), BaDinh = (21.0368, 105.8347), HaDong = (20.9715, 105.7788), SonTay = (21.1400, 105.5000);
 
     private static Option At(int id, string name, (double Lat, double Lng) place) => new(id, name, place.Lat, place.Lng);
 
@@ -31,6 +31,54 @@ public sealed class AgentDayClusteringTests
         // STEP-03: Assert lunch is the Ba Đình dish and the leg is about 2 km.
         plan.Meals.Select(pick => pick.Dish.DishId).Should().Equal(1, 3);
         plan.LegsKm.Single().Should().BeLessThan(3);
+    }
+
+    // TEST-01a: A breakfast about 25 km from every lunch and dinner (Hoài Đức vs Sơn Tây, conversation 168) is left empty and reported with its distance,
+    // and lunch and dinner stay together in Sơn Tây instead of following the far breakfast; a dinner with nothing within 10 km of lunch is left empty too.
+    /// <summary>The hard 10 km leg (user decision 2026-12-02): a meal is never filled from farther away.</summary>
+    [Fact]
+    public void Arrange_LeavesMealEmptyBeyondHardLeg()
+    {
+        (double, double) hoaiDuc = (21.0250, 105.7100), sonTay = (21.1400, 105.5000), sonTay2 = (21.1450, 105.5050);
+        var lists = new Dictionary<string, Option[]>
+        {
+            ["breakfast"] = [At(1, "PHỞ", hoaiDuc)],
+            ["lunch"] = [At(2, "CÁ BỐNG", sonTay)],
+            ["dinner"] = [At(3, "CHẢ ỐC", sonTay2)]
+        };
+
+        var plan = AgentDayClustering.Arrange([1], ["breakfast", "lunch", "dinner"], (_, meal) => lists[meal], 5, new HashSet<string>()).Single();
+
+        plan.Meals.Select(pick => pick.MealSlot).Should().Equal("lunch", "dinner");
+        plan.Skipped.Should().ContainSingle().Which.MealSlot.Should().Be("breakfast");
+        plan.Skipped![0].NearestKm.Should().BeGreaterThan(20);
+
+        lists["dinner"] = [At(4, "LẨU", hoaiDuc)];
+        var noDinner = AgentDayClustering.Arrange([1], ["lunch", "dinner"], (_, meal) => lists[meal], 5, new HashSet<string>()).Single();
+        noDinner.Meals.Select(pick => pick.MealSlot).Should().Equal("lunch");
+        noDinner.Skipped.Should().ContainSingle().Which.MealSlot.Should().Be("dinner");
+    }
+
+    // TEST-01c: A dish fetched or swapped for lunch alone keeps only dishes within 10 km of breakfast and dinner (c-province-hanoi: lunch 22 km away), and
+    // reports the nearest leg when none is; only the meals next to lunch count, and lunch's own other dishes count for an added drink.
+    /// <summary>The hard leg holds outside the backend's own arrangement too (user decision 2026-12-02).</summary>
+    [Fact]
+    public void WithinHardLeg_KeepsOnlyDishesNearTheAdjacentMeals()
+    {
+        (string, double, double)[] day = [("breakfast", HoanKiem.Lat, HoanKiem.Lng), ("dinner", BaDinh.Lat, BaDinh.Lng), ("late_night", SonTay.Lat, SonTay.Lng)];
+        var adjacent = AgentDayClustering.Adjacent("lunch", day);
+        adjacent.Should().HaveCount(2, "late_night is not next to lunch");
+
+        Option[] lunch = [At(1, "XA", SonTay), At(2, "GẦN", BaDinh)];
+        var kept = AgentDayClustering.WithinHardLeg(lunch, option => (option.Latitude, option.Longitude), adjacent, out var nearest);
+        kept.Select(option => option.DishId).Should().Equal(2);
+
+        var none = AgentDayClustering.WithinHardLeg([At(1, "XA", SonTay)], option => (option.Latitude, option.Longitude), adjacent, out nearest);
+        none.Should().BeEmpty();
+        nearest.Should().BeGreaterThan(10);
+
+        AgentDayClustering.Adjacent("lunch", [("lunch", SonTay.Lat, SonTay.Lng)]).Should().ContainSingle("a drink added to lunch goes near lunch");
+        AgentDayClustering.WithinHardLeg(lunch, option => (option.Latitude, option.Longitude), [], out _).Should().HaveCount(2, "nothing else on the day leaves the list as it is");
     }
 
     // TEST-01b: A plan a little over budget swaps one meal for a cheaper dish of that meal; covers a single covering swap that keeps the day close,

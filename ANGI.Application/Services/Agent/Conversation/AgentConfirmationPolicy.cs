@@ -49,14 +49,15 @@ public static class AgentConfirmationPolicy
     public static bool PlanMatchesTrip(AgentState state, AgentProposalDto? proposal) => proposal is { Status: "ready" } &&
         state.PendingStateChange is null && state.PendingPlanningRequest is null && AgentConversationRules.SameConstraints(state, proposal.Snapshot.State);
 
-    /// <summary>True when a save wish would save a plan with no start date: nothing is written yet and the model asks which day the trip starts.</summary>
-    public static bool SaveNeedsStartDate(AgentContext context) => PlanMatchesTrip(context.State, context.CurrentProposal) && StartDate(context) is null;
-
     /// <summary>
-    /// What a save wish the model read does with a plan that matches the trip: commit when the start date is known, otherwise wait for it on the
-    /// proposal's exact version. The date question is the model's to word; the backend only records that it waits.
+    /// Always false since 2026-12-02 (user decision): a save wish saves at once, with the start date when the user gave one and without it otherwise;
+    /// the date can be set later on the roadmap. Asking first cost two extra turns and "để sau" was then read as "not yet" (eval: save-confirm 15/32).
+    /// Kept so the model's input keeps its shape.
     /// </summary>
-    public static AgentSaveDecision SaveWish(AgentContext context, DateOnly today) => StartDate(context) is null ? AskDate(context, today) : new(null, Commit: true);
+    public static bool SaveNeedsStartDate(AgentContext context) => false;
+
+    /// <summary>What a save wish the model read does with a plan that matches the trip: commit at once, with the start date only when it is known.</summary>
+    public static AgentSaveDecision SaveWish(AgentContext context, DateOnly today) => new(null, Commit: true);
 
     /// <summary>True when the save question names this exact proposal version, so an answer can never save a different plan.</summary>
     public static bool IsCurrent(AgentPendingSave? pending, AgentProposalDto? proposal) => pending is not null && proposal is { Status: "ready" } &&
@@ -113,8 +114,8 @@ public static class AgentConfirmationPolicy
         if (proposal.Status == "committed")
             return AgentConversationRules.SameConstraints(context.State, proposal.Snapshot.State) ? new(null, Commit: true)
                 : new("Yêu cầu chuyến đi đã thay đổi nhưng mình chưa có lịch mới để lưu. Bạn nhờ mình lập lại lịch trước khi chốt nhé.");
-        // STEP-05: Return one of two results depending on StartDate() is missing.
-        return StartDate(context) is null ? AskDate(context, today) : new(null, Commit: true);
+        // STEP-05: Commit, with the start date only when it is known (no date question since 2026-12-02).
+        return new(null, Commit: true);
     }
 
     /// <summary>Accepts a date only when it is not past and a stated range matches the planned days; the plan itself is never changed here.</summary>

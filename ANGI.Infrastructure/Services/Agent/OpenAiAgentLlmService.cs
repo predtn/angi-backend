@@ -251,7 +251,9 @@ public sealed class OpenAiAgentLlmService(HttpClient http, IOptions<AiSettings> 
         // STEP-03: When settings.Value.Model is "gpt-6-luna", set body["reasoning_effort"], with further cases after it.
         // GPT-6 Luna only supports Chat Completions function calling with reasoning disabled.
         // Enforce this even when an older deployment still configures low effort.
-        if (settings.Value.Model == "gpt-6-luna") body["reasoning_effort"] = "none";
+        // The read step sends no tools, so a configured ReadReasoningEffort applies to it on any model.
+        if (context.Phase == AgentTurnPhase.Read && limits.ReadReasoningEffort is { } readEffort) body["reasoning_effort"] = readEffort;
+        else if (settings.Value.Model == "gpt-6-luna") body["reasoning_effort"] = "none";
         else if (limits.ReasoningEffort is { } effort) body["reasoning_effort"] = effort;
         // STEP-04: Return body.
         return body;

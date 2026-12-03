@@ -247,6 +247,21 @@ public sealed class AgentToolExecutor(IDishRepository dishes, ITagRepository tag
     {
         // A per-day budget copied without multiplying by the days is the trip's budget (conversation 573).
         input = input with { State = AgentConstraintGuard.WithDailyBudget(input.State, context.State) };
+        // A shown list copied into mealRequests is a plan from that list, not dishes to pin (conversations 182, 185, 186).
+        if (OfferedListAsPool(input, context.State) is { } pooled)
+        {
+            telemetry.Record("offered_copy_as_pool", context.ConversationId, context.TurnId, context.AttemptId, new { copied = input.State!.MealRequests.Length });
+            input = pooled;
+        }
+        // A plan from the dishes just shown only when the user asked for them (agreed rule; conversations 182 and 187 read "các món ăn ngon ở Hà Nội" as
+        // "the dishes above"): the model quotes the user's own words asking for them, checked like budgetQuote. Without such words it plans by taste.
+        else if (input.FromOffered && context.FirstRecommendation is null && !OfferedQuoted(context, input.OfferedQuote))
+        {
+            telemetry.Record("offered_unquoted", context.ConversationId, context.TurnId, context.AttemptId, new { quoted = !string.IsNullOrWhiteSpace(input.OfferedQuote) });
+            return ArgumentError(context, "fromOffered=true cần offeredQuote là đúng chữ người dùng đã viết để xin dùng các món vừa gợi ý ('dựa vào các món trên', " +
+                "'theo gợi ý của bạn'), trong tin nhắn này hoặc câu xin lập lịch đang chờ. Chữ chỉ nói món ngon hay nơi chốn chung chung không phải là xin dùng danh sách. " +
+                "Nếu người dùng không nói vậy thì gọi lại với fromOffered=false và offeredQuote=null: lịch theo khẩu vị từ toàn bộ ANGI. Không hỏi lại người dùng.");
+        }
         // Within one turn the first accepted ranking call decides whether earlier suggestions and a wish shape the plan; a later call of the same turn
         // keeps that choice. After reading "vậy lập lịch cho tôi, tôi muốn ăn cay" right after a list of specialties, the model called again with
         // fromOffered and the list's wish and planned the specialties (conversation 109 and its replay 110, 2026-11-28).
@@ -303,7 +318,26 @@ public sealed class AgentToolExecutor(IDishRepository dishes, ITagRepository tag
             }
         }
         context.State = context.State with { PlanWish = planWish };
-        context.FirstRecommendation ??= new AgentPlanChoice(input.FromOffered, input.OfferedListIds, input.OfferedMeals, input.Wish);
+        // A new plan on its own basis ("lập lịch các món mọi người thích", "bỏ các ràng buộc và lập lịch các món ngọt"): the places of the earlier plan are
+        // the backend's state, which the model cannot clear, so they are dropped here unless the user named places in this turn. In conversation 192 every
+        // later plan kept the Hồ Tây and Phố cổ days of an itinerary the user had moved on from. A trip area the backend located (with its pin) goes too;
+        // a point the user pinned on the map stays. Tastes, notes and dish requests are the model's state.
+        if (input.NewPlan && input.Scope == "full" && !context.LocatedThisTurn && !context.ReplanAfterConfirmation &&
+            (context.State.DayAreas is { Length: > 0 } || context.State.NamedAreaLabel is not null))
+        {
+            var namedOrigin = context.State is { OriginMode: "pinned", NamedAreaLabel: { } label } && label == context.State.OriginLabel;
+            telemetry.Record("new_plan_places_dropped", context.ConversationId, context.TurnId, context.AttemptId,
+                new { days = context.State.DayAreas?.Length ?? 0, area = context.State.NamedAreaLabel });
+            context.State = context.State with
+            {
+                DayAreas = null, WidenedMeals = null, PendingDayArea = null, NamedAreaLabel = null, OriginZone = null,
+                OriginMode = namedOrigin ? "none" : context.State.OriginMode, OriginLatitude = namedOrigin ? null : context.State.OriginLatitude,
+                OriginLongitude = namedOrigin ? null : context.State.OriginLongitude, OriginLabel = namedOrigin ? null : context.State.OriginLabel,
+                RadiusKm = namedOrigin ? null : context.State.RadiusKm
+            };
+            context.PlacesDropped = true;
+        }
+        context.FirstRecommendation ??=new AgentPlanChoice(input.FromOffered, input.OfferedListIds, input.OfferedMeals, input.Wish);
         // STEP-02: When AgentScopedPlanning.IsLongTrip(context.State) holds, context.State.MealSlots.Length is 0 and context.Source is not { Items.Length: > 0 }, set context.State.
         // Backend tự ghép chuyến dài theo bữa, nên phải biết các bữa ngay cả khi model không ghi mealSlots.
         if (AgentScopedPlanning.IsLongTrip(context.State) && context.State.MealSlots.Length == 0 && context.Source is not { Items.Length: > 0 })
@@ -341,6 +375,20 @@ public sealed class AgentToolExecutor(IDishRepository dishes, ITagRepository tag
         // full = cả chuyến; day = một ngày; slot = một bữa của một ngày.
         // Kiểm tra thêm giá VND, bán kính, số ID và topK để không vượt hợp đồng Recommendation.
         // "Thành phố Hà Nội" và "Hà Nội" là một tỉnh: so khớp chính xác từng chữ từng khiến lần gọi đầu bị từ chối và tốn thêm một lần gọi LLM (hội thoại 552).
+        if (input.Province is not null && !ProvinceSearch.Same(input.Province, state.Province) && catalogSearch is not null &&
+            !AgentPlaceResolver.IsProvince(input.Province, await catalogSearch.GetProvincesAsync(ct)))
+        {
+            // A province ANGI has no restaurant in ("lập lịch food tour Hưng Yên" over a Hà Nội plan, measured 2026-12-03): the error below told the model to send
+            // province=null, and it rebuilt the Hà Nội plan. Here nothing is ranked and the no-data guard keeps any plan out of this turn.
+            var place = input.Province.Trim();
+            if (!context.NoDataPlaces.Contains(place)) context.NoDataPlaces.Add(place);
+            return new
+            {
+                status = "province_without_data", rankingMode = "none", requestId = (Guid?)null, items = Array.Empty<object>(), provincesWithoutData = new[] { place },
+                instruction = "ANGI chưa có quán ở nơi này: không lập lịch và không đổi lịch sang tỉnh khác. Trả action=answer, nói ngắn trong một câu rằng ANGI chưa có dữ liệu ở đó" +
+                    (AgentIntakePolicy.HasPlan(context) ? " và lịch hiện có giữ nguyên" : "") + "; không liệt kê món."
+            };
+        }
         if (input.Province is not null && !ProvinceSearch.Same(input.Province, state.Province))
             return ArgumentError(context, $"province “{AgentReplyBuilder.Safe(input.Province)}” khác tỉnh của chuyến (“{AgentReplyBuilder.Safe(state.Province)}”). Dùng đúng tỉnh trong state, hoặc để province=null.");
         if (input.Scope is not ("full" or "day" or "slot") || input.Scope == "full" && (input.DayNumber.HasValue || input.MealSlot is not null) ||
@@ -403,16 +451,27 @@ public sealed class AgentToolExecutor(IDishRepository dishes, ITagRepository tag
         var coverage = rankings.SelectMany(x => x.Coverage).ToArray();
         var returned = rankings.SelectMany(x => x.Picked).DistinctBy(x => x.Id).Count();
         // STEP-21: Update context: ToolNotice.
-        context.ToolNotice = returned == 0
+        // A meal emptied for distance is told through the far-meal warning below, not as "no result".
+        context.ToolNotice = returned == 0 && context.FarMeals.Count == 0
             ? (coverage.Length > 0 ? AgentReplyBuilder.Coverage(context)
                 : "Chưa có kết quả gợi ý khả dụng cho phạm vi này. Bạn có muốn điều chỉnh điều kiện không?")
             : null;
         // STEP-22: Prepare personalized through rankings.SelectMany(filtered).All, coverageWarning from rankings.Any, warnings from Array.Empty and more.
         var personalized = rankings.SelectMany(x => x.RequestIds).All(id => id.HasValue);
-        var coverageWarning = coverage.Any(meal => meal.AvailableCount == 0)
+        // STEP-21b: Meals left empty because nothing was close enough are allowed empty in the draft (SkippedMeals) and told to the model as facts to say.
+        string[] farWarnings = [];
+        if (context.FarMeals.Count > 0)
+        {
+            context.State = state = state with { SkippedMeals = (state.SkippedMeals ?? []).Concat(context.FarMeals.Select(x => new AgentScope(x.DayNumber, x.MealSlot))).Distinct().ToArray() };
+            farWarnings = [.. context.FarMeals.Select(x => $"Ngày {x.DayNumber}, {AgentReplyBuilder.Meal(x.MealSlot)}: " + (x.Reason == AgentFarMeal.FromPlace
+                ? $"ANGI chưa có quán hợp bữa này trong {AgentPlaceResolver.WideRadiusKm:0} km quanh {x.Place ?? "nơi người dùng chọn"}" + (x.NearestKm is { } km ? $", gần nhất cách {km:0.#} km" : "")
+                : $"không có quán nào trong {AgentDayClustering.HardLegKm:0} km quanh các bữa khác của ngày" + (x.NearestKm is { } leg ? $", gần nhất cách {leg:0.#} km" : "")) +
+                ". Bữa này để trống: không đặt món nào vào đó, nói rõ điều này với người dùng và hỏi họ có muốn thêm bữa này ở chỗ khác không.")];
+        }
+        var coverageWarning = coverage.Any(meal => meal.AvailableCount == 0 && !context.FarMeals.Any(far => far.DayNumber == meal.DayNumber && far.MealSlot == meal.MealSlot))
             ? "Có bữa chưa có ứng viên phù hợp trong kết quả này. Kiểm tra mealCoverage và lấy gợi ý riêng cho bữa đó trước khi kết luận thiếu món."
             : rankings.Any(x => !x.PerMeal && x.ExpectedMeals > x.Picked.Count) ? "Có thể chưa đủ lựa chọn cho các bữa; cần lấy thêm gợi ý hoặc hỏi người dùng, không tự nới điều kiện." : null;
-        string[] warnings = [.. personalized ? Array.Empty<string>() : ["Đang dùng thứ tự đánh giá thay cho cá nhân hóa."], .. legWarnings,
+        string[] warnings = [.. personalized ? Array.Empty<string>() : ["Đang dùng thứ tự đánh giá thay cho cá nhân hóa."], .. legWarnings, .. farWarnings,
             .. input.FromOffered && context.OfferedShortfall.Count > 0
                 ? [$"Các món vừa gợi ý không đủ cho {string.Join(", ", context.OfferedShortfall.Distinct().Select(meal => AgentReplyBuilder.Meal(meal)))} nên các bữa đó lấy món khác trên ANGI; nói ngắn gọn điều này với người dùng."]
                 : Array.Empty<string>()];
@@ -435,9 +494,9 @@ public sealed class AgentToolExecutor(IDishRepository dishes, ITagRepository tag
             {
                 rankingMode = personalized ? "personalized" : "rating_fallback",
                 selectionScope = new { scope.DayNumber, scope.MealSlot },
-                candidateCount, ignoredCount, returnedCount = returned, mealCoverage, coverageWarning, warnings, budgetPerMeal, suggestedTotal, budgetFits, priceTiers, keptChoice,
+                candidateCount, ignoredCount, returnedCount = returned, mealCoverage, coverageWarning, warnings, budgetPerMeal, suggestedTotal, budgetFits, priceTiers, keptChoice, placesDropped = context.PlacesDropped ? true : (bool?)null,
                 wish = state.PlanWish, wishApplied = context.PlanWishApplied, wishShortMeals = context.WishShortMeals.Count > 0 ? context.WishShortMeals.Distinct().ToArray() : null,
-                suggestedDays, items = Items(rankings[0])
+                suggestedDays, items = Items(rankings[0], state)
             };
         // STEP-24: Return the anonymous result.
         // Phạm vi đã tách: mỗi scopedResults có selectionScope riêng, món chỉ được dùng đúng ngày/bữa của phần đó.
@@ -445,9 +504,9 @@ public sealed class AgentToolExecutor(IDishRepository dishes, ITagRepository tag
         {
             rankingMode = personalized ? "personalized" : "rating_fallback",
             selectionScope = new { scope.DayNumber, scope.MealSlot },
-            candidateCount, ignoredCount, returnedCount = returned, mealCoverage, coverageWarning, warnings, budgetPerMeal, suggestedTotal, budgetFits, priceTiers, keptChoice,
+            candidateCount, ignoredCount, returnedCount = returned, mealCoverage, coverageWarning, warnings, budgetPerMeal, suggestedTotal, budgetFits, priceTiers, keptChoice, placesDropped = context.PlacesDropped ? true : (bool?)null,
             wish = state.PlanWish, wishApplied = context.PlanWishApplied, wishShortMeals = context.WishShortMeals.Count > 0 ? context.WishShortMeals.Distinct().ToArray() : null,
-            suggestedDays, scopedResults = rankings.Select(x => new { selectionScope = new { x.Scope.DayNumber, x.Scope.MealSlot }, items = Items(x) })
+            suggestedDays, scopedResults = rankings.Select(x => new { selectionScope = new { x.Scope.DayNumber, x.Scope.MealSlot }, items = Items(x, state) })
         };
     }
 
@@ -466,10 +525,16 @@ public sealed class AgentToolExecutor(IDishRepository dishes, ITagRepository tag
         if (scope.DayNumber is { } slotDay && scope.MealSlot is { } slotMeal)
         {
             var neighbours = Neighbours(context, scope);
+            // A dish the user named for this meal is theirs to take wherever it is; otherwise nothing beyond the hard leg from the meals next to it is offered
+            // (c-province-hanoi, 2026-12-03: a lunch fetched on its own after suggestedDays put a dish 22 km from breakfast and dinner into the plan).
+            var adjacent = Named(state, slotDay, slotMeal) ? [] : AgentDayClustering.Adjacent(slotMeal, DayPoints(context, slotDay, slotMeal, false));
             foreach (var ranking in rankings)
             {
                 if (neighbours.Length == 0 || ranking.Pools?.GetValueOrDefault(slotMeal) is not { Length: > 0 } pool) continue;
-                var keep = AgentDayClustering.NearNeighbours(pool, Position, neighbours, legKm).Take(Math.Max(1, input.TopK)).ToArray();
+                var close = AgentDayClustering.WithinHardLeg(pool, Position, adjacent, out var nearestKm);
+                if (close.Length == 0 && !context.FarMeals.Any(x => x.DayNumber == slotDay && x.MealSlot == slotMeal))
+                    context.FarMeals.Add(new(slotDay, slotMeal, nearestKm, state.DayAreas?.FirstOrDefault(x => x.DayNumber == slotDay)?.Label ?? state.NamedAreaLabel, AgentFarMeal.FromMeals));
+                var keep = AgentDayClustering.NearNeighbours(close, Position, neighbours, legKm).Take(Math.Max(1, input.TopK)).ToArray();
                 foreach (var dish in keep) Promote(context, ranking.Scope.DayNumber, slotMeal, dish.Id);
                 ranking.Picked.Clear();
                 ranking.Picked.AddRange(keep);
@@ -503,6 +568,43 @@ public sealed class AgentToolExecutor(IDishRepository dishes, ITagRepository tag
         var keptOutside = (context.Source?.Items ?? []).Where(item => !scope.Contains(item)).Sum(item => item.Price);
         if (state.BudgetAmount is { } tripBudget)
             plans = AgentDayClustering.FitBudget(plans, Candidates, id => dishes[id].Price, tripBudget - keptOutside, legKm);
+        // A meal the 10 km leg left empty takes the cheapest dish within 10 km of the day's other meals from every dish the meal could take, not only the
+        // price share reco ranked (user decision 2026-12-03: "tối ưu theo ngân sách 1 củ" kept the four cheapest dishes per meal and left three meals empty under a
+        // budget seven times the plan). It is taken only while the whole trip stays within the user's budget: the budget is never raised.
+        var stretched = new List<(short DayNumber, string MealSlot, decimal Price)>();
+        if (plans.Any(plan => plan.Skipped is { Length: > 0 }))
+        {
+            var running = keptOutside + plans.SelectMany(plan => plan.Meals).Sum(pick => dishes[pick.Dish.DishId].Price);
+            var takenNames = plans.SelectMany(plan => plan.Meals).Select(pick => pick.Dish.Name).Concat(used).ToHashSet(StringComparer.Ordinal);
+            plans = plans.Select(plan =>
+            {
+                if (plan.Skipped is not { Length: > 0 } skipped || plan.Meals.Length == 0) return plan;
+                var picks = plan.Meals.ToList();
+                var left = new List<AgentDayClustering.SkippedMeal>();
+                foreach (var skip in skipped)
+                {
+                    var owner = Owner(plan.DayNumber, skip.MealSlot);
+                    var template = context.Grants.Concat(context.ReserveGrants).LastOrDefault(grant => grant.MealSlot == skip.MealSlot && grant.DayNumber == owner?.Scope.DayNumber);
+                    var wider = (owner?.Wider?.GetValueOrDefault(skip.MealSlot) ?? []).Where(dish => Position(dish) is not null &&
+                        !takenNames.Contains(AgentScopedPlanning.Normalize(dish.Name)!)).OrderBy(dish => dish.Price).ToArray();
+                    var adjacent = AgentDayClustering.Adjacent(skip.MealSlot, picks.Select(pick => (pick.MealSlot, pick.Dish.Latitude, pick.Dish.Longitude)).ToList());
+                    var close = AgentDayClustering.WithinHardLeg(wider, Position, adjacent, out _);
+                    var dish = close.FirstOrDefault(candidate => state.BudgetAmount is not { } budget || running + candidate.Price <= budget);
+                    if (owner is null || template is null || dish is null) { left.Add(skip); continue; }
+                    var (latitude, longitude) = Position(dish)!.Value;
+                    var option = new AgentDayClustering.Option(dish.Id, AgentScopedPlanning.Normalize(dish.Name)!, latitude, longitude);
+                    dishes[dish.Id] = dish;
+                    picks.Add(new(skip.MealSlot, option));
+                    takenNames.Add(option.Name);
+                    running += dish.Price;
+                    context.Grants.Add(template with { DishIds = [dish.Id], RequestId = null });
+                    stretched.Add((plan.DayNumber, skip.MealSlot, dish.Price));
+                }
+                var ordered = picks.OrderBy(pick => Array.IndexOf(meals, pick.MealSlot)).ToArray();
+                var legs = ordered.Zip(ordered.Skip(1), (a, b) => Math.Round(AgentDayClustering.Km(a.Dish.Latitude, a.Dish.Longitude, b.Dish.Latitude, b.Dish.Longitude), 1)).ToArray();
+                return plan with { Meals = ordered, LegsKm = legs, Skipped = left.Count > 0 ? [.. left] : null };
+            }).ToArray();
+        }
         foreach (var plan in plans)
             foreach (var pick in plan.Meals)
             {
@@ -515,9 +617,39 @@ public sealed class AgentToolExecutor(IDishRepository dishes, ITagRepository tag
             }
         var warnings = input.MaxLegKm is null ? [] : plans.Where(plan => plan.LegsKm.Any(leg => leg > legKm))
             .Select(plan => $"Ngày {plan.DayNumber}: có chặng {plan.LegsKm.Max()} km, xa hơn maxLegKm vì không còn món phù hợp gần hơn.").ToArray();
-        object[] suggested = plans.Select(plan => (object)new
+        // Facts about distance for the model to tell the user (conversation 168: "1 ngày trên Sơn Tây" got a plan 26 km away, because no breakfast place was nearer,
+        // and nobody said so): how far each picked dish and the nearest dish of its meal are from the place named for the day, and whether the day is far
+        // from that place or has a long leg. Only coordinates are read; the model writes the words.
+        foreach (var plan in plans)
         {
-            plan.DayNumber, meals = plan.Meals.Select(pick => new { pick.MealSlot, pick.Dish.DishId, dishes[pick.Dish.DishId].Name }), plan.LegsKm, plan.StartKm
+            context.ClusteredMaxLegKm[plan.DayNumber] = plan.LegsKm.DefaultIfEmpty(0).Max();
+            context.ArrangedPoints[plan.DayNumber] = [.. plan.Meals.Select(pick => (pick.MealSlot, pick.Dish.Latitude, pick.Dish.Longitude))];
+            if (plan.StartKm is { } startKm) context.ClusteredStartKm[plan.DayNumber] = startKm;
+            // A meal with no dish within HardLegKm of the day's other meals stays empty and is reported, never filled from far away.
+            foreach (var skipped in plan.Skipped ?? [])
+                if (!context.FarMeals.Any(x => x.DayNumber == plan.DayNumber && x.MealSlot == skipped.MealSlot))
+                    context.FarMeals.Add(new(plan.DayNumber, skipped.MealSlot, skipped.NearestKm, state.DayAreas?.FirstOrDefault(x => x.DayNumber == plan.DayNumber)?.Label ?? state.NamedAreaLabel,
+                        AgentFarMeal.FromMeals));
+        }
+        object[] suggested = plans.Select(plan =>
+        {
+            var from = StartPoint(state, plan.DayNumber);
+            double? KmFrom(AgentDayClustering.Option dish) => from is { } point ? Math.Round(AgentDayClustering.Km(point.Latitude, point.Longitude, dish.Latitude, dish.Longitude), 1) : null;
+            return (object)new
+            {
+                plan.DayNumber,
+                meals = plan.Meals.Select(pick => new
+                {
+                    pick.MealSlot, pick.Dish.DishId, dishes[pick.Dish.DishId].Name, kmFromPlace = KmFrom(pick.Dish),
+                    nearestKmFromPlace = from is null ? null : Candidates(plan.DayNumber, pick.MealSlot).Select(KmFrom).Min()
+                }),
+                plan.LegsKm, plan.StartKm,
+                // Meals filled from outside the price share, with their price and the even share of the budget, for the reply to state plainly.
+                pricierMeals = stretched.Where(x => x.DayNumber == plan.DayNumber).Select(x => new { x.MealSlot, x.Price, budgetPerMeal }).ToArray() is { Length: > 0 } pricier ? pricier : null,
+                emptyMeals = context.FarMeals.Where(x => x.DayNumber == plan.DayNumber).Select(x => new { x.MealSlot, x.NearestKm, x.Reason }).ToArray() is { Length: > 0 } empty ? empty : null,
+                farFromPlace = plan.StartKm > (double)AgentPlaceResolver.WideRadiusKm ? true : (bool?)null,
+                longLegs = plan.LegsKm.Any(leg => leg > AgentDayClustering.LongLegKm) ? true : (bool?)null
+            };
         }).ToArray();
         // The plan's total with these picks: the kept dishes outside this scope plus the suggested ones.
         var kept = (context.Source?.Items ?? []).Where(item => !scope.Contains(item)).Sum(item => item.Price);
@@ -540,6 +672,46 @@ public sealed class AgentToolExecutor(IDishRepository dishes, ITagRepository tag
     /// <summary>The dish with this id in any suggestion the chat showed; null when none showed it, so a model cannot pass an id of its own.</summary>
     private static AgentOfferedDish? OfferedDish(AgentState state, int dishId) =>
         (state.OfferedDishes ?? []).Concat((state.OfferedLists ?? []).SelectMany(list => list.Dishes)).FirstOrDefault(dish => dish.DishId == dishId);
+
+    /// <summary>
+    /// The guard for "lập lịch cho tôi các món mà cộng đồng thích" after a list: the model copied every dish of the list into mealRequests without a day or
+    /// meal, more dishes than the trip has meals. They cannot all be pinned, so the plan failed (conversation 182: 10 dishes for 9 meals, one restaurant
+    /// closed one evening), pinned a lunch dish to every breakfast (186), or, sent with fromOffered=false first, locked the turn out of the list (185).
+    /// Such a call becomes a plan from those dishes: fromOffered with the lists holding them, and no pinned requests. Fewer dishes than meals stay
+    /// pinned, as "lập lịch có 2 món trên" asks. Returns null when the call is not such a copy.
+    /// </summary>
+    public static AgentRecommendationInput? OfferedListAsPool(AgentRecommendationInput input, AgentState known)
+    {
+        var requests = input.State?.MealRequests ?? [];
+        if (input.Scope != "full" || requests.Length < 2 || requests.Any(request => request.DayNumber is not null || request.MealSlot is not null || request.DishId is null))
+            return null;
+        var days = input.State!.NumDays ?? known.NumDays ?? 1;
+        var meals = (input.State.MealSlots.Length > 0 ? input.State.MealSlots : known.MealSlots.Length > 0 ? known.MealSlots : ["breakfast", "lunch", "dinner"]).Length;
+        if (requests.Length <= days * meals) return null;
+        var lists = (known.OfferedLists ?? []).Where(list => requests.Any(request => list.Dishes.Any(dish => dish.DishId == request.DishId))).ToArray();
+        var offered = (known.OfferedDishes ?? []).Concat(lists.SelectMany(list => list.Dishes)).Select(dish => dish.DishId).ToHashSet();
+        if (!requests.All(request => offered.Contains(request.DishId!.Value))) return null;
+        return input with
+        {
+            FromOffered = true,
+            OfferedListIds = lists.Length > 0 ? lists.Select(list => list.Id).ToArray() : null,
+            OfferedMeals = null,
+            State = input.State with { MealRequests = [] }
+        };
+    }
+
+    /// <summary>
+    /// True when the model's offeredQuote is the user's own words, in this message, the planning request still waiting (a plan asked before the duration was
+    /// known) or the user's previous message. Only the quote is compared, after removing accents and case; what it means is the model's reading.
+    /// </summary>
+    public static bool OfferedQuoted(AgentContext context, string? quote)
+    {
+        var plain = AgentIntakePolicy.Plain(quote ?? "");
+        if (plain.Length == 0) return false;
+        var previous = context.History.LastOrDefault(turn => turn.Role == "user")?.Content;
+        var written = AgentIntakePolicy.Plain(string.Join(' ', (context.State.PendingPlanningRequest?.Messages ?? []).Append(previous ?? "").Append(context.Request.Content)));
+        return $" {written} ".Contains($" {plain} ", StringComparison.Ordinal);
+    }
 
     private static AgentOfferedDish[] OfferedDishes(AgentState state, int[]? listIds) => listIds is { Length: > 0 }
         ? (state.OfferedLists ?? []).Where(list => listIds.Contains(list.Id)).SelectMany(list => list.Dishes).DistinctBy(dish => dish.DishId).ToArray()
@@ -601,8 +773,32 @@ public sealed class AgentToolExecutor(IDishRepository dishes, ITagRepository tag
         if (scope is not { DayNumber: { } day, MealSlot: { } meal }) return [];
         var kept = (context.Source?.Items ?? []).Where(item => item.DayNumber == day && item.MealSlot != meal && item.Latitude.HasValue && item.Longitude.HasValue)
             .Select(item => ((double)item.Latitude!.Value, (double)item.Longitude!.Value)).ToArray();
-        return kept.Length > 0 ? kept : StartPoint(context.State, day) is { } start ? [start] : [];
+        if (kept.Length > 0) return kept;
+        // No draft yet: this turn's suggestedDays for that day, so a meal fetched on its own stays near the meals already arranged.
+        var arranged = DayPoints(context, day, meal, false).Select(point => (point.Latitude, point.Longitude)).ToArray();
+        return arranged.Length > 0 ? arranged : StartPoint(context.State, day) is { } start ? [start] : [];
     }
+
+    /// <summary>
+    /// The other dishes of a day with their meal: the draft's, or this turn's suggestedDays when the draft has nothing on that day. A fetch for a meal leaves that
+    /// meal out (its dishes are what is being chosen); an edit keeps the meal's other dishes and leaves out only the item it replaces (<paramref name="replacedKey"/>).
+    /// </summary>
+    private static (string MealSlot, double Latitude, double Longitude)[] DayPoints(AgentContext context, short day, string meal, bool sameMeal, string? replacedKey = null)
+    {
+        var onDay = (context.Source?.Items ?? []).Where(item => item.DayNumber == day).ToArray();
+        if (onDay.Length == 0)
+            return [.. (context.ArrangedPoints.GetValueOrDefault(day) ?? []).Where(point => point.MealSlot != meal)];
+        return [.. onDay.Where(item => (sameMeal || item.MealSlot != meal) && item.ItemKey != replacedKey && item.Latitude.HasValue && item.Longitude.HasValue)
+            .Select(item => (item.MealSlot, (double)item.Latitude!.Value, (double)item.Longitude!.Value))];
+    }
+
+    /// <summary>Where a catalog dish is: its restaurant's coordinates.</summary>
+    private static (double Latitude, double Longitude)? DishPosition(ANGI.Domain.Entities.Dish dish) =>
+        dish.Restaurant is { } restaurant ? ((double)restaurant.Latitude, (double)restaurant.Longitude) : null;
+
+    /// <summary>Whether the user named a dish or restaurant for this meal (a meal request with a name or id): such a dish is taken however far it is.</summary>
+    private static bool Named(AgentState state, short day, string meal) =>
+        state.MealRequests.Any(request => request.DayNumber == day && request.MealSlot == meal && (request.DishName is not null || request.DishId is not null || request.RestaurantName is not null));
 
     /// <summary>Grants a dish taken from the reserve of the same reco list, day and meal; a dish already granted is left as it is.</summary>
     private static void Promote(AgentContext context, short? day, string meal, int dishId)
@@ -723,13 +919,14 @@ public sealed class AgentToolExecutor(IDishRepository dishes, ITagRepository tag
             // What the new dish should be in words no catalog tag or name covers ("món Hàn"): the meal's pick step reads it. Sent as a plain main dish,
             // "thay bánh xèo bằng món Hàn" got chả ốc hấp lá bưởi (conversation 131, 2026-11-28).
             var wish = string.IsNullOrWhiteSpace(op.Wish) ? null : op.Wish.Trim();
-            // STEP-02: Check the op's shape: add names exactly one new dish, replace at most one, remove none; tags are real; a kind written as a dish name
+            // STEP-02: Check the op's shape: add and replace name at most one new dish (none: the backend picks one for that meal, as for "thêm 1 món do bạn
+            // đề xuất", which was refused in replay c192-1203c-x2), remove names at most the dish to remove; tags are real; a kind written as a dish name
             // is pointed back to its tag (compared with catalog tag names, not with the user's wording: conversation 20 searched "đồ uống" as a dish).
             if (op.Op is not ("add" or "replace" or "remove"))
                 return ArgumentError(context, $"ops[{index}]: op là add, replace hoặc remove.");
-            if (op.Op == "add" && !(named == 1 || named == 0 && wish is not null) || op.Op == "replace" && named > 1 || op.Op == "remove" && (named > 1 || wish is not null) ||
+            if (op.Op is "add" or "replace" && named > 1 || op.Op == "remove" && (named > 1 || wish is not null) ||
                 op.Whole && (op.Op != "remove" || named > 0 || op.TargetItemKey is not null) || wish?.Length > MaxPlaceName * 2)
-                return ArgumentError(context, $"ops[{index}]: add điền đúng một trong dishId, dishName, kindTagIds; replace điền tối đa một (để trống là đổi sang món khác); remove điền tối đa một để chỉ món cần bỏ, hoặc whole=true để bỏ cả bữa/cả ngày (khi đó không điền món).");
+                return ArgumentError(context, $"ops[{index}]: add và replace điền tối đa một trong dishId, dishName, kindTagIds (để trống là backend tự chọn món hợp bữa đó); remove điền tối đa một để chỉ món cần bỏ, hoặc whole=true để bỏ cả bữa/cả ngày (khi đó không điền món).");
             if (kind.Any(id => !tagIds.Contains(id)))
                 return ArgumentError(context, $"ops[{index}]: kindTagIds chỉ dùng ID có trong catalogTags.");
             if (name is not null && catalogTags.FirstOrDefault(tag => AgentScopedPlanning.Normalize(tag.Name) == AgentScopedPlanning.Normalize(name)) is { } asTag)
@@ -826,7 +1023,24 @@ public sealed class AgentToolExecutor(IDishRepository dishes, ITagRepository tag
             context.Grants.RemoveRange(grants, context.Grants.Count - grants);
             context.ReserveGrants.RemoveRange(reserves, context.ReserveGrants.Count - reserves);
             if (ranking.Notice is { } notice) { context.State = start; return notice; }
-            if (ranking.Picked.FirstOrDefault(dish => !inMeal.Contains(dish.Id)) is not { } chosen)
+            // STEP-07b: A dish the user did not name stays within the hard leg of the day's meals next to it, nearest-ranked first (user decision 2026-12-02;
+            // edits in edit-swap, c21 and c131-budget-more put dishes 22–34 km away). Nothing that close leaves the meal as it is and says how far the nearest is.
+            IReadOnlyList<ANGI.Domain.Entities.Dish> offered = ranking.Picked;
+            double? nearestKm = null;
+            if (op.DishId is null && name is null)
+            {
+                var adjacent = AgentDayClustering.Adjacent(mealSlot, DayPoints(context, dayNumber, mealSlot, true, target?.ItemKey));
+                var pool = (ranking.Pools?.GetValueOrDefault(mealSlot) ?? []).Concat(ranking.Picked).DistinctBy(dish => dish.Id).Where(dish => !inMeal.Contains(dish.Id)).ToArray();
+                offered = AgentDayClustering.NearNeighbours(AgentDayClustering.WithinHardLeg(pool, DishPosition, adjacent, out nearestKm), DishPosition, adjacent, AgentDayClustering.DefaultLegKm);
+                if (offered.Count == 0 && pool.Length > 0)
+                {
+                    waiting = true;
+                    results.Add(new { op = index, status = "no_dish", dayNumber, mealSlot, reason = $"Không có món nào hợp trong {AgentDayClustering.HardLegKm:0} km quanh các bữa khác của ngày này" +
+                        (nearestKm is { } km ? $" (gần nhất cách {km:0.#} km)" : "") + "; bữa này giữ nguyên. Nói rõ khoảng cách với người dùng và hỏi họ có muốn chọn món ở chỗ khác không." });
+                    continue;
+                }
+            }
+            if (offered.FirstOrDefault(dish => !inMeal.Contains(dish.Id)) is not { } chosen)
             {
                 waiting = true;
                 results.Add(new { op = index, status = "no_dish", dayNumber, mealSlot, reason = "Không có món nào đáp ứng cho bữa này (giờ mở cửa, khu vực, giá hoặc loại món)." });
@@ -836,7 +1050,8 @@ public sealed class AgentToolExecutor(IDishRepository dishes, ITagRepository tag
             // ngày 2 sang phở"). An addition, or a replacement of a side dish (a drink), never becomes a condition of the meal: a stored drink request made
             // every replan give that meal only the drink (conversation 17).
             if (op.Op == "replace" && named > 0 && await IsMainAsync(target!.DishId, ct)) state = ranked;
-            context.Grants.Add(new AgentCandidateGrant(dayNumber, mealSlot, [chosen.Id], issued.LastOrDefault(grant => grant.DishIds.Contains(chosen.Id))?.RequestId, state));
+            var issuedGrant = issued.LastOrDefault(grant => grant.DishIds.Contains(chosen.Id));
+            context.Grants.Add(new AgentCandidateGrant(dayNumber, mealSlot, [chosen.Id], issuedGrant?.RequestId, state, issuedGrant?.Basis));
             changes.Add(op.Op == "replace"
                 ? new AgentChange("replace", target!.ItemKey, target with { DishId = chosen.Id, SourceItemId = null, RequestId = null, RankingFingerprint = null })
                 : new AgentChange("add", null, new AgentItem("", null, dayNumber, mealSlot, (short)inMeal.Length, chosen.Id)));
@@ -916,9 +1131,18 @@ public sealed class AgentToolExecutor(IDishRepository dishes, ITagRepository tag
         .Select(x => AgentScopedPlanning.Fingerprint(state, x.Day, x.Meal)).Distinct().Skip(1).Any() is false;
 
     /// <summary>Projects ranked dishes with the meals their grant authorizes, without coordinates or meal-time tags.</summary>
-    private static IEnumerable<object> Items(ScopedRanking ranking) => ranking.Picked.Select(x => (object)new
+    /// <remarks>kmFromPlace is the straight-line km to the place the user named for that day, so the model never guesses distance from a restaurant name.</remarks>
+    private static IEnumerable<object> Items(ScopedRanking ranking, AgentState state)
     {
-        dishId = x.Id, x.Name, x.Price, restaurantName = x.Restaurant.Name,
+        var starts = AgentScopedPlanning.Slots(state, ranking.Scope).Select(slot => slot.Day).Distinct().Select(day => StartPoint(state, day)).Distinct().ToArray();
+        var from = starts.Length == 1 ? starts[0] : null;
+        return ranking.Picked.Select(x => Item(ranking, x, from is { } point && x.Restaurant is { } restaurant
+            ? Math.Round(AgentDayClustering.Km(point.Latitude, point.Longitude, (double)restaurant.Latitude, (double)restaurant.Longitude), 1) : null));
+    }
+
+    private static object Item(ScopedRanking ranking, ANGI.Domain.Entities.Dish x, double? kmFromPlace) => new
+    {
+        dishId = x.Id, x.Name, x.Price, restaurantName = x.Restaurant.Name, kmFromPlace,
         // Căn cứ để model viết giới thiệu món; cắt ngắn vì trường này được gửi lại ở mọi vòng gọi tiếp theo trong lượt.
         description = x.Description is { Length: > 160 } ? x.Description[..160] : x.Description,
         allowedMealSlots = ranking.PerMeal
@@ -926,7 +1150,7 @@ public sealed class AgentToolExecutor(IDishRepository dishes, ITagRepository tag
             // A one-meal search already passed that meal's filter (or holds the dish the user named for it), so it is allowed there.
             : ranking.Scope.MealSlot is { } only ? [only] : AgentStateValidator.Meals.Where(slot => FitsMeal(x, slot)).ToArray(),
         tags = x.DishTags.Where(t => t.Tag.TagType != ANGI.Domain.Enums.TagType.MealTime).Select(t => t.Tag.Code).ToArray()
-    });
+    };
 
     /// <summary>Ranks one homogeneous scope and issues its grants; exclusions follow the scope the model requested.</summary>
     private async Task<ScopedRanking> RankScopeAsync(AgentContext context, AgentRecommendationInput input, AgentScope requested,
@@ -1021,6 +1245,8 @@ public sealed class AgentToolExecutor(IDishRepository dishes, ITagRepository tag
         var chosenByMeal = new Dictionary<string, ANGI.Domain.Entities.Dish[]>();
         // Toàn bộ danh sách reco đã lọc của từng bữa (cả phần dự phòng): bước giữ các bữa gần nhau chọn sâu hơn suất gửi model.
         var pools = new Dictionary<string, ANGI.Domain.Entities.Dish[]>();
+        // Every dish each meal could take before the price share (priceTier or budget) narrowed it: a meal the 10 km leg leaves empty is filled from here.
+        var wider = new Dictionary<string, ANGI.Domain.Entities.Dish[]>();
         var picked = new List<ANGI.Domain.Entities.Dish>();
         var requestIds = new List<Guid?>();
         int candidateTotal = 0, ignoredTotal = 0;
@@ -1079,6 +1305,7 @@ public sealed class AgentToolExecutor(IDishRepository dishes, ITagRepository tag
                 else
                 {
                     var mealDays = slots.Where(x => x.Meal == mealSlot || mealSlot is null).Select(x => x.Day).Distinct().Count();
+                    if (mealSlot is not null) wider[mealSlot] = eligibleDishes;
                     // With a budget and no price wish, reco ranks the dishes the budget affords rather than reordering a pool of dearer top picks (see AffordableShare).
                     if (input.PriceTier is not ("high" or "low")) (kept, priceRule) = (AffordableShare(eligibleDishes, budgetPerMeal, mealDays), budgetPerMeal is null ? "none" : "budget");
                     else
@@ -1115,12 +1342,20 @@ public sealed class AgentToolExecutor(IDishRepository dishes, ITagRepository tag
             if (namedCenter is not null && mealSlot is not null && distinctNames && restaurantId is null)
             {
                 decimal? widenedKm = null;
+                // Widening stops at WideRadiusKm (user decision 2026-12-02): conversation 168 and its eval replays put breakfast 26–29 km from Sơn Tây, and lunch
+                // and dinner followed it. Beyond that the meal stays empty; the steps past it only measure the nearest dish so the reply can say how far it is.
                 if (eligible.Length == 0)
                     foreach (var step in AgentPlaceResolver.RadiusSteps.Where(step => step > namedCenter.RadiusKm))
                     {
-                        eligible = await EligibleAsync(namedCenter.WithRadius(step));
-                        if (eligible.Length == 0) continue;
-                        widenedKm = step;
+                        var found = await EligibleAsync(namedCenter.WithRadius(step));
+                        if (found.Length == 0 && step < AgentPlaceResolver.RadiusSteps[^1]) continue;
+                        if (found.Length > 0 && step <= AgentPlaceResolver.WideRadiusKm) { eligible = found; widenedKm = step; break; }
+                        double? nearest = found.Where(dish => dish.Restaurant is not null).Select(dish => AgentDayClustering.Km((double)namedCenter.Latitude, (double)namedCenter.Longitude,
+                            (double)dish.Restaurant!.Latitude, (double)dish.Restaurant.Longitude)).DefaultIfEmpty(double.NaN).Min() is var nearestKm && !double.IsNaN(nearestKm) ? Math.Round(nearestKm, 1) : null;
+                        var label = state.DayAreas?.FirstOrDefault(x => x.DayNumber == day)?.Label ?? state.NamedAreaLabel ?? "nơi bạn chọn";
+                        foreach (var mealDay in slots.Where(x => x.Meal == mealSlot).Select(x => x.Day).Distinct())
+                            if (!context.FarMeals.Any(x => x.DayNumber == mealDay && x.MealSlot == mealSlot))
+                                context.FarMeals.Add(new(mealDay, mealSlot, nearest, label, AgentFarMeal.FromPlace));
                         break;
                     }
                 context.State = state = AgentScopedPlanning.WithWidenedMeal(state, slots.Where(x => x.Meal == mealSlot).Select(x => x.Day), mealSlot, widenedKm);
@@ -1248,6 +1483,9 @@ public sealed class AgentToolExecutor(IDishRepository dishes, ITagRepository tag
                 var (best, good) = (wishBest, wishGood);
                 distinct = distinct.OrderBy(dish => best.Contains(dish.Id) ? 0 : good.Contains(dish.Id) ? 1 : 2).ToArray();
             }
+            // A plan of what the ANGI community likes most ("cộng đồng đánh giá cao", "mọi người đánh giá cao", conversation 191): the same filtered candidates,
+            // ordered by likes as a mixed suggestion's community group is. Sent as a wish, the pick step had no likes to go by and found nothing for lunch and dinner.
+            if (input.SortBy == "likes") distinct = SortedTop(distinct, "likes").ToArray();
             // STEP-31: Prepare chosen.
             var chosen = distinct;
             // STEP-32: When diversify is true, set chosen.
@@ -1269,13 +1507,18 @@ public sealed class AgentToolExecutor(IDishRepository dishes, ITagRepository tag
             // Validator dựa vào grant để chặn model thêm/thay bằng ID chưa được cấp hoặc sai scope.
             var constraints = state with { TagIds = mealTags, ExcludeTagIds = excludeTags, MaxPricePerMeal = maxPrice, RadiusKm = place is null ? radius : state.RadiusKm };
             // STEP-37: Queue the built entry through context.Grants.Add.
-            context.Grants.Add(new(scope.DayNumber, mealSlot, chosen.Select(x => x.Id).ToArray(), ranked.RequestId, constraints));
+            // The basis tells the preview how its dishes were chosen (user request 2026-12-03: show whether a plan follows the user's taste or the community).
+            // Personalized only when there is a taste to follow (a profile or tastes said in the chat): reco also ranks a new user's empty vector and
+            // answers with a request id, which tagged a new user's plan "personalized" (measured 2026-12-03).
+            var tasted = state.Preferences?.BaselineVector?.Any(value => value != 0) == true || state.TasteTargets.Any();
+            var basis = input.SortBy == "likes" ? AgentPlanBasis.Community : ranked.RequestId.HasValue && tasted ? AgentPlanBasis.Personalized : AgentPlanBasis.Rating;
+            context.Grants.Add(new(scope.DayNumber, mealSlot, chosen.Select(x => x.Id).ToArray(), ranked.RequestId, constraints, basis));
             // STEP-38: Prepare reserve through Where(filtered).Select(filtered).ToArray.
             // Phần còn lại của cùng danh sách reco (cùng request, cùng vector) không gửi cho model. Khi một ngày chỉ được cấp vài món
             // và model chọn trùng món đã dùng, backend lấy món chưa dùng xếp hạng cao nhất ở đây để thay, không tốn thêm lần gọi LLM.
             var reserve = distinct.Where(d => !chosen.Contains(d)).Select(x => x.Id).ToArray();
             // STEP-39: When reserve.Length > 0, call context.ReserveGrants.Add.
-            if (reserve.Length > 0) context.ReserveGrants.Add(new(scope.DayNumber, mealSlot, reserve, ranked.RequestId, constraints));
+            if (reserve.Length > 0) context.ReserveGrants.Add(new(scope.DayNumber, mealSlot, reserve, ranked.RequestId, constraints, basis));
             // STEP-40: Call telemetry.Record.
             telemetry.Record("ranking", context.ConversationId, context.TurnId, context.AttemptId, new { mode = ranked.RequestId.HasValue ? "personalized" : "rating_fallback",
                 candidateCount = candidates.Count, ranked.RequestId, mealSlot, returnedCount = chosen.Length });
@@ -1286,7 +1529,7 @@ public sealed class AgentToolExecutor(IDishRepository dishes, ITagRepository tag
             ? chosenByMeal.GetValueOrDefault(slot)?.Length ?? 0 : picked.Count(dish => namedDishIds.Length > 0 || FitsMeal(dish, slot)), requiredTags);
         // STEP-42: Return the new result.
         return new(scope, perMealSearch, chosenByMeal, picked, requestIds, candidateTotal, ignoredTotal, coverage,
-            slots.Count(x => state.MealSlots.Contains(x.Meal)), Pools: pools);
+            slots.Count(x => state.MealSlots.Contains(x.Meal)), Pools: pools, Wider: wider);
     }
 
     // RECO-05 nhận tối đa 2000 ứng viên; lấy rộng tới mức này trước khi gom theo tên rồi cắt theo Agent:MaxCandidates.
@@ -1306,7 +1549,8 @@ public sealed class AgentToolExecutor(IDishRepository dishes, ITagRepository tag
     /// <summary>Ranking outcome of one homogeneous scope, or the trusted notice that stops the whole tool call.</summary>
     private sealed record ScopedRanking(AgentScope Scope, bool PerMeal, Dictionary<string, ANGI.Domain.Entities.Dish[]> ChosenByMeal,
         List<ANGI.Domain.Entities.Dish> Picked, List<Guid?> RequestIds, int CandidateCount, int IgnoredCount,
-        AgentMealCoverage[] Coverage, int ExpectedMeals, object? Notice = null, Dictionary<string, ANGI.Domain.Entities.Dish[]>? Pools = null)
+        AgentMealCoverage[] Coverage, int ExpectedMeals, object? Notice = null, Dictionary<string, ANGI.Domain.Entities.Dish[]>? Pools = null,
+        Dictionary<string, ANGI.Domain.Entities.Dish[]>? Wider = null)
     {
         /// <summary>Wraps a catalog clarification so no partial candidates are returned with it.</summary>
         public static ScopedRanking Stopped(AgentScope scope, object notice) => new(scope, false, [], [], [], 0, 0, [], 0, notice);
@@ -1365,12 +1609,17 @@ public sealed class AgentToolExecutor(IDishRepository dishes, ITagRepository tag
         if (meals.Length > 1 && input.Now) return ArgumentError(context, "mealSlots không dùng cùng now=true: bây giờ chỉ là một bữa.");
         if (meals.Length == 1) input = input with { MealSlot = meals[0] };
         input = meals.Length > 1 ? input with { MealSlot = null, MealSlots = meals, Count = Math.Clamp(input.Count, 1, AgentDishSuggestionPolicy.MaxCount) } : input with { MealSlots = null };
+        // The backend decides the taste/community groups from the arguments, not the model's mixed flag (conversation 193): "gợi ý bữa trưa 100k" came with
+        // mixed=false and lost the community group, and "follow-up keeps mixed" carried that to every later suggestion. One meal, a price, a taste, a kind or
+        // an area still leave the idea broad; a dish name, chosen dishes, several meals, a price order or a wish narrow it.
+        input = input with { Mixed = IsBroadSuggestion(input) };
         context.Suggested = new AgentLastSuggestion(input.MealSlot, input.TagIds, input.ExcludeTagIds, input.MinPrice, input.BudgetShare ? null : input.MaxPrice,
             input.Count, input.NameQuery, input.DishForm, input.Area, input.BudgetShare, input.SortBy, input.Now, input.DishNames is { Length: > 0 } ? input.DishNames : null, input.MealSlots,
-            input.AreaKind, input.AreaParts is { Length: > 0 } ? input.AreaParts : null, string.IsNullOrWhiteSpace(input.Wish) ? null : input.Wish.Trim(), input.Mixed);
+            input.AreaKind, input.AreaParts is { Length: > 0 } ? input.AreaParts : null, string.IsNullOrWhiteSpace(input.Wish) ? null : input.Wish.Trim(), input.Mixed) { Province = province };
         context.SuggestionZone = null; context.SuggestionSearchedKm = null; context.SuggestionWidenedKm = null; context.SuggestionNoDataProvince = false; context.SuggestionProvince = null;
         // STEP-02: Prepare suggestion, record what was searched and return the result.
         var suggestion = context.DishSuggestion = meals.Length > 1 ? await SuggestByMealAsync(context, input, meals, chosen, ct) : await SuggestAsync(context, input, ct, chosen);
+        if (input.BudgetShare && input.MaxPrice is { } share) suggestion = context.DishSuggestion = suggestion with { PerMealCap = share };
         // A place that was not found (or has no data) is not one of this suggestion's conditions: kept in lastSuggestion, it was carried into the next requests
         // ("Hưng Yên" came back on "kiếm giúp tôi vài quán cơm hộp" and "tìm giúp tôi", conversation 10).
         if (suggestion.AreaNotFound is not null) context.Suggested = context.Suggested with { Area = null, AreaKind = null, AreaParts = null };
@@ -1402,9 +1651,13 @@ public sealed class AgentToolExecutor(IDishRepository dishes, ITagRepository tag
             searchedKm = suggestion.Dishes.Length == 0 ? context.SuggestionSearchedKm : null, widenedKm = context.SuggestionWidenedKm,
             // Chữ về bữa ăn do backend điền vào ô {meals1}: đưa chữ này cho model thì nó viết lại lần nữa và câu trả lời bị lặp.
             // Why these dishes: personalized (taste ranking), community (likes, ratings) or mixed (groups the backend labels itself). aiDishesWanted asks the
-            // model for up to five dishes the province is known for, from common knowledge, which the backend looks up and shows as their own group.
+            // model for up to five dishes from common knowledge that fit the request (its meal, taste or kind) among what the province is known for, which the
+            // backend looks up and shows as their own group.
             basis = suggestion.Mixed ? "mixed" : suggestion.Personalized ? AgentSuggestionBasis.Personalized : AgentSuggestionBasis.Community,
             aiDishesWanted = suggestion.AiWanted ? true : (bool?)null,
+            // Specialties: which of the names the model gave ANGI does not hold; the backend lists them in their own group.
+            specialty = suggestion.Specialty ? true : (bool?)null, specialtiesNotOnAngi = suggestion.Specialty ? suggestion.AiOnly.Select(dish => dish.Name).ToArray() : null,
+            communityByTaste = suggestion.CommunityByTaste ? true : (bool?)null,
             dishes = suggestion.Dishes.Select(dish => new { dish.Name, dish.Restaurant, dish.Price, dish.Address, hasMeals = dish.Meals is not null, dish.Basis }) };
     }
 
@@ -1425,8 +1678,14 @@ public sealed class AgentToolExecutor(IDishRepository dishes, ITagRepository tag
         if (tripArea is null && stops.Length == 0)
             return ArgumentError(context, "locate_places không có nơi nào: tool này chỉ ghi nơi đến của chuyến đi. Nếu người dùng đang tìm món, đồ uống hay một loại quán quanh một nơi " +
                 "thì gọi suggest_dish với area là nơi đó và loại món họ muốn; nếu họ nêu nơi đến của chuyến thì gọi lại locate_places với tripArea hoặc stops.");
+        // Over a plan the days hold the places, so a trip area is read through them, never refused: beside stops it only repeats the trip ("Hà Nội" with
+        // three named days, conversation 192, where the refusal made the model ask which days the user meant); alone it is the place of every day.
         if (hasPlan && tripArea is not null)
-            return ArgumentError(context, "Lịch đã có: dùng stops cho từng ngày cần đổi, kể cả khi đổi cả chuyến. Chưa rõ ngày nào thì hỏi lại bằng clarification=edit_scope.");
+        {
+            if (stops.Length == 0 && context.State.NumDays is { } days and > 0)
+                stops = [new AgentLocateStop(Enumerable.Range(1, days).Select(day => (short)day).ToArray(), tripArea, input.TripAreaKind, input.TripAreaParts)];
+            tripArea = null;
+        }
         if (tripArea is null && stops.Length == 0 || tripArea?.Length > MaxPlaceName || stops.Length > maxDays || !ValidParts(input.TripAreaParts) ||
             stops.Any(stop => stop.Days is not { Length: > 0 } || stop.Place?.Length > MaxPlaceName || stop.Days.Any(day => day < 1 || day > maxDays) || !ValidParts(stop.Parts)))
             return ArgumentError(context, $"locate_places cần tripArea hoặc stops; mỗi stop có days từ 1 đến số ngày tối đa, tên nơi không quá dài và parts tối đa {AgentPlaceResolver.MaxZoneParts} tên.");
@@ -1447,7 +1706,21 @@ public sealed class AgentToolExecutor(IDishRepository dishes, ITagRepository tag
         string[] noDataProvinces = [.. (tripArea is not null && input.TripAreaKind == "province" ? [tripArea] : Array.Empty<string>())
             .Concat(stops.Where(stop => stop.Kind == "province" && !string.IsNullOrWhiteSpace(stop.Place)).Select(stop => stop.Place!.Trim()))
             .Where(name => !AgentPlaceResolver.IsProvince(name, provinces)).Distinct(StringComparer.OrdinalIgnoreCase)];
+        // Every place named is a province ANGI has no restaurant in ("lập lịch food tour Hưng Yên", conversation 191): nothing moves and no plan is made in
+        // another province. Applied, every day became "not found" and the model redrew the Hà Nội plan, saying it could not follow the new place.
+        if (noDataProvinces.Length > 0 && trip.DayAreas.Length == 0 && trip.TripArea is null && trip.Zones is not { Length: > 0 })
+        {
+            context.NoDataPlaces.AddRange(noDataProvinces.Where(name => !context.NoDataPlaces.Contains(name)));
+            telemetry.Record("locate_places", context.ConversationId, context.TurnId, context.AttemptId, new { days = 0, noDataOnly = noDataProvinces.Length });
+            return new
+            {
+                status = "province_without_data", provincesWithoutData = noDataProvinces, catalogProvinces = provinces,
+                instruction = "ANGI chưa có quán ở nơi này: không lập lịch và không đổi lịch sang tỉnh khác. Trả action=answer, nói ngắn trong một câu rằng ANGI chưa có dữ liệu ở đó" +
+                    (hasPlan ? " và lịch hiện có giữ nguyên" : "") + "; không liệt kê món."
+            };
+        }
         context.State = AgentPlaceResolver.Apply(context.State, trip);
+        context.LocatedThisTurn = true;
         if (hasPlan && AgentJson.Write(context.State.DayAreas) != before)
             context.MovedDays = trip.DayAreas.Select(area => area.DayNumber).Concat(trip.WholeProvinceDays).Concat(trip.MissedDays ?? []).Distinct().ToArray();
         // Nơi đến đã lưu từ lượt trước nhưng lịch chưa được xếp lại theo nó (lượt đó lỗi giữa chừng): so với món đang có trong lịch,
@@ -1463,10 +1736,13 @@ public sealed class AgentToolExecutor(IDishRepository dishes, ITagRepository tag
         {
             status = trip.DayAreas.Length > 0 || trip.TripArea is not null || trip.WholeProvinceDays.Length > 0 ? "located"
                 : trip.Zones is { Length: > 0 } ? "zone_unresolved" : "not_found",
-            context.State.Province, context.State.NumDays, trip.Unresolved, trip.WholeProvinceDays, trip.DayAreas,
+            // The duration the read step heard in this message ("1 ngày ở Sơn Tây") is not in state yet; reported as null, the model asked "mấy ngày?" (c168, 2026-12-03).
+            context.State.Province, NumDays = context.State.NumDays ?? context.ReadState?.NumDays, trip.Unresolved, trip.WholeProvinceDays, trip.DayAreas,
             tripArea = trip.TripArea is { } located ? new { located.Label, located.RadiusKm, located.District } : null, zones = trip.Zones, missedDays = trip.MissedDays,
             tripAreaNotFound = trip.TripAreaMissed ? true : (bool?)null, droppedArea = earlierArea is not null && context.State.NamedAreaLabel is null ? earlierArea : null,
-            provincesWithoutData = noDataProvinces.Length > 0 ? noDataProvinces : null, catalogProvinces = provinces, itineraryChangedDays = context.MovedDays, outsideTrip
+            provincesWithoutData = noDataProvinces.Length > 0 ? noDataProvinces : null, catalogProvinces = provinces, itineraryChangedDays = context.MovedDays, outsideTrip,
+            // Places the map could not confirm, placed by the ward or district the model gave ("Bảo tàng Lịch sử Quốc gia → Tràng Tiền").
+            locatedByArea = trip.ViaParts
         };
     }
 
@@ -1491,7 +1767,13 @@ public sealed class AgentToolExecutor(IDishRepository dishes, ITagRepository tag
         var mealAsked = AgentStateValidator.Meals.Contains(input.MealSlot);
         // STEP-01b: A place the user named that cannot be located is not replaced by the trip's earlier area or the whole province (feedback 2026-11-25:
         // asking for another area returned the previous one's dishes). Nothing is searched; the model says so and asks for the place another way.
-        if (areaNotFound is not null) return AgentDishSuggestionPolicy.Suggestion([], false, false, AgentIntakePolicy.HasPlan(context), null, areaNotFound, mealAsked);
+        // A broad idea (mixed) in a province ANGI has no restaurant in still gets the dishes it is known for from the model's common knowledge, for reference
+        // only (user decision 2026-12-01): it is not a dead end. A narrow request (a dish name, a price) there gets none. A place that could not be located gets none, since nobody knows where it is.
+        if (areaNotFound is not null)
+        {
+            var empty = AgentDishSuggestionPolicy.Suggestion([], false, false, AgentIntakePolicy.HasPlan(context), null, areaNotFound, mealAsked);
+            return input.Mixed && context.SuggestionNoDataProvince ? empty with { Mixed = true, AiWanted = true, Province = areaNotFound } : empty;
+        }
         var catalogTags = await tags.GetTagsAsync(null, ct);
         // STEP-02: Prepare known, wanted, categories, main and 4 more, then load pool through dishes.GetCandidateIdsAsync.
         var known = catalogTags.Select(tag => tag.Id).ToHashSet();
@@ -1592,8 +1874,12 @@ public sealed class AgentToolExecutor(IDishRepository dishes, ITagRepository tag
             return nothing with { PriceBelow = below.Length > 0 ? below.Max() : null, PriceAbove = above.Length > 0 ? above.Min() : null };
         }
         var count = Math.Clamp(input.Count, 1, AgentDishSuggestionPolicy.MaxCount);
-        // STEP-04b: A wish no filter can express ("đặc trưng Hà Nội", "độc lạ", "no", "mời sếp"): the model picks from the filtered dishes and only ids of
-        // that list are kept. Ranked by taste alone, "món đặc trưng Hà Nội" showed abalone and ramen (feedback 2026-11-27). Dishes that fit are never
+        // STEP-04a: Specialties ("món đặc trưng Hà Nội", "đặc sản Hà Thành"): the model names them from common knowledge and the backend finds them on ANGI.
+        // Picked from names alone, the wish step called bún bò Huế and hến xúc bánh đa Hà Nội specialties (conversation 192).
+        if (input.Specialties is { Length: > 0 } specialties && nameQuery is null && !chosen && usedNames is null)
+            return await SpecialtyAsync(context, state, [.. specialties.Select(item => new AgentAiDish(item.Name ?? "", item.Reason ?? "", Aliases: item.Aliases))], qualified, count, filter.Province, aroundPin, hasPlan, named?.Label, areaNotFound, mealAsked, distance, ct);
+        // STEP-04b: A wish no filter can express ("độc lạ", "ăn cho no", "mời sếp"; the specialty button still sends one): the model picks from the filtered
+        // dishes and only ids of that list are kept. Ranked by taste alone, "món đặc trưng Hà Nội" showed abalone and ramen (feedback 2026-11-27). Dishes that fit are never
         // padded with ones that do not; when the pick step fails, the list is ranked as before and the reply is told the wish was not applied.
         // Measured 2026-11-27 against picking for every request from the raw message (36 scenarios: 34/36 for this, 31/36 for that), so only a wish picks.
         int[]? best = null, good = null;
@@ -1662,7 +1948,11 @@ public sealed class AgentToolExecutor(IDishRepository dishes, ITagRepository tag
         {
             var personal = personalized ? varied.Take((count + 1) / 2).ToArray() : [];
             var taken = personal.Select(dish => AgentScopedPlanning.Normalize(dish.Name)).ToHashSet();
-            var rest = (fresh.Length > 0 ? fresh : qualified).Where(dish => !taken.Contains(AgentScopedPlanning.Normalize(dish.Name)));
+            // A taste stated in this message ("list món chua") limits the community group too: the dishes the ranking found for that taste, most liked first.
+            // Taken from the whole pool, "món chua" showed buffet wagyu and roast pork (conversation 192).
+            var byTaste = ranked.Length > 0 && (input.TasteTargets ?? []).Any(target => target.Target >= 0.5);
+            var rest = (byTaste ? ranked.Select(id => candidates.First(dish => dish.Id == id)) : fresh.Length > 0 ? fresh : qualified)
+                .Where(dish => !taken.Contains(AgentScopedPlanning.Normalize(dish.Name)));
             var byRestaurant = new Dictionary<long, int>();
             var community = SortedTop(rest, "likes")
                 .Where(dish => (byRestaurant[dish.RestaurantId] = byRestaurant.GetValueOrDefault(dish.RestaurantId) + 1) <= AgentDishSuggestionPolicy.MaxPerRestaurant)
@@ -1671,7 +1961,11 @@ public sealed class AgentToolExecutor(IDishRepository dishes, ITagRepository tag
             mixed = mixed with
             {
                 Dishes = mixed.Dishes.Select((dish, index) => dish with { Basis = index < personal.Length ? AgentSuggestionBasis.Personalized : AgentSuggestionBasis.Community }).ToArray(),
-                Mixed = true, AiWanted = named is null, Province = province
+                // Around a named place too (user decision 2026-12-01): the model names that area's own specialties, and a catalog match counts only inside the area.
+                // A price limit ("món hợp ngân sách", "dưới 50k") shows only dishes with an ANGI price: the model's own dishes have none, so "Bánh cuốn Thanh Trì"
+                // sat in a 500.000 đồng suggestion with nothing to say it fits (conversation 191).
+                Mixed = true, NoTasteProfile = taste.Preferences?.BaselineVector?.Any(value => value != 0) != true, AiWanted = input.MinPrice is null && input.MaxPrice is null && !input.BudgetShare, AiArea = named is not null ? area : null, Province = province,
+                CommunityByTaste = byTaste
             };
             telemetry.Record("suggest_mixed", context.ConversationId, context.TurnId, context.AttemptId, new { personal = personal.Length, community = community.Length, ai = mixed.AiWanted });
             return mixed with { FixedReply = AgentDishSuggestionPolicy.MixedReply(mixed) };
@@ -1679,6 +1973,131 @@ public sealed class AgentToolExecutor(IDishRepository dishes, ITagRepository tag
         var single = AgentDishSuggestionPolicy.Suggestion(varied, aroundPin, personalized, hasPlan, named?.Label, areaNotFound, mealAsked, distance);
         var basis = personalized ? AgentSuggestionBasis.Personalized : AgentSuggestionBasis.Community;
         return single with { Dishes = single.Dishes.Select(dish => dish with { Basis = basis }).ToArray(), WishApplied = wishApplied, Province = province };
+    }
+
+    /// <summary>A suggestion with no dish name, chosen dishes, several meals, price order or wish: shown in taste and community groups.</summary>
+    public static bool IsBroadSuggestion(AgentSuggestionInput input) =>
+        string.IsNullOrWhiteSpace(input.NameQuery) && input.DishNames is not { Length: > 0 } && input.MealSlots is not { Length: > 1 }
+        && string.IsNullOrWhiteSpace(input.SortBy) && string.IsNullOrWhiteSpace(input.Wish);
+
+    /// <summary>Most specialties the model may name for one suggestion.</summary>
+    public const int MaxSpecialties = 8;
+
+    /// <summary>Most catalog dishes kept for one specialty, so "Phở bò" does not fill the list with its branches and variants.</summary>
+    private const int MaxDishesPerSpecialty = 3;
+
+    /// <summary>
+    /// Shows the specialties the model named in the basis groups: the ones found among the filtered dishes, those that fit the user's taste first
+    /// and the most liked of the rest, then the names ANGI does not hold, for reference only. Each group covers as many different specialties as it can.
+    /// </summary>
+    private async Task<AgentDishSuggestion> SpecialtyAsync(AgentContext context, AgentState state, AgentAiDish[] specialties, ANGI.Domain.Entities.Dish[] pool, int count,
+        string? province, bool aroundPin, bool hasPlan, string? area, string? areaNotFound, bool mealAsked, Func<ANGI.Domain.Entities.Dish, double>? distance, CancellationToken ct)
+    {
+        // STEP-01: Find each named specialty among the filtered dishes, by its name or the other spellings the model gave, also without the province's name
+        // ("Phở bò Hà Nội" is written "Phở bò" on menus). A dish belongs to the first specialty that finds it.
+        var shortProvince = ShortProvince(province);
+        var owner = new Dictionary<int, int>();
+        var missing = new List<AgentAiDish>();
+        var named = specialties.Where(ai => !string.IsNullOrWhiteSpace(ai.Name) && ai.Name.Length <= MaxPlaceName)
+            .DistinctBy(ai => AgentScopedPlanning.Normalize(ai.Name)).Take(MaxSpecialties).ToArray();
+        for (var index = 0; index < named.Length; index++)
+        {
+            // The spellings are tried in order and the first that finds a dish wins, so "Chả cá Lã Vọng" found as itself never falls back to the bare
+            // "Chả cá" of another spelling. A dish holds the spelling as one phrase: "Bánh cuốn" is not "Bánh tráng phơi sương cuốn", nor "Phở bò" "Phở xào bò".
+            ANGI.Domain.Entities.Dish[] found = [];
+            foreach (var spelling in SpecialtySpellings(named[index], shortProvince))
+            {
+                found = pool.Where(dish => !owner.ContainsKey(dish.Id) && HasPhrase(dish.Name, spelling))
+                    .OrderByDescending(dish => dish.LikeCount - dish.DislikeCount).Take(MaxDishesPerSpecialty).ToArray();
+                if (found.Length > 0) break;
+            }
+            foreach (var dish in found) owner[dish.Id] = index;
+            if (found.Length == 0)
+                missing.Add(new(AgentReplyBuilder.Safe(named[index].Name.Trim()), AgentReplyBuilder.Safe((named[index].Reason ?? "").Trim()).TrimEnd('.', '!', ';', ',', ' ')));
+        }
+        var matched = pool.Where(dish => owner.ContainsKey(dish.Id)).ToArray();
+        // STEP-02: Rank the found dishes by the user's taste, as other suggestions are.
+        var taste = await (preferences ?? new AgentPreferenceService(recommendation)).EnsureAsync(state, context.UserId, ct);
+        var vector = taste.Preferences?.Initialized == true ? AgentTasteOntology.Apply(taste.Preferences, state.TasteTargets).EffectiveVector : null;
+        var result = matched.Length > 0 && taste.Preferences?.Initialized == true
+            ? await recommendation.RecommendConversationAsync(context.UserId, matched.Select(dish => dish.Id).ToArray(), matched.Length, new RecommendationVector("conversation", vector), ct) : null;
+        var ranked = result?.DishIds.Where(owner.ContainsKey).ToArray() ?? [];
+        var noProfile = taste.Preferences?.BaselineVector?.Any(value => value != 0) != true;
+        var personalized = !noProfile && vector is not null && ranked.Length > 0 && result?.VectorSource == "conversation";
+        // STEP-03: Fill each group with one dish per specialty first, then more of the same specialties when the group is still short.
+        var taken = new HashSet<int>();
+        ANGI.Domain.Entities.Dish[] Pick(IEnumerable<ANGI.Domain.Entities.Dish> order, int size)
+        {
+            var list = order.Where(dish => !taken.Contains(dish.Id)).ToArray();
+            var chosen = new List<ANGI.Domain.Entities.Dish>();
+            var perRestaurant = new Dictionary<long, int>();
+            bool Room(ANGI.Domain.Entities.Dish dish) => perRestaurant.GetValueOrDefault(dish.RestaurantId) < AgentDishSuggestionPolicy.MaxPerRestaurant;
+            foreach (var firstOnly in new[] { true, false })
+                foreach (var dish in list)
+                {
+                    if (chosen.Count >= size) break;
+                    if (chosen.Contains(dish) || !Room(dish) || firstOnly && chosen.Any(other => owner[other.Id] == owner[dish.Id])) continue;
+                    chosen.Add(dish);
+                    perRestaurant[dish.RestaurantId] = perRestaurant.GetValueOrDefault(dish.RestaurantId) + 1;
+                }
+            taken.UnionWith(chosen.Select(dish => dish.Id));
+            return [.. chosen];
+        }
+        var byId = matched.ToDictionary(dish => dish.Id);
+        var personal = personalized ? Pick(ranked.Select(id => byId[id]), (Math.Min(count, matched.Length) + 1) / 2) : [];
+        var community = Pick(matched.OrderByDescending(dish => dish.LikeCount - dish.DislikeCount).ThenByDescending(dish => dish.LikeCount), count - personal.Length);
+        var suggestion = AgentDishSuggestionPolicy.Suggestion([.. personal, .. community], aroundPin, personalized, hasPlan, area, areaNotFound, mealAsked, distance);
+        suggestion = suggestion with
+        {
+            Dishes = suggestion.Dishes.Select((dish, index) => dish with { Basis = index < personal.Length ? AgentSuggestionBasis.Personalized : AgentSuggestionBasis.Community }).ToArray(),
+            Mixed = true, Specialty = true, NoTasteProfile = noProfile, AiOnly = [.. missing], Province = province
+        };
+        telemetry.Record("specialty_found", context.ConversationId, context.TurnId, context.AttemptId,
+            new { named = named.Length, found = named.Length - missing.Count, dishes = matched.Length, personal = personal.Length, community = community.Length });
+        return suggestion with { FixedReply = AgentDishSuggestionPolicy.MixedReply(suggestion) };
+    }
+
+    /// <summary>The province without "Thành phố" or "Tỉnh", as people write it after a dish name ("Hà Nội").</summary>
+    private static string? ShortProvince(string? province)
+    {
+        if (string.IsNullOrWhiteSpace(province)) return null;
+        var name = province.Trim();
+        foreach (var prefix in new[] { "Thành phố ", "Tỉnh ", "TP. ", "TP " })
+            if (name.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) return name[prefix.Length..].Trim();
+        return name;
+    }
+
+    /// <summary>
+    /// A specialty's name and other spellings as the model wrote them, then each without the province's name when two or more words are left
+    /// ("Phở bò Hà Nội" → "Phở bò"): the shorter forms come last, tried only when the full ones find nothing.
+    /// </summary>
+    private static string[] SpecialtySpellings(AgentAiDish ai, string? shortProvince)
+    {
+        var whole = (ai.Aliases ?? []).Where(alias => !string.IsNullOrWhiteSpace(alias) && alias.Length <= MaxPlaceName).Take(MaxAiAliases).Prepend(ai.Name)
+            .Select(text => text.Trim()).ToArray();
+        string? Bare(string text)
+        {
+            var at = shortProvince is null ? -1 : text.IndexOf(shortProvince, StringComparison.OrdinalIgnoreCase);
+            if (at < 0) return null;
+            var rest = System.Text.RegularExpressions.Regex.Replace(text.Remove(at, shortProvince!.Length), @"\s+", " ").Trim();
+            return rest.Split(' ', StringSplitOptions.RemoveEmptyEntries).Length >= 2 ? rest : null;
+        }
+        var bare = whole.Select(Bare).OfType<string>();
+        // A spelling that is a shorter part of the dish's own name means another dish: "Chả cá Hà Nội" for "Chả cá Lã Vọng" became "Chả cá" and matched
+        // "chả cá hàn quốc" as a Hà Nội specialty (all75-1203i). Only the name itself without the province ("Phở bò Hà Nội" → "Phở bò") may be shorter.
+        var keep = new[] { whole[0], Bare(whole[0]) }.OfType<string>().Select(AgentScopedPlanning.Normalize).ToHashSet();
+        // The most specific spelling is tried first (most words): the model named "Chả cá" with the alias "chả cá Lã Vọng", and the bare name found
+        // "chả cá hàn quốc" before the alias was tried (target-1203j). A shorter spelling is used only when every longer one finds nothing.
+        return [.. whole.Concat(bare).Where(text => keep.Contains(AgentScopedPlanning.Normalize(text)) || !HasPhrase(whole[0], text)).DistinctBy(AgentScopedPlanning.Normalize)
+            .Select((text, order) => (text, order)).OrderByDescending(item => item.text.Split(' ', StringSplitOptions.RemoveEmptyEntries).Length).ThenBy(item => item.order).Select(item => item.text)];
+    }
+
+    /// <summary>True when the dish name holds the phrase's words next to each other and in order, ignoring case and punctuation.</summary>
+    private static bool HasPhrase(string dishName, string phrase)
+    {
+        static string Words(string text) => " " + string.Join(' ', System.Text.RegularExpressions.Regex.Split(text.ToLowerInvariant(), @"[^\p{L}\p{N}]+").Where(word => word.Length > 0)) + " ";
+        var words = Words(phrase);
+        return words.Trim().Length > 0 && Words(dishName).Contains(words, StringComparison.Ordinal);
     }
 
     /// <summary>Most dishes the model may name from common knowledge for one suggestion.</summary>
@@ -1708,16 +2127,23 @@ public sealed class AgentToolExecutor(IDishRepository dishes, ITagRepository tag
             // The name first, then the other spellings the model gave, until one is found: the catalog writes "Cafe trứng" where the model says
             // "Cà phê trứng" (live run 2026-12-01). No synonym list in code; the model knows how a dish is usually spelled.
             AgentCatalogMatch[] available = [];
-            foreach (var spelling in (ai.Aliases ?? []).Where(alias => !string.IsNullOrWhiteSpace(alias) && alias.Length <= MaxPlaceName).Take(MaxAiAliases)
-                .Prepend(ai.Name).Select(text => text.Trim()).DistinctBy(AgentScopedPlanning.Normalize))
+            var usedSpelling = ai.Name.Trim();
+            // "Phở bò Hà Nội" is written "Phở bò" on menus, so each spelling is also tried without the province's name (conversation 192 said ANGI had no phở).
+            foreach (var spelling in SpecialtySpellings(ai, ShortProvince(suggestion.Province)))
             {
                 if (catalogSearch is null) break;
-                available = (await catalogSearch.SearchAsync("dish", spelling, suggestion.Province, 10, ct)).Where(match => match.Available).ToArray();
+                available = (await catalogSearch.SearchAsync("dish", spelling, suggestion.Province, suggestion.AiArea is null ? 10 : 30, ct)).Where(match => match.Available).ToArray();
+                usedSpelling = spelling;
                 if (available.Length > 0) break;
             }
-            if (available.Any(match => shown.Contains(AgentScopedPlanning.Normalize(match.Name)))) { only.Add(new(name, reason, OnAngi: true)); continue; }
-            var card = available.Length == 0 ? null
-                : (await dishes.GetCardDishesAsync([.. available.Select(match => (int)match.Id)], ct)).Where(dish => !used.Contains(dish.Id)).MinBy(dish => dish.Price);
+            // Around a named place only restaurants inside it count: the same dish across the province is not "here". A dish must hold the spelling that
+            // found it as one phrase, so a loose search hit ("Bánh Tôm Chiên Phomai" for "Bánh tôm") is not shown as that dish.
+            var cards = available.Length == 0 ? []
+                : (await dishes.GetCardDishesAsync([.. available.Select(match => (int)match.Id)], ct))
+                    .Where(dish => HasPhrase(dish.Name, usedSpelling))
+                    .Where(dish => suggestion.AiArea is not { } area || dish.Restaurant is { } restaurant && area.Contains(restaurant.Latitude, restaurant.Longitude)).ToArray();
+            if (cards.Any(dish => shown.Contains(AgentScopedPlanning.Normalize(dish.Name)))) { only.Add(new(name, reason, OnAngi: true)); continue; }
+            var card = cards.Where(dish => !used.Contains(dish.Id)).MinBy(dish => dish.Price);
             if (card is null) { only.Add(new(name, reason)); continue; }
             used.Add(card.Id);
             found.Add(new(AgentReplyBuilder.Safe(card.Name), AgentReplyBuilder.Safe(card.Restaurant.Name), card.Price,
@@ -2117,12 +2543,15 @@ public sealed record AgentEditOp(string Op = "add", short? DayNumber = null, str
 public sealed record AgentRecommendationInput(AgentState? State = null, string? Province = null, string Scope = "full",
     short? DayNumber = null, string? MealSlot = null, short[]? TagIds = null, short[]? ExcludeTagIds = null,
     int[]? ExcludeDishIds = null, decimal? MaxPricePerMeal = null, decimal? RadiusKm = null, int TopK = 50, bool Alternative = false,
-    decimal? MaxLegKm = null, bool FromOffered = false, string? PriceTier = null, int[]? OfferedListIds = null, AgentScope[]? OfferedMeals = null, string? Wish = null);
+    decimal? MaxLegKm = null, bool FromOffered = false, string? PriceTier = null, int[]? OfferedListIds = null, AgentScope[]? OfferedMeals = null, string? Wish = null, string? OfferedQuote = null, string? SortBy = null, bool NewPlan = false);
 
-/// <summary>What a dish suggestion is limited to; every value comes from the user's own request.</summary>
+/// <summary>What a dish suggestion is limited to; every value comes from the user's own request, except the specialties, which the model names from common knowledge.</summary>
 public sealed record AgentSuggestionInput(string? Province = null, string? MealSlot = null, short[]? TagIds = null, short[]? ExcludeTagIds = null, decimal? MaxPrice = null, int Count = 1, AgentTasteTarget[]? TasteTargets = null, string? Area = null,
     decimal? MinPrice = null, string? NameQuery = null, string? DishForm = null, bool BudgetShare = false, string? SortBy = null, bool Now = false, string[]? DishNames = null, string[]? MealSlots = null,
-    string? AreaKind = null, string[]? AreaParts = null, string? Wish = null, bool Mixed = false);
+    string? AreaKind = null, string[]? AreaParts = null, string? Wish = null, bool Mixed = false, AgentSpecialty[]? Specialties = null);
+
+/// <summary>A specialty the model named from common knowledge: the name as menus write it, why the place is known for it, and other spellings.</summary>
+public sealed record AgentSpecialty(string Name, string? Reason = null, string[]? Aliases = null);
 
 /// <summary>The places of a new trip as the model read them; a stop with no place is a day with no fixed place.</summary>
 public sealed record AgentLocateInput(string? TripArea = null, AgentLocateStop[]? Stops = null, string? TripAreaKind = null, string[]? TripAreaParts = null);

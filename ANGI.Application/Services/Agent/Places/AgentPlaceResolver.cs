@@ -72,6 +72,8 @@ public sealed class AgentPlaceResolver(IAgentCatalogRepository catalog, IPlaceSe
         }
         // STEP-06: Return the located area, or the name as unresolved.
         var area = await ResolveAsync(tripArea, province, true, restaurants, ct, trip.Kind);
+        if (area is null && await ByPartsAsync(tripArea, trip.Parts, province, provinces, restaurants, ct) is { } near)
+            return new(near.Match.Province, [], near.Match, [], [], 0, ViaParts: [$"{tripArea} → {near.Part}"]);
         return area is null ? new(province, [], null, [], [tripArea], 0, TripAreaMissed: true) : new(area.Province, [], area, [], [], 0);
     }
 
@@ -128,6 +130,7 @@ public sealed class AgentPlaceResolver(IAgentCatalogRepository catalog, IPlaceSe
         var unresolved = new List<string>();
         var zones = new List<AgentZoneReport>();
         var missed = new List<short>();
+        var viaParts = new List<string>();
         // STEP-03: Go through each stop in stops.
         foreach (var stop in stops)
         {
@@ -148,8 +151,13 @@ public sealed class AgentPlaceResolver(IAgentCatalogRepository catalog, IPlaceSe
                 dayAreas.AddRange(stop.Days.Select(day => new AgentDayArea(day, zone.Label, zone.Latitude, zone.Longitude, zone.RadiusKm, null, zone.Zone)));
                 continue;
             }
-            // STEP-05: Call ResolveAsync and keep match.
+            // STEP-05: Call ResolveAsync and keep match; a place the map cannot confirm is placed by the ward or district the model said it is in.
             var match = await ResolveAsync(stop.Place, province, stop.Explicit, restaurants, ct, stop.Kind);
+            if (match is null && stop.Explicit && await ByPartsAsync(stop.Place, stop.Parts, province, provinces, restaurants, ct) is { } near)
+            {
+                match = near.Match;
+                viaParts.Add($"{stop.Place} → {near.Part}");
+            }
             // STEP-06: Skip this round when match is missing.
             if (match is null)
             {
@@ -174,7 +182,19 @@ public sealed class AgentPlaceResolver(IAgentCatalogRepository catalog, IPlaceSe
         // A day both named and missed keeps the place found for it (the name given last wins, as for byDay).
         var missedDays = missed.Distinct().Where(day => byDay.All(x => x.DayNumber != day)).ToArray();
         return new(province, byDay, null, wholeProvince.Distinct().ToArray(), unresolved.Distinct().ToArray(), lastDay, zones.Count > 0 ? zones.ToArray() : null,
-            missedDays.Length > 0 ? missedDays : null);
+            missedDays.Length > 0 ? missedDays : null, ViaParts: viaParts.Count > 0 ? [.. viaParts] : null);
+    }
+
+    /// <summary>
+    /// Locates a named place by the ward, street or district the model said it is in ("Bảo tàng Lịch sử Quốc gia" in Tràng Tiền, Hoàn Kiếm), the first one
+    /// found, when the place itself could not be confirmed. The model knows where a landmark is; the backend still owns the point, read from that area.
+    /// </summary>
+    private async Task<(AgentPlaceMatch Match, string Part)?> ByPartsAsync(string place, string[]? parts, string? province, IReadOnlyCollection<string> provinces,
+        AgentCatalogPlace[] restaurants, CancellationToken ct)
+    {
+        foreach (var part in (parts ?? []).Select(part => part?.Trim() ?? "").Where(part => part.Length > 0 && part.Length <= 100 && !IsProvince(part, provinces)).Take(MaxZoneParts))
+            if (await ResolveAsync(part, province, true, restaurants, ct) is { } found) return (found with { Label = Label(place) }, part);
+        return null;
     }
 
     /// <summary>The area around a point pinned on the map, at least the default radius wide; null when no restaurant lies within the largest radius.</summary>
@@ -187,7 +207,55 @@ public sealed class AgentPlaceResolver(IAgentCatalogRepository catalog, IPlaceSe
         IsProvince(place, provinces) ? null : await ResolveAsync(place, province ?? AgentIntakePolicy.FindProvince(AgentIntakePolicy.Plain(place), provinces), searchMap,
             await catalog.GetPublicPlacesAsync(ct), ct, kind);
 
+    /// <summary>Administrative words a place name may start with, plain (no accents, lower case).</summary>
+    private static readonly string[] UnitPrefixes = ["p ", "q ", "x ", "tt ", "tx ", "phuong ", "quan ", "xa ", "huyen ", "thi tran ", "thi xa "];
+
+    /// <summary>
+    /// Locates the place as written; when that finds nothing and it starts with an administrative word ("thị xã Sơn Tây", conversation 171), locates the
+    /// name without it, the way restaurant addresses and the map write it. The whole name goes first, so a street that only starts like one ("Xã Đàn") still wins.
+    /// </summary>
     private async Task<AgentPlaceMatch?> ResolveAsync(string place, string? province, bool searchMap, AgentCatalogPlace[] restaurants, CancellationToken ct, string? kind = null)
+    {
+        if (await ResolveNameAsync(place, province, searchMap, restaurants, ct, kind) is { } found) return found;
+        var plain = AgentIntakePolicy.Plain(place);
+        var words = place.Trim().Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        if (UnitPrefixes.FirstOrDefault(prefix => plain.StartsWith(prefix, StringComparison.Ordinal)) is { } unit)
+        {
+            var skip = unit.Trim().Split(' ').Length;
+            return words.Length > skip ? await ResolveNameAsync(string.Join(' ', words[skip..]), province, searchMap, restaurants, ct, kind) : null;
+        }
+        // A park or square named after its ward ("Công viên Yên Sở", conversation 191): the map knows no such business, only the ward "Yên Sở", which the whole
+        // phrase never matches. The rest of the name is taken only as a whole ward or area of that exact name, never a business borrowing it.
+        if (AreaWords.FirstOrDefault(prefix => plain.StartsWith(prefix, StringComparison.Ordinal)) is { } areaWord)
+        {
+            var skip = areaWord.Trim().Split(' ').Length;
+            return words.Length > skip ? await ResolveAreaAsync(string.Join(' ', words[skip..]), Label(place), province, searchMap, restaurants, ct) : null;
+        }
+        return null;
+    }
+
+    /// <summary>Words a park, garden or square name may start with before the ward or area it is named after, plain.</summary>
+    private static readonly string[] AreaWords = ["cong vien ", "vuon hoa ", "quang truong ", "khu vuc "];
+
+    /// <summary>Locates <paramref name="name"/> only as a whole ward in restaurant addresses or a map area (not a business) of exactly that name.</summary>
+    private async Task<AgentPlaceMatch?> ResolveAreaAsync(string name, string label, string? province, bool searchMap, AgentCatalogPlace[] restaurants, CancellationToken ct)
+    {
+        var term = WithoutProvince(AgentIntakePolicy.Plain(name), province);
+        if (term.Length < MinPlaceLength) return null;
+        var inProvince = province is null ? restaurants : restaurants.Where(x => ProvinceSearch.Same(x.Province, province)).ToArray();
+        var wards = inProvince.Where(x => !string.IsNullOrWhiteSpace(x.Ward) && AddressPart(x.Ward!).Contains(term)).ToArray();
+        if (wards.Length > 0) return Sized(label, Median(wards.Select(x => x.Latitude)), Median(wards.Select(x => x.Longitude)), inProvince);
+        if (!searchMap || search is null) return null;
+        var catalogProvinces = restaurants.Select(x => x.Province.Trim()).Distinct(StringComparer.OrdinalIgnoreCase).Take(2).ToArray();
+        var searchIn = province ?? (catalogProvinces.Length == 1 ? catalogProvinces[0] : "Việt Nam");
+        var nearLatitude = inProvince.Length > 0 ? Median(inProvince.Select(x => x.Latitude)) : (decimal?)null;
+        var nearLongitude = inProvince.Length > 0 ? Median(inProvince.Select(x => x.Longitude)) : (decimal?)null;
+        var candidates = await search.SearchAsync($"{name.Trim()}, {searchIn}", nearLatitude, nearLongitude, ct);
+        return candidates.FirstOrDefault(x => !IsBusiness(x) && !TooBroad.Contains(x.Type ?? "") && WithoutProvince(AgentIntakePolicy.Plain(x.Name), province) == term) is { } area
+            ? Sized(label, area.Latitude, area.Longitude, inProvince) : null;
+    }
+
+    private async Task<AgentPlaceMatch?> ResolveNameAsync(string place, string? province, bool searchMap, AgentCatalogPlace[] restaurants, CancellationToken ct, string? kind = null)
     {
         // STEP-01: Prepare term through WithoutProvince.
         var term = WithoutProvince(AgentIntakePolicy.Plain(place), province);
@@ -275,7 +343,9 @@ public sealed class AgentPlaceResolver(IAgentCatalogRepository catalog, IPlaceSe
         // STEP-02: Return null early when distances.Length is 0 or distances[0].Km > largest.
         if (distances.Length == 0 || distances[0].Km > (double)largest) return null;
         // STEP-03: Prepare radius through RadiusSteps.FirstOrDefault.
-        var radius = RadiusSteps.FirstOrDefault(step => distances.Count(x => x.Km <= (double)step) >= EnoughRestaurants, largest);
+        // A named place is searched no wider than WideRadiusKm even when it holds fewer restaurants (user decision 2026-12-02): Sơn Tây got 30 km and its plan
+        // put every meal 26–30 km away. A meal with nothing inside is left empty and its nearest dish reported (AgentToolExecutor, FarMeals).
+        var radius = Math.Min(RadiusSteps.FirstOrDefault(step => distances.Count(x => x.Km <= (double)step) >= EnoughRestaurants, largest), WideRadiusKm);
         // STEP-04: Return the new result.
         return new(distances[0].Province, label, decimal.Round(latitude, 6), decimal.Round(longitude, 6), radius,
             radius > WideRadiusKm ? null : District(distances[0].Address, label));
@@ -316,7 +386,7 @@ public sealed class AgentPlaceResolver(IAgentCatalogRepository catalog, IPlaceSe
         var words = AgentIntakePolicy.Plain(part);
         yield return words;
         // STEP-02: Return the words without the first administrative prefix they start with.
-        if (new[] { "p ", "q ", "x ", "tt ", "phuong ", "quan ", "xa ", "huyen ", "thi tran " }.FirstOrDefault(prefix => words.StartsWith(prefix, StringComparison.Ordinal)) is { } found)
+        if (UnitPrefixes.FirstOrDefault(prefix => words.StartsWith(prefix, StringComparison.Ordinal)) is { } found)
             yield return words[found.Length..];
     }
 

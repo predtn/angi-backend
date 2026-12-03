@@ -99,7 +99,9 @@ public static class AgentDishSuggestionPolicy
     }
 
     /// <summary>Điền các ô của model bằng dữ kiện món; ô trỏ tới món không có thì để nguyên.</summary>
-    public static string FillSlots(string? reply, AgentDishSuggestion suggestion) => Slot.Replace(WithAddresses(AsList(Template(reply), suggestion), suggestion), slot =>
+    // The model has written the result's perMealCap as a slot of its own ("mỗi bữa sẽ có khoảng {perMealCap} đồng", replay c192-1203b-x2), which reached the user
+    // as is; it is filled with that number, written as the money format writes it.
+    public static string FillSlots(string? reply, AgentDishSuggestion suggestion) => Slot.Replace(WithAddresses(AsList(WithCap(Template(reply), suggestion), suggestion), suggestion), slot =>
     {
         var index = int.Parse(slot.Groups["dish"].Value) - 1;
         if (index < 0 || index >= suggestion.Dishes.Length) return slot.Value;
@@ -142,7 +144,12 @@ public static class AgentDishSuggestionPolicy
     /// <summary>The label of each basis group, as the chat shows it; the backend writes them so the model can never mislabel a dish.</summary>
     public const string PersonalizedLabel = "🎯 Hợp khẩu vị của bạn:";
     public const string CommunityLabel = "👥 Được cộng đồng ANGI yêu thích:";
-    public const string AiLabel = "✨ Theo hiểu biết của AI (đặc trưng nơi này):";
+    public const string CommunityByTasteLabel = "👥 Đúng vị bạn nêu, được cộng đồng ANGI yêu thích:";
+    // The AI group follows what was asked (a meal, a taste, a kind), so its label no longer says "đặc trưng nơi này" (conversation 192: lunch and budget lists).
+    public const string AiLabel = "✨ Theo hiểu biết của AI:";
+    public const string SpecialtyPersonalizedLabel = "🎯 Đặc sản hợp khẩu vị của bạn:";
+    public const string SpecialtyCommunityLabel = "👥 Đặc sản được cộng đồng ANGI yêu thích:";
+    public const string SpecialtyAiLabel = "✨ Đặc sản AI biết, chưa có trên ANGI:";
     public const string NoTasteNote = "(Bạn chưa có hồ sơ khẩu vị nên chưa có nhóm hợp khẩu vị riêng; làm khảo sát khẩu vị để mình gợi ý sát hơn nhé.)";
 
     /// <summary>
@@ -152,15 +159,21 @@ public static class AgentDishSuggestionPolicy
     private static string GroupedLines(AgentDishSuggestion suggestion)
     {
         var groups = new List<string>();
+        // No dish on ANGI (a province or area without data): only the AI group, with no empty groups or taste-profile note.
+        if (suggestion.Dishes.Length == 0)
+            return suggestion.AiOnly.Length == 0 ? "" : $"{(suggestion.Specialty ? SpecialtyAiLabel : AiLabel)}\n" + string.Join('\n', suggestion.AiOnly.Select(dish => $"- {dish.Name}{(dish.Reason.Length > 0 ? $": {dish.Reason}" : "")}" +
+                (suggestion.AiArea is not null ? " (ANGI chưa có quán quanh đây, chỉ để tham khảo)" : " (chưa có trên ANGI, chỉ để tham khảo)")));
         string Group(string basis) => string.Join('\n', suggestion.Dishes.Select((dish, index) => (dish, index)).Where(pair => pair.dish.Basis == basis)
             .Select(pair => Line(pair.dish, pair.index) + (pair.dish.Note is { Length: > 0 } note ? $" ({note}; có trên ANGI)" : "")));
         var personal = Group(AgentSuggestionBasis.Personalized);
-        groups.Add(personal.Length > 0 ? $"{PersonalizedLabel}\n{personal}" : NoTasteNote);
-        if (Group(AgentSuggestionBasis.Community) is { Length: > 0 } community) groups.Add($"{CommunityLabel}\n{community}");
+        if (personal.Length > 0) groups.Add($"{(suggestion.Specialty ? SpecialtyPersonalizedLabel : PersonalizedLabel)}\n{personal}");
+        else if (suggestion.NoTasteProfile) groups.Add(NoTasteNote);
+        var communityLabel = suggestion.Specialty ? SpecialtyCommunityLabel : suggestion.CommunityByTaste ? CommunityByTasteLabel : CommunityLabel;
+        if (Group(AgentSuggestionBasis.Community) is { Length: > 0 } community) groups.Add($"{communityLabel}\n{community}");
         var ai = Group(AgentSuggestionBasis.AiKnowledge);
         var names = string.Join('\n', suggestion.AiOnly.Select(dish => $"- {dish.Name}{(dish.Reason.Length > 0 ? $": {dish.Reason}" : "")}" +
-            (dish.OnAngi ? " (có trên ANGI, xem ở trên)" : " (chưa có trên ANGI, chỉ để tham khảo)")));
-        if (ai.Length > 0 || names.Length > 0) groups.Add($"{AiLabel}\n{string.Join('\n', new[] { ai, names }.Where(part => part.Length > 0))}");
+            (dish.OnAngi ? " (có trên ANGI, xem ở trên)" : suggestion.AiArea is not null ? " (ANGI chưa có quán quanh đây, chỉ để tham khảo)" : " (chưa có trên ANGI, chỉ để tham khảo)")));
+        if (ai.Length > 0 || names.Length > 0) groups.Add($"{(suggestion.Specialty ? SpecialtyAiLabel : AiLabel)}\n{string.Join('\n', new[] { ai, names }.Where(part => part.Length > 0))}");
         return string.Join("\n\n", groups);
     }
 
@@ -171,6 +184,9 @@ public static class AgentDishSuggestionPolicy
         var next = suggestion.HasPlan ? "Muốn cho món nào vào lịch thì nhắn mình ngày và bữa nhé." : "Muốn lập lịch từ các món này hay đổi món khác cứ nhắn mình nhé.";
         return FillSlots($"Mình gợi ý vài món{near} nhé: {{dishes}} {next}", suggestion);
     }
+
+    private static string WithCap(string template, AgentDishSuggestion suggestion) =>
+        suggestion.PerMealCap is { } cap ? template.Replace("{perMealCap}", AgentReplyBuilder.Money(cap), StringComparison.Ordinal) : template;
 
     /// <summary>
     /// The prompt promises that a dish's address is added when the model leaves out {addressN}, because the user must know where to go

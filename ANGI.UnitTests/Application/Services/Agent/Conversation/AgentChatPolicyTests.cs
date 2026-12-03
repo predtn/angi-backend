@@ -101,12 +101,12 @@ public sealed class AgentChatPolicyTests
         AgentConfirmationPolicy.PlanMatchesTrip(state, proposal).Should().Be(expected);
     }
 
-    // TEST-07: A save wish over a dated plan commits at once, while an undated plan commits nothing and waits for the date on the proposal's exact version; covers both.
-    /// <summary>Keeps the roadmap's start date step: the backend waits for the date and the model asks for it.</summary>
+    // TEST-07: A save wish commits at once with or without a start date (user decision 2026-12-02: no date question before saving); covers both.
+    /// <summary>An undated plan is saved without a date, which can be set later on the roadmap.</summary>
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
-    public void SaveWish_CommitsOnlyWithAStartDate(bool dated)
+    public void SaveWish_CommitsWithOrWithoutStartDate(bool dated)
     {
         // STEP-01: Create a ready proposal and a context whose trip has a start date or none.
         var snapshot = AgentTestData.Snapshot(AgentTestData.Item());
@@ -122,8 +122,7 @@ public sealed class AgentChatPolicyTests
         var decision = AgentConfirmationPolicy.SaveWish(context, new DateOnly(2098, 1, 1));
         var needsDate = AgentConfirmationPolicy.SaveNeedsStartDate(context);
 
-        // STEP-03: Assert a dated plan commits and needs no date, and an undated one waits for the date of proposal 9 version 2.
-        decision.Commit.Should().Be(dated); needsDate.Should().Be(!dated);
-        if (!dated) decision.Pending.Should().Be(new AgentPendingSave(9, 2, AgentConfirmationPolicy.StageDate));
+        // STEP-03: Assert both commit at once and neither waits for a date.
+        decision.Commit.Should().BeTrue(); needsDate.Should().BeFalse(); decision.Pending.Should().BeNull();
     }
 }

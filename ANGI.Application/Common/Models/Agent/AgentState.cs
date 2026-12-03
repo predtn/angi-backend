@@ -121,6 +121,15 @@ public sealed record AgentState
     public long? TranscriptStartSequence { get; init; }
 }
 
+/// <summary>A meal left empty because no dish was close enough (user decision 2026-12-02: say there is none rather than send the user 20 km for one meal).</summary>
+/// <param name="NearestKm">How far the nearest dish is: from the named place (<see cref="FromPlace"/>) or from the day's nearest other meal (<see cref="FromMeals"/>); null when none was found at all.</param>
+/// <param name="Place">The place named for the day, for the reply.</param>
+public sealed record AgentFarMeal(short DayNumber, string MealSlot, double? NearestKm, string? Place, string Reason)
+{
+    public const string FromPlace = "place";
+    public const string FromMeals = "meals";
+}
+
 /// <summary>Where the traveler is on one day; that day's dishes are searched within the radius around this point.</summary>
 /// <param name="District">The district around that point, shown to the user so a wrongly located place is noticed before any dish is chosen.</param>
 /// <param name="Zone">For a zone read as several places: every circle of the day's area, the first one equal to this point and radius; null for one place.</param>
@@ -153,14 +162,16 @@ public sealed record AgentItem(string ItemKey, long? SourceItemId, short DayNumb
     string? RankingFingerprint = null);
 
 /// <summary>Backend-issued candidate provenance restricted to a day and meal.</summary>
+/// <param name="Basis">How these dishes were ranked: "personalized" (reco ranked them by the user's taste), "community" (most liked first,
+/// sortBy='likes'), "rating" (no taste ranking: the user has no profile or reco did not answer). Null in previews made before 2026-12-03.</param>
 public sealed record AgentCandidateGrant(short? DayNumber, string? MealSlot, int[] DishIds, Guid? RequestId,
-    AgentState Constraints);
+    AgentState Constraints, string? Basis = null);
 
 /// <summary>Full immutable itinerary and trusted provenance, independent of any saved roadmap.</summary>
 public sealed record AgentSnapshot(AgentState State, AgentItem[] Items, AgentCandidateGrant[] Grants,
     long? BaseRoadmapId = null, DateTime? BaseRoadmapUpdatedAt = null, AgentChange[]? Changes = null, AgentScope? Scope = null,
     AgentItem[]? RetainedItems = null, AgentDishNote[]? DishNotes = null, AgentDaySummary[]? DaySummaries = null, string[]? Notes = null,
-    short? BaseRoadmapNumDays = null);
+    short? BaseRoadmapNumDays = null, string? Basis = null);
 
 /// <summary>Model-worded text about one dish in a preview; shown as the model wrote it. Never saved to the roadmap.</summary>
 public sealed record AgentDishNote(int DishId, string? Intro, string? Reason);
@@ -256,6 +267,10 @@ public sealed class AgentContext
     public Dictionary<string, AgentPriceTierRange> PriceTiers { get; } = [];
     /// <summary>Days this message moved to another place on an existing plan; they need new dishes.</summary>
     public short[] MovedDays { get; set; } = [];
+    /// <summary>locate_places ran in this turn, so the places the trip holds are the ones the user just named.</summary>
+    public bool LocatedThisTurn { get; set; }
+    /// <summary>A new plan in this turn dropped the places of the earlier plan.</summary>
+    public bool PlacesDropped { get; set; }
     public bool ItineraryChanged => MovedDays.Length > 0;
     /// <summary>
     /// True when ANGI has no restaurant around the point the user pinned on the map. A fact for the model to tell; the backend writes no place sentence of its own
@@ -295,12 +310,34 @@ public sealed class AgentContext
     /// Conversation 558: the read put the ten suggested dishes in mealRequests, the forced call, which never saw it, sent none.
     /// </summary>
     public AgentState? ReadState { get; set; }
+    /// <summary>The province and duration the read step heard this turn, kept after ReadState is cleared so a later trip question can still be dropped.</summary>
+    public (string? Province, short? NumDays) ReadTrip { get; set; }
     /// <summary>Meals of this turn's rankings that the suggested dishes could not fill, filled from the whole catalog instead; told to the model as a warning.</summary>
     public List<string> OfferedShortfall { get; } = [];
     /// <summary>Null when this turn's ranking had no plan wish; true when every meal's pick step ran; false when one failed and that meal was ranked without it.</summary>
     public bool? PlanWishApplied { get; set; }
     /// <summary>Meals whose dishes fitting the plan wish were fewer than their days, so the rest of their days use the ordinary taste ranking.</summary>
     public List<string> WishShortMeals { get; } = [];
+    /// <summary>The longest straight-line leg of each day the backend arranged this turn (suggestedDays); a draft leg longer than both this and 10 km goes back to the model once (AgentOrchestrator.LongLegs).</summary>
+    public Dictionary<short, double> ClusteredMaxLegKm { get; } = [];
+    /// <summary>Where each dish of this turn's suggestedDays is, by day: a single-meal fetch later in the turn, before any draft exists, keeps its dishes near them.</summary>
+    public Dictionary<short, List<(string MealSlot, double Latitude, double Longitude)>> ArrangedPoints { get; } = [];
+    /// <summary>Meals this turn left empty because no dish was close enough: none within 12 km of the place named for the day, or none within 10 km of the day's other meals.</summary>
+    public List<AgentFarMeal> FarMeals { get; } = [];
+    /// <summary>Provinces without ANGI data that were the only places located this turn: no plan is drafted in this turn (AgentOrchestrator).</summary>
+    public List<string> NoDataPlaces { get; } = [];
+    /// <summary>How far the first meal of each day the backend arranged this turn is from the place named for that day; a draft starting beyond 12 km and more than 1 km farther than this goes back once (AgentOrchestrator.FarStarts).</summary>
+    public Dictionary<short, double> ClusteredStartKm { get; } = [];
+    /// <summary>Starts this turn's web search; null when the web search is not available. Set by the use case, called at most once.</summary>
+    public Func<Task<AgentWebResult>>? WebStarter { get; set; }
+    /// <summary>The web search running beside this turn (started by the composer's web switch or by the read step's webSearch flag).</summary>
+    public Task<AgentWebResult>? WebTask { get; set; }
+
+    /// <summary>Starts the web search once; later calls keep the running one.</summary>
+    public void StartWeb()
+    {
+        if (WebTask is null && WebStarter is { } start) WebTask = start();
+    }
     /// <summary>
     /// The first accepted get_recommendation call of this turn: later calls of the same turn keep its fromOffered, offered lists and wish, so the model
     /// cannot switch a plan to earlier suggestions after the user's message was read as a plain plan.
@@ -333,13 +370,38 @@ public static class AgentSuggestionBasis
 }
 
 /// <summary>
+/// How a preview's dishes were chosen, shown with the plan (user request 2026-12-03): by the user's taste, by community likes, or by rating when there is no
+/// taste ranking. A preview whose meals came from different bases is "mixed"; dishes the user named themselves carry no basis.
+/// </summary>
+public static class AgentPlanBasis
+{
+    public const string Personalized = "personalized";
+    public const string Community = "community";
+    public const string Rating = "rating";
+    public const string Mixed = "mixed";
+
+    /// <summary>The preview's basis from the grants of its dishes: the single basis they share, "mixed" when they differ, null when none is known.</summary>
+    public static string? Of(IEnumerable<AgentItem> items, IReadOnlyList<AgentCandidateGrant> grants)
+    {
+        var bases = items.Select(item => grants.LastOrDefault(grant => grant.DishIds.Contains(item.DishId) &&
+                (!grant.DayNumber.HasValue || grant.DayNumber == item.DayNumber) && (grant.MealSlot is null || grant.MealSlot == item.MealSlot))?.Basis)
+            .Where(basis => basis is not null).Distinct().ToArray();
+        return bases.Length switch { 0 => null, 1 => bases[0], _ => Mixed };
+    }
+}
+
+/// <summary>
 /// The suggest_dish conditions of the latest suggestion; BudgetShare means the price cap is the trip budget shared over every meal, worked out again from the current budget,
 /// Now means the user wants to eat right now, so the backend reads the time again on every refinement, and DishNames are the exact catalog names the model
 /// chose from near names, kept so "rẻ hơn" still searches the dish ANGI calls by that name. MealSlots are the meals of a one-day suggestion, with Count dishes each.
 /// </summary>
 public sealed record AgentLastSuggestion(string? MealSlot = null, short[]? TagIds = null, short[]? ExcludeTagIds = null, decimal? MinPrice = null, decimal? MaxPrice = null,
     int Count = 10, string? NameQuery = null, string? DishForm = null, string? Area = null, bool BudgetShare = false, string? SortBy = null, bool Now = false,
-    string[]? DishNames = null, string[]? MealSlots = null, string? AreaKind = null, string[]? AreaParts = null, string? Wish = null, bool Mixed = false);
+    string[]? DishNames = null, string[]? MealSlots = null, string? AreaKind = null, string[]? AreaParts = null, string? Wish = null, bool Mixed = false)
+{
+    /// <summary>The province the suggestion searched, as the user named it; a plan asked right after it without a province plans there (c182).</summary>
+    public string? Province { get; init; }
+}
 
 /// <summary>One suggestion list the chat showed: its id, the conditions that made it and its dishes.</summary>
 /// <param name="AiOnly">Dishes the model named from common knowledge that ANGI does not hold: shown for reference, never planned.</param>
@@ -368,12 +430,26 @@ public sealed record AgentDishSuggestion(AgentSuggestedDish[] Dishes, bool Perso
 {
     /// <summary>A broad suggestion shown in groups by basis (personalized, community, then the model's ai_knowledge dishes).</summary>
     public bool Mixed { get; init; }
-    /// <summary>The model may add up to five dishes from common knowledge: a mixed suggestion for a province, not around a place the user named.</summary>
+    /// <summary>The per-meal share of the trip budget the search used (the result's perMealCap); null when the price cap was not the trip budget.</summary>
+    public decimal? PerMealCap { get; init; }
+    /// <summary>The model may add up to five dishes from common knowledge: a mixed suggestion for a province or around a place the user named.</summary>
     public bool AiWanted { get; init; }
+    /// <summary>
+    /// The user has no taste profile yet, so the empty taste group is explained by a note. When the user has one but reco could not rank (an error), the group
+    /// is only left out: a reco connection reset once told a user with a profile "Bạn chưa có hồ sơ khẩu vị" (measured 2026-12-03).
+    /// </summary>
+    public bool NoTasteProfile { get; init; }
+    /// <summary>The place the user named for this suggestion; the model's dishes are taken from the catalog only inside it. Null for a whole province.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public ANGI.Application.Common.Models.Discovery.NearbyArea? AiArea { get; init; }
     /// <summary>The province the suggestion searched, where the model's dish names are looked up.</summary>
     public string? Province { get; init; }
     /// <summary>The model's dishes the catalog does not hold, or already shows above (OnAngi).</summary>
     public AgentAiDish[] AiOnly { get; init; } = [];
+    /// <summary>The community group holds only dishes the ranking found for a taste stated in this message, most liked first.</summary>
+    public bool CommunityByTaste { get; init; }
+    /// <summary>The dishes are the specialties the model named, found on ANGI; the groups are labelled as specialties.</summary>
+    public bool Specialty { get; init; }
 }
 
 /// <summary>What the first ranking call of a turn chose about earlier suggestions and the plan wish.</summary>
@@ -413,6 +489,8 @@ public sealed record AgentOutput
 {
     public required string Action { get; init; }
     public required string Reply { get; init; }
+    /// <summary>The read step's reading that the user explicitly asked to search the web; the backend runs one bounded web search beside the turn.</summary>
+    public bool? WebSearch { get; init; }
     /// <summary>Dish named in a general food question refused as out of scope; offered only if the user's own message names it.</summary>
     public string? SuggestedDish { get; init; }
     /// <summary>Allowlisted question intent; free provider text is never a factual response.</summary>

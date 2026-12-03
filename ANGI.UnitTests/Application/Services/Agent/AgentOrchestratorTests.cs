@@ -643,7 +643,8 @@ public sealed class AgentOrchestratorTests
     }
 
     // TEST-27: Over a plan a day moves through locate_places only as far as the plan allows; covers a whole-trip area, a day past the trip, and a place the day already has.
-    /// <summary>The model reads "ngày 5 ở Hoàn Kiếm"; the backend decides what it may change, and an unchanged itinerary forces no replan.</summary>
+    /// <summary>The model reads "ngày 5 ở Hoàn Kiếm"; the backend decides what it may change, and an unchanged itinerary forces no replan. A whole-trip area
+    /// over a plan is the place of every day, never refused (conversation 192: the refusal made the model ask which days).</summary>
     [Theory]
     [InlineData("area")]
     [InlineData("past")]
@@ -662,10 +663,10 @@ public sealed class AgentOrchestratorTests
         // STEP-02: Call Create().RunAsync.
         await Create(llm.Object, intakeCatalog: IntakeCatalog(), places: Places()).RunAsync(context, default);
 
-        // STEP-03: Assert no day moved, a whole-trip area was refused and a day past the trip is named back without extending it.
-        context.ItineraryChanged.Should().BeFalse();
+        // STEP-03: Assert a whole-trip area moved every day, no other day moved and a day past the trip is named back without extending it.
+        context.ItineraryChanged.Should().Be(area == "area");
         context.State.NumDays.Should().Be(1);
-        if (area == "area") context.Exchanges.Single().Results[0].GetProperty("status").GetString().Should().Be("invalid_arguments");
+        if (area == "area") context.State.DayAreas.Should().ContainSingle(x => x.DayNumber == 1);
         if (area == "past") context.Exchanges.Single().Results[0].GetProperty("outsideTrip")[0].GetInt16().Should().Be(5);
     }
 
@@ -863,6 +864,58 @@ public sealed class AgentOrchestratorTests
         result.Reply.Should().NotBe("Bạn muốn bắt đầu ngày nào?");
     }
 
+    // TEST-34c: An area question over a province alone (place_scope, c187 "khu nào ở Hà Nội?") is dropped like a trip-details one, and a read that left
+    // the province out plans in the province of the suggestion just shown (c182 "Bạn muốn đi ở Hà Nội chứ?"); with no province anywhere the question stays.
+    /// <summary>Both failed 1 of 3 runs in web-1202c-fix-x3 although the prompt says a province alone is the whole province.</summary>
+    [Theory]
+    [InlineData("place_scope", "Thành phố Hà Nội", null, true)]
+    [InlineData("trip_details", null, "Thành phố Hà Nội", true)]
+    [InlineData("trip_details", null, null, false)]
+    public async Task RunAsync_QuestionOverKnownProvince_PlansInstead(string kind, string? readProvince, string? shownProvince, bool plans)
+    {
+        var state = new AgentState { LastSuggestion = shownProvince is null ? null : new AgentLastSuggestion("lunch") { Province = shownProvince } };
+        var context = IntakeContext("Lập lịch 3 ngày cho tôi các món mà cộng đồng thích", state);
+        var seen = new List<(AgentTurnPhase Phase, string? Tool)>();
+        var reads = new List<AgentState?>();
+        var next = new Queue<AgentLlmStep>([Asks(kind, "Bạn muốn đi ở khu nào?", new AgentState { Province = readProvince, NumDays = 3 }), Asks("preferences", "Bạn thích vị gì?")]);
+        var llm = new Mock<IAgentLlmService>();
+        llm.Setup(x => x.RunAsync(It.IsAny<AgentContext>(), It.IsAny<bool>(), It.IsAny<CancellationToken>()))
+            .Callback<AgentContext, bool, CancellationToken>((current, _, _) => { seen.Add((current.Phase, current.ForcedTool)); reads.Add(current.ReadState); })
+            .ReturnsAsync(() => next.Count > 0 ? next.Dequeue() : Asks("preferences", "Bạn thích vị gì?"));
+
+        await Create(llm.Object, intakeCatalog: IntakeCatalog()).RunAsync(context, default);
+
+        if (plans)
+        {
+            seen.Take(2).Should().Equal((AgentTurnPhase.Read, null), (AgentTurnPhase.Forced, "get_recommendation"));
+            reads[1]!.Province.Should().Be("Thành phố Hà Nội");
+        }
+        else seen.Should().NotContain((AgentTurnPhase.Forced, "get_recommendation"));
+    }
+
+    // TEST-34d: "1 ngày ở Sơn Tây": the read heard one day and located the place; asked "mấy ngày?" after locating, the turn plans with the duration the read
+    // heard instead of asking (c168, web-1202d-53x2: the locate result reported numDays null and the model asked for it).
+    /// <summary>The duration heard by the read outlives the read state.</summary>
+    [Fact]
+    public async Task RunAsync_DurationQuestionAfterLocating_PlansWithWhatTheReadHeard()
+    {
+        var context = IntakeContext("Lập lịch đi ăn 1 ngày ở thị xã Sơn Tây, Hà Nội giúp tôi", new AgentState());
+        var read = new AgentState { Province = "Thành phố Hà Nội", NumDays = 1 };
+        var seen = new List<(AgentTurnPhase Phase, string? Tool)>();
+        var reads = new List<AgentState?>();
+        var next = new Queue<AgentLlmStep>([new AgentLlmStep([], new AgentOutput { Action = "use_tool", Reply = "", Tool = "locate_places", State = read }),
+            Locates("Sơn Tây"), Asks("trip_details", "Bạn muốn đi ăn trong mấy ngày?", new AgentState { Province = "Thành phố Hà Nội" })]);
+        var llm = new Mock<IAgentLlmService>();
+        llm.Setup(x => x.RunAsync(It.IsAny<AgentContext>(), It.IsAny<bool>(), It.IsAny<CancellationToken>()))
+            .Callback<AgentContext, bool, CancellationToken>((current, _, _) => { seen.Add((current.Phase, current.ForcedTool)); reads.Add(current.ReadState); })
+            .ReturnsAsync(() => next.Count > 0 ? next.Dequeue() : Asks("preferences", "Bạn thích vị gì?"));
+
+        await Create(llm.Object, intakeCatalog: IntakeCatalog(), places: Places()).RunAsync(context, default);
+
+        seen.Take(4).Should().Equal((AgentTurnPhase.Read, null), (AgentTurnPhase.Forced, "locate_places"), (AgentTurnPhase.Act, null), (AgentTurnPhase.Forced, "get_recommendation"));
+        reads[3]!.NumDays.Should().Be((short)1);
+    }
+
     // TEST-56: The state the read step gave reaches the forced call and is gone once the tool has run.
     /// <summary>Conversation 558: the read put the ten suggested dishes in mealRequests, the forced call, which never saw that reading, sent none.</summary>
     [Fact]
@@ -873,7 +926,7 @@ public sealed class AgentOrchestratorTests
         var read = new AgentState { Province = "Thành phố Hà Nội", NumDays = 3 };
         var seen = new List<AgentState?>();
         var next = new Queue<AgentLlmStep>([new AgentLlmStep([], new AgentOutput { Action = "use_tool", Reply = "", Tool = "locate_places", State = read }),
-            Locates("Cầu Giấy"), Asks("trip_details", "Bạn đi mấy ngày nè?")]);
+            Locates("Cầu Giấy"), Asks("preferences", "Bạn thích vị gì nè?")]);
         var llm = new Mock<IAgentLlmService>();
         llm.Setup(x => x.RunAsync(It.IsAny<AgentContext>(), It.IsAny<bool>(), It.IsAny<CancellationToken>()))
             .Callback<AgentContext, bool, CancellationToken>((current, _, _) => seen.Add(current.ReadState))
@@ -1007,7 +1060,7 @@ public sealed class AgentOrchestratorTests
         context.Exchanges.Single().Results[0].GetProperty("perMealCap").GetDecimal().Should().Be(166000);
         context.Exchanges.Single().Results[0].GetProperty("fromTripBudget").GetBoolean().Should().BeTrue();
         result.State.LastSuggestion.Should().Be(new AgentLastSuggestion("lunch", [], [], Count: 10, BudgetShare: true) with
-            { TagIds = result.State.LastSuggestion!.TagIds, ExcludeTagIds = result.State.LastSuggestion.ExcludeTagIds });
+            { TagIds = result.State.LastSuggestion!.TagIds, ExcludeTagIds = result.State.LastSuggestion.ExcludeTagIds, Province = "Da Nang", Mixed = true });
         result.Reply.Should().Contain("Dish");
     }
 
@@ -1319,9 +1372,11 @@ public sealed class AgentOrchestratorTests
     [InlineData(null)]
     [InlineData("")]
     [InlineData("   ")]
+    // Replay c192-1203c-x2: a reply written for a plan edit reached the user with its draft slots unfilled.
+    [InlineData("Mình thêm {changes} nhé, tổng giờ khoảng {total}.")]
     public async Task RunAsync_SuggestionWithoutWording_ShowsFixedReply(string? reply)
     {
-        // STEP-01: Get context from IntakeContext and create second: a provider failure for null, otherwise an answer with a blank reply.
+        // STEP-01: Get context from IntakeContext and create second: a provider failure for null, otherwise an answer with a blank reply or one with draft slots.
         var context = IntakeContext("gợi ý món cay dưới 60k", new AgentState());
         var second = reply is null ? AgentLlmStep.Failed(AgentLlmFailureKind.ProviderUnavailable, 500) : new AgentLlmStep([], new AgentOutput { Action = "answer", Reply = reply });
         // STEP-02: Get llm from WordingLlm.

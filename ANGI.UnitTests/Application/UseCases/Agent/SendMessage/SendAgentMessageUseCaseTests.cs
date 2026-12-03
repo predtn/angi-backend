@@ -1,4 +1,5 @@
 using ANGI.Application.Common.Exceptions;
+using ANGI.Application.Common.Interfaces.Services.Agent;
 using ANGI.Application.Common.Models.Agent;
 using ANGI.Application.DTOs.Agent;
 using ANGI.Application.Services.Agent;
@@ -467,6 +468,44 @@ public sealed class SendAgentMessageUseCaseTests
         state.PendingSave.Should().Be(questionOpen ? new AgentPendingSave(9, 1, AgentConfirmationPolicy.StageDate) : null);
         turn.Reply.Should().Be(questionOpen ? output.Reply : AgentConfirmationPolicy.NotSaved);
     }
+
+    // TEST-19: A web turn answers with the web result alone: no ANGI plan or suggestion, and with the web switch on no model call at all (user decision 2026-12-03).
+    /// <summary>The switch skips the model; words like "tìm trên mạng" cost only the read step. Either way the draft card stays and the state is unchanged.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ExecuteAsync_WebTurn_AnswersWithTheWebResultAlone(bool webSwitch)
+    {
+        // STEP-01: Create fixture with a ready proposal, a web search that finds one place, and a read step that hears the ask in words.
+        var fixture = new AgentUseCaseFixture();
+        fixture.Conversation.CurrentProposalId = 9;
+        var proposal = ReadyProposal(9, AgentTestData.Snapshot(AgentTestData.Item()));
+        fixture.Repository.Setup(repo => repo.GetProposalSnapshotAsync(7, 9, It.IsAny<CancellationToken>())).ReturnsAsync(proposal);
+        fixture.Repository.Setup(repo => repo.GetProposalAsync(7, 9, It.IsAny<CancellationToken>())).ReturnsAsync(proposal);
+        var stateBefore = fixture.Conversation.State;
+        var web = new Mock<IAgentWebSearch>();
+        web.Setup(search => search.SearchAsync(It.IsAny<AgentWebRequest>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new AgentWebResult("ok", [new("Quán Web", "Phở", null, null, "Đông khách")], null, 1, 0, 0, 0, 3000));
+        fixture.Llm.Setup(llm => llm.RunAsync(It.IsAny<AgentContext>(), false, It.IsAny<CancellationToken>())).ReturnsAsync(new AgentLlmStep([],
+            new AgentOutput { Action = "use_tool", Tool = "get_recommendation", Reply = "", WebSearch = true, Items = [], Changes = [], Scope = new() }));
+        var request = Request();
+        request.Content = "lập lịch các món mọi người thích, tìm trên mạng giúp tôi";
+        request.WebSearch = webSwitch;
+
+        // STEP-02: Run the turn.
+        var result = await Create(fixture, web.Object).ExecuteAsync(7, request, CancellationToken.None);
+
+        // STEP-03: Assert the reply is the web block alone, one search ran, no tool or later model call ran, and the draft and state are as before.
+        result.Reply.Should().StartWith(AgentWebBlock.Label).And.Contain("Quán Web");
+        web.Verify(search => search.SearchAsync(It.IsAny<AgentWebRequest>(), It.IsAny<CancellationToken>()), Times.Once);
+        fixture.Llm.Verify(llm => llm.RunAsync(It.IsAny<AgentContext>(), It.IsAny<bool>(), It.IsAny<CancellationToken>()), webSwitch ? Times.Never() : Times.Once());
+        result.Proposal!.ProposalId.Should().Be(9);
+        AgentJson.Read<AgentState>(fixture.Conversation.State).Should().BeEquivalentTo(AgentJson.Read<AgentState>(stateBefore));
+    }
+
+    private static SendAgentMessageUseCase Create(AgentUseCaseFixture fixture, IAgentWebSearch web) => new(new SendAgentMessageRequestDtoValidator(fixture.Limits),
+        fixture.Repository.Object, fixture.Roadmaps.Object, fixture.User.Object, fixture.UnitOfWork.Object, fixture.Clock, fixture.Limits,
+        new AgentContextBuilder(fixture.Repository.Object, fixture.Roadmaps.Object, fixture.Limits, fixture.Clock, AgentTestData.Validator().Tags.Object), fixture.Orchestrator(), fixture.Telemetry, fixture.Committer(), web);
 
     private static SendAgentMessageUseCase Create(AgentUseCaseFixture fixture) => new(new SendAgentMessageRequestDtoValidator(fixture.Limits),
         fixture.Repository.Object, fixture.Roadmaps.Object, fixture.User.Object, fixture.UnitOfWork.Object, fixture.Clock, fixture.Limits,

@@ -41,6 +41,13 @@ public static class AgentModule
             client.Timeout = TimeSpan.FromSeconds(Math.Min(limits.LlmTimeoutSeconds, limits.TimeoutSeconds));
             client.MaxResponseContentBufferSize = 2_000_000;
         }).ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
+        // One bounded web search beside a chat turn; its own timeout, longer than a chat call, because web searches are slow.
+        services.AddHttpClient<IAgentWebSearch, OpenAiAgentWebSearch>(client =>
+        {
+            if (Uri.TryCreate(ai.BaseUrl, UriKind.Absolute, out var address)) client.BaseAddress = address;
+            client.Timeout = TimeSpan.FromSeconds(limits.WebSearchSeconds + 5);
+            client.MaxResponseContentBufferSize = 4_000_000;
+        }).ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
         services.AddHostedService<AgentCleanupWorker>();
         return services;
     }
@@ -56,5 +63,6 @@ public static class AgentModule
         limits.MessagesPerMinute > 0 && limits.MessagesPerDay >= limits.MessagesPerMinute && limits.ActiveDays > 0 &&
         limits.RetentionDays >= limits.ActiveDays && limits.RetentionDays <= 365 && limits.CleanupSeconds is >= 1 and <= 86400 &&
         limits.MaxOutputTokens is >= 100 and <= 16000 &&
-        limits.ReasoningEffort is null or "none" or "minimal" or "low" or "medium" or "high";
+        limits.ReasoningEffort is null or "none" or "minimal" or "low" or "medium" or "high" &&
+        limits.ReadReasoningEffort is null or "none" or "minimal" or "low" or "medium" or "high";
 }

@@ -59,7 +59,7 @@ public static class AgentLlmSchema
         ["tool"] = Nullable(Choice("search_catalog", "get_recommendation", "estimate_day_route", "suggest_dish", "locate_places", "edit_plan")),
         ["pendingAnswer"] = Nullable(Choice("accept", "decline", "defer", "unclear")),
         ["answerStartDate"] = Nullable(Scalar("string")), ["answerEndDate"] = Nullable(Scalar("string")),
-        ["suggestedDish"] = Nullable(Scalar("string")),
+        ["suggestedDish"] = Nullable(Scalar("string")), ["webSearch"] = Nullable(Scalar("boolean")),
         ["clarification"] = Nullable(Choice("trip_details", "place_scope", "preferences", "taste_scope", "taste_intensity", "edit_scope", "novelty", "catalog_choice", "coverage", "catalog_support", "budget", "general")),
         ["state"] = Nullable(State), ["constraintsChangeConfirmed"] = Scalar("boolean"),
         ["baseProposalVersion"] = Nullable(Scalar("integer")), ["scope"] = Scope, ["editMeals"] = ArrayOf(Scope),
@@ -84,9 +84,9 @@ public static class AgentLlmSchema
             ["dayNumber"] = Nullable(Scalar("integer")), ["mealSlot"] = Nullable(Choice("breakfast", "lunch", "dinner", "snack", "late_night")),
             ["tagIds"] = ArrayOf(Scalar("integer")), ["excludeTagIds"] = ArrayOf(Scalar("integer")), ["excludeDishIds"] = ArrayOf(Scalar("integer")),
             ["maxPricePerMeal"] = Nullable(Scalar("number")), ["radiusKm"] = Nullable(Scalar("number")), ["topK"] = Scalar("integer"),
-            ["alternative"] = Scalar("boolean"), ["maxLegKm"] = Nullable(Scalar("number")), ["fromOffered"] = Scalar("boolean"),
+            ["alternative"] = Scalar("boolean"), ["maxLegKm"] = Nullable(Scalar("number")), ["fromOffered"] = Scalar("boolean"), ["offeredQuote"] = Nullable(Scalar("string")),
             ["priceTier"] = Nullable(Choice("high", "low")), ["offeredListIds"] = Nullable(ArrayOf(Scalar("integer"))), ["offeredMeals"] = Nullable(ArrayOf(Scope)),
-            ["wish"] = Nullable(Scalar("string"))
+            ["wish"] = Nullable(Scalar("string")), ["sortBy"] = Nullable(Choice("likes")), ["newPlan"] = Scalar("boolean")
         }),
         ["estimate_day_route"] = Obj(new()
         {
@@ -104,7 +104,8 @@ public static class AgentLlmSchema
             ["dishNames"] = Nullable(ArrayOf(Scalar("string"))),
             ["mealSlots"] = Nullable(ArrayOf(Choice("breakfast", "lunch", "dinner", "snack", "late_night"))),
             ["areaKind"] = Nullable(Choice(PlaceKinds)), ["areaParts"] = Nullable(ArrayOf(Scalar("string"))),
-            ["wish"] = Nullable(Scalar("string")), ["mixed"] = Scalar("boolean")
+            ["wish"] = Nullable(Scalar("string")), ["mixed"] = Scalar("boolean"),
+            ["specialties"] = Nullable(ArrayOf(Obj(new() { ["name"] = Scalar("string"), ["reason"] = Scalar("string"), ["aliases"] = ArrayOf(Scalar("string")) })))
         }),
         // Adds, replaces or removes dishes of the plan. Each op targets a dish by itemKey or by day and meal, and names the new dish (add: exactly one,
         // replace: at most one) by id from a list the chat showed, by name, or as a kind by catalog tags. The backend finds and checks every dish.

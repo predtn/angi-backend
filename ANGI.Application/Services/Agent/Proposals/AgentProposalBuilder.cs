@@ -41,7 +41,9 @@ public sealed class AgentProposalBuilder
             // A complete scoped selection is a payload shape, not permission to discard the current trip.
             // The backend merges it into the owned source and derives the actual delta below.
             // Khi có editMeals, đó mới là phạm vi được đổi; ứng viên lấy riêng từng bữa (scope=slot) vẫn đủ cho một output scope full.
-            if (context.AlternativeScopes.Count > 0 && context.Request.Command != "alternative" &&
+            // With no plan yet nothing can be discarded: a first plan whose model also fetched alternatives for one meal (alternative=true) was refused
+            // twice and the turn failed with 503 (all75-1203i, "Lập lịch ăn uống 2 ngày ở Hà Nội, ngân sách 1 triệu cả chuyến").
+            if (original.Length > 0 && context.AlternativeScopes.Count > 0 && context.Request.Command != "alternative" &&
                 !(edits ?? [output.Scope]).All(bound => context.AlternativeScopes.Any(scope => scope.Covers(bound))))
                 throw Invalid("Phạm vi đề xuất rộng hơn phạm vi tìm phương án thay thế.");
             // STEP-06: When output.Items exists, prepare supplied, set output and 1 more action(s).
@@ -211,7 +213,8 @@ public sealed class AgentProposalBuilder
             if (items.Where(output.Scope.Contains).Any(x => excluded.Contains(x.DishId))) throw Invalid("Chưa đủ món để tạo phương án khác; cần làm rõ điều kiện.");
         }
         // STEP-25: For each alternative in context.AlternativeScopes, prepare excluded through original.Where().Select(filtered).ToHashSet and more.
-        foreach (var alternative in context.AlternativeScopes)
+        // With no plan yet there is no old dish to replace (see STEP-05).
+        foreach (var alternative in original.Length > 0 ? context.AlternativeScopes : [])
         {
             var excluded = original.Where(alternative.Contains).Select(item => item.DishId).ToHashSet();
             // Candidate search scope is read-only: it must not force replacing untouched meals or side dishes.
@@ -231,7 +234,8 @@ public sealed class AgentProposalBuilder
         return new AgentSnapshot(context.State, AgentJson.OrderItems(items), grants,
             context.Roadmap?.Id, context.Roadmap?.UpdatedAt, Delta(original, items), output.Scope,
             original.Where(old => retainedKeys.Contains(old.ItemKey) &&
-                items.Any(item => item.ItemKey == old.ItemKey && item.DishId == old.DishId)).ToArray(), BaseRoadmapNumDays: context.Roadmap?.NumDays);
+                items.Any(item => item.ItemKey == old.ItemKey && item.DishId == old.DishId)).ToArray(), BaseRoadmapNumDays: context.Roadmap?.NumDays,
+            Basis: AgentPlanBasis.Of(items, grants));
     }
 
     // Mỗi món trong nguồn gửi cho model tốn khoảng 100 token ở mọi lần gọi; quá mức này chỉ gửi các ngày tin nhắn nhắc tới.

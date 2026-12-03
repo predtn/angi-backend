@@ -76,6 +76,21 @@ public sealed class AgentEditPlanTests
         AgentScopedPlanning.Fingerprint(grant.Constraints, 1, "lunch").Should().Be(AgentScopedPlanning.Fingerprint(context.State, 1, "lunch"));
     }
 
+    // TEST-02b: An addition that names no dish ("thêm 1 món do bạn đề xuất vào bữa trưa ngày 2") gets one the backend picks for that meal, next to its dish.
+    /// <summary>Replay c192-1203c-x2: the op was refused, and the model suggested a dish instead with a reply whose draft slots stayed unfilled.</summary>
+    [Fact]
+    public async Task Add_NoDishNamed_BackendPicksOneForTheMeal()
+    {
+        var (tools, context) = Setup();
+
+        var result = await tools.ExecuteAsync(context, Call(new AgentEditOp("add", DayNumber: 1, MealSlot: "lunch")), CancellationToken.None);
+
+        result.GetProperty("status").GetString().Should().Be("ready");
+        var change = context.PreparedChanges.Should().ContainSingle().Subject;
+        change.Type.Should().Be("add");
+        change.Item.Should().Match<AgentItem>(item => item.DayNumber == 1 && item.MealSlot == "lunch" && item.ItemKey == "");
+    }
+
     // TEST-03: "đồ uống" sent as a dish name is pointed back to its catalog tag instead of being searched as a dish (conversation 20).
     /// <summary>The comparison is with catalog tag names, never with the user's wording.</summary>
     [Fact]
@@ -208,13 +223,35 @@ public sealed class AgentEditPlanTests
         context.PreparedChanges!.Select(change => change.TargetItemKey).Should().Equal("l2");
     }
 
-    /// <summary>A two-day trip with breakfast 1, lunch 2 (a main dish) and dinner 3 on day 1; dish 5 is a drink, dish 6 a main dish serving lunch and dinner.</summary>
-    private static (AgentToolExecutor Tools, AgentContext Context) Setup(bool withPlan = true, AgentItem? extra = null, IAgentDishPicker? picker = null)
+    // TEST-11: A replacement the user did not name stays within 10 km of breakfast and dinner: with every candidate about 39 km away the meal is kept and
+    // the result says how far the nearest is; a dish the user named is taken however far it is (edit-swap, c21: edits put dishes 22–26 km away).
+    /// <summary>The hard leg between meals holds in edits too (user decision 2026-12-02).</summary>
+    [Fact]
+    public async Task Replace_Unnamed_StaysWithinHardLeg_NamedIsTaken()
+    {
+        var (tools, context) = Setup(farCandidates: true);
+        context.Source = context.Source! with { Items = [.. context.Source.Items.Select(item => item with { Latitude = 16.05m, Longitude = 108.2m })] };
+
+        var far = await tools.ExecuteAsync(context, Call(new AgentEditOp("replace", TargetItemKey: "l")), CancellationToken.None);
+        var op = far.GetProperty("results")[0];
+        op.GetProperty("status").GetString().Should().Be("no_dish");
+        op.GetProperty("reason").GetString().Should().Contain("10 km").And.Contain("gần nhất cách");
+        (context.PreparedChanges ?? []).Should().BeEmpty();
+
+        var named = await tools.ExecuteAsync(context, Call(new AgentEditOp("replace", TargetItemKey: "l", DishId: 6)), CancellationToken.None);
+        named.GetProperty("status").GetString().Should().Be("ready");
+    }
+
+    /// <summary>A two-day trip with breakfast 1, lunch 2 (a main dish) and dinner 3 on day 1; dish 5 is a drink, dish 6 a main dish serving lunch and dinner.
+    /// With <paramref name="farCandidates"/> the restaurants of dishes 1 and 6 are about 39 km north of the default one.</summary>
+    private static (AgentToolExecutor Tools, AgentContext Context) Setup(bool withPlan = true, AgentItem? extra = null, IAgentDishPicker? picker = null, bool farCandidates = false)
     {
         var drink = AgentTestData.Dish(5); drink.Name = "Trà đá"; drink.DishTags.Add(new() { TagId = Drink.Id, Tag = Drink });
         var main = AgentTestData.Dish(6); main.Name = "Cơm thố"; main.DishTags.Add(new() { TagId = Main.Id, Tag = Main });
+        var first = AgentTestData.Dish(1);
+        if (farCandidates) { main.Restaurant.Latitude = 16.40m; first.Restaurant.Latitude = 16.40m; }
         var lunch = AgentTestData.Dish(2); lunch.DishTags.Add(new() { TagId = Main.Id, Tag = Main });
-        var fixture = AgentTestData.Validator(AgentTestData.Dish(1), lunch, AgentTestData.Dish(3), drink, main);
+        var fixture = AgentTestData.Validator(first, lunch, AgentTestData.Dish(3), drink, main);
         fixture.Tags.Setup(x => x.GetTagsAsync(null, It.IsAny<CancellationToken>())).ReturnsAsync(new[] { Drink, Main });
         fixture.Dishes.Setup(x => x.GetCandidateIdsAsync(It.IsAny<DishCandidateFilter>(), It.IsAny<int>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync((DishCandidateFilter filter, int _, CancellationToken _) =>

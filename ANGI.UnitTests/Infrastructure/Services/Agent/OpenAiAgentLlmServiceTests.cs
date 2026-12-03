@@ -150,6 +150,29 @@ public sealed class OpenAiAgentLlmServiceTests
         handler.Calls.Should().Be(1);
     }
 
+    // TEST-05b: ReadReasoningEffort applies to the read step only, which sends no tools; a tool step of gpt-6-luna still sends none (tried 2026-12-03).
+    [Theory]
+    [InlineData(AgentTurnPhase.Read, "low", false)]
+    [InlineData(AgentTurnPhase.Act, "none", true)]
+    public async Task RunAsync_ReadReasoningEffort_OnlyForTheReadStep(AgentTurnPhase phase, string expected, bool tools)
+    {
+        var handler = new Handler(async request =>
+        {
+            using var body = JsonDocument.Parse(await request.Content!.ReadAsStringAsync());
+            body.RootElement.GetProperty("reasoning_effort").GetString().Should().Be(expected);
+            body.RootElement.TryGetProperty("tools", out _).Should().Be(tools);
+            return Response(new { choices = new[] { new { finish_reason = "stop", message = new { content = Output() } } } });
+        });
+        var context = AgentTestData.Context();
+        context.Phase = phase;
+
+        await Service(handler, limits: new() { ReadReasoningEffort = "low" }, model: "gpt-6-luna").RunAsync(context, false, CancellationToken.None);
+
+        handler.Calls.Should().Be(1);
+        new AgentLimits { ReadReasoningEffort = "low", ReasoningEffort = "none" }.EffortFor(AgentTurnPhase.Read).Should().Be("low");
+        new AgentLimits { ReasoningEffort = "none" }.EffortFor(AgentTurnPhase.Read).Should().Be("none");
+    }
+
     // TEST-06: A tool call whose completion was truncated is discarded as Truncated without executing its arguments or retrying.
     /// <summary>Never executes an apparently complete tool call when the provider reports an incomplete completion.</summary>
     [Fact]
@@ -575,7 +598,7 @@ public sealed class OpenAiAgentLlmServiceTests
             using var body = JsonDocument.Parse(await request.Content!.ReadAsStringAsync());
             var system = body.RootElement.GetProperty("messages")[0].GetProperty("content").GetString();
             system.Should().Contain("action=chat is only for social messages").And.Contain("action=out_of_scope is for everything else")
-                .And.Contain("hướng dẫn bóc cam").And.Contain("replaces it with fixed text").And.Contain("it is asked when the user wants to save a plan without one");
+                .And.Contain("hướng dẫn bóc cam").And.Contain("replaces it with fixed text").And.Contain("never ask it when the user wants to save");
             var schema = body.RootElement.GetProperty("response_format").GetProperty("json_schema").GetProperty("schema").GetProperty("properties");
             schema.GetProperty("action").GetProperty("enum").EnumerateArray().Select(value => value.GetString()).Should().Contain(["chat", "out_of_scope"]);
             schema.TryGetProperty("suggestedDish", out _).Should().BeTrue();
@@ -923,7 +946,7 @@ public sealed class OpenAiAgentLlmServiceTests
 
     /// <summary>Creates the strict response object while keeping every nullable field explicit.</summary>
     private static string Output() => JsonSerializer.Serialize(new { action = "answer", reply = "Explanation", state = (object?)null,
-        suggestedDish = (string?)null, clarification = (string?)null, tool = (string?)null, pendingAnswer = (string?)null, answerStartDate = (string?)null, answerEndDate = (string?)null,
+        suggestedDish = (string?)null, webSearch = (bool?)null, clarification = (string?)null, tool = (string?)null, pendingAnswer = (string?)null, answerStartDate = (string?)null, answerEndDate = (string?)null,
         constraintsChangeConfirmed = false, baseProposalVersion = (int?)null, scope = new { dayNumber = (short?)null, mealSlot = (string?)null }, editMeals = Array.Empty<object>(), items = Array.Empty<object>(), changes = Array.Empty<object>(), dishNotes = Array.Empty<object>(), daySummaries = Array.Empty<object>(), aiDishes = Array.Empty<object>() });
     /// <summary>Creates a typed provider client configured with deterministic non-secret credentials.</summary>
     private static OpenAiAgentLlmService Service(HttpMessageHandler handler, string key = "test-key", AgentLimits? limits = null, string model = "configured-model") => new(

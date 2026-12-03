@@ -33,7 +33,7 @@ On top of the [external service keys](configuration.md) (on Render, `:` becomes 
 | `Frontend__BaseUrl` | The Vercel URL (base of the links in emails) |
 | `ForwardedHeaders__Enabled` | `true` (Render's proxy sets `X-Forwarded-For`) |
 | `TrustedClientIp__ProxyKey` | At least 32 random characters; the same value as `BACKEND_PROXY_KEY` on the frontend |
-| `Ai__Model`, `Agent__MaxOutputTokens`, `Agent__ReasoningEffort` | `gpt-6-luna`, `16000`, `none` (see [Agent](agent.md#provider-calls)); update older overrides when deploying |
+| `Ai__Model`, `Agent__MaxOutputTokens`, `Agent__ReasoningEffort`, `Agent__ReadReasoningEffort` | `gpt-6-luna`, `16000`, `none`, `low` (see [Agent](agent.md#provider-calls)); update older overrides when deploying |
 
 ### Real client IP
 

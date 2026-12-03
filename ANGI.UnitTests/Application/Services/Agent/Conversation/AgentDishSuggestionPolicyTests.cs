@@ -124,6 +124,16 @@ public sealed class AgentDishSuggestionPolicyTests
             .Should().Be("Phở Bò — Phở Hùng (12 Lĩnh Nam), khoảng 65.000 đồng");
     }
 
+    // TEST-SLOT-CAP: A {perMealCap} the model wrote is filled with the per-meal share of the trip budget the search used.
+    /// <summary>Replay c192-1203b-x2: "mỗi bữa sẽ có khoảng {perMealCap} đồng" reached the user unfilled.</summary>
+    [Fact]
+    public void FillSlots_PerMealCap_IsFilled()
+    {
+        var suggestion = new AgentDishSuggestion([new("Phở Bò", "Phở Hùng", 65000, null)], false, false, "") { PerMealCap = 222000 };
+
+        AgentDishSuggestionPolicy.FillSlots("Mỗi bữa sẽ có khoảng {perMealCap} đồng.", suggestion).Should().Be("Mỗi bữa sẽ có khoảng 222.000 đồng.");
+    }
+
     // TEST-ADDR: A reply that leaves out {addressN} gets the address after that dish's restaurant; a dish without an address and a reply that has the slot stay as written.
     /// <summary>Keeps the prompt's promise that the user always learns where to go (Round 3, AG-62).</summary>
     [Fact]
@@ -176,7 +186,22 @@ public sealed class AgentDishSuggestionPolicyTests
             "- Bún thang: món cầu kỳ của Hà Nội xưa (chưa có trên ANGI, chỉ để tham khảo)" + NL + "- Phở gà: món sáng quen thuộc (có trên ANGI, xem ở trên)" + NL +
             "Bạn muốn lập lịch từ các món này không?");
         // With no taste profile there is no taste group: a note says why instead of an empty label.
-        AgentDishSuggestionPolicy.FillSlots("{dishes}", suggestion with { Dishes = [suggestion.Dishes[1]], AiOnly = [] })
+        AgentDishSuggestionPolicy.FillSlots("{dishes}", suggestion with { Dishes = [suggestion.Dishes[1]], AiOnly = [], NoTasteProfile = true })
             .Should().Be(AgentDishSuggestionPolicy.NoTasteNote + NL + NL + AgentDishSuggestionPolicy.CommunityLabel + NL + "- Phở Gà ở Quán B, khoảng 50.000 đồng");
+        // A user with a profile whose taste ranking failed (reco error) gets no taste group and no note that would say they have no profile.
+        AgentDishSuggestionPolicy.FillSlots("{dishes}", suggestion with { Dishes = [suggestion.Dishes[1]], AiOnly = [] })
+            .Should().Be(AgentDishSuggestionPolicy.CommunityLabel + NL + "- Phở Gà ở Quán B, khoảng 50.000 đồng");
+    }
+
+    // TEST-B4: A province ANGI has no restaurant in (user decision 2026-12-01) shows only the AI group, marked as not on ANGI, with no empty group or taste note.
+    [Fact]
+    public void FillSlots_NoDataProvince_ShowsOnlyAiGroup()
+    {
+        var suggestion = new AgentDishSuggestion([], false, false, "", AreaNotFound: "Hưng Yên")
+            { Mixed = true, AiWanted = true, Province = "Hưng Yên", AiOnly = [new("Nhãn lồng", "đặc sản nổi tiếng của Hưng Yên"), new("Chả gà Tiểu Quan", "chả gà giã tay")] };
+
+        AgentDishSuggestionPolicy.FillSlots("ANGI chưa có quán ở Hưng Yên, nhưng nơi này nổi tiếng với: {dishes} Bạn muốn tìm ở Hà Nội không?", suggestion)
+            .Should().Be("ANGI chưa có quán ở Hưng Yên, nhưng nơi này nổi tiếng với:\n" + AgentDishSuggestionPolicy.AiLabel +
+                "\n- Nhãn lồng: đặc sản nổi tiếng của Hưng Yên (chưa có trên ANGI, chỉ để tham khảo)\n- Chả gà Tiểu Quan: chả gà giã tay (chưa có trên ANGI, chỉ để tham khảo)\nBạn muốn tìm ở Hà Nội không?");
     }
 }
