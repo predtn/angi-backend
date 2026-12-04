@@ -1,4 +1,3 @@
-using System.Text.RegularExpressions;
 using ANGI.Application.Common.Exceptions;
 using ANGI.Application.Common.Models.Agent;
 using ANGI.Application.Services.Agent.Constraints;
@@ -32,19 +31,21 @@ public sealed class AgentProposalBuilder
         // STEP-04: When output.Action is "create_proposal", run the branch below.
         if (output.Action == "create_proposal")
         {
-            // STEP-04a: With no plan yet, the first draft is the whole trip: a draft of one meal of a three-day trip was shown as "the plan" (conversation 12).
+            // STEP-05: With no plan yet, the first draft is the whole trip: a draft of one meal of a three-day trip was shown as "the plan" (conversation 12).
             // A one-day trip may name its day. The model is sent back to fetch the whole trip, with the dishes the user named in mealRequests.
             if (original.Length == 0 && (output.Scope.MealSlot is not null || output.Scope.DayNumber.HasValue && context.State.NumDays > 1))
                 throw Invalid("Chưa có lịch nào: lịch đầu tiên phải lập cho cả chuyến (scope dayNumber=null, mealSlot=null) với đủ các bữa. Gọi get_recommendation scope=full, " +
                     "giữ các món người dùng nêu trong mealRequests, rồi trả create_proposal cho cả chuyến.");
-            // STEP-05: Throw the error from Invalid when context.AlternativeScopes.Count > 0, context.Request.Command is not "alternative" and more.
+            // STEP-06: Throw the error from Invalid when context.AlternativeScopes.Count > 0, context.Request.Command is not "alternative" and more.
             // A complete scoped selection is a payload shape, not permission to discard the current trip.
             // The backend merges it into the owned source and derives the actual delta below.
             // Khi có editMeals, đó mới là phạm vi được đổi; ứng viên lấy riêng từng bữa (scope=slot) vẫn đủ cho một output scope full.
-            if (context.AlternativeScopes.Count > 0 && context.Request.Command != "alternative" &&
+            // With no plan yet nothing can be discarded: a first plan whose model also fetched alternatives for one meal (alternative=true) was refused
+            // twice and the turn failed with 503 (all75-1203i, "Lập lịch ăn uống 2 ngày ở Hà Nội, ngân sách 1 triệu cả chuyến").
+            if (original.Length > 0 && context.AlternativeScopes.Count > 0 && context.Request.Command != "alternative" &&
                 !(edits ?? [output.Scope]).All(bound => context.AlternativeScopes.Any(scope => scope.Covers(bound))))
                 throw Invalid("Phạm vi đề xuất rộng hơn phạm vi tìm phương án thay thế.");
-            // STEP-06: When output.Items exists, prepare supplied, set output and 1 more action(s).
+            // STEP-07: When output.Items exists, prepare supplied, set output and 1 more action(s).
             // Model đôi khi gửi phạm vi hẹp (ví dụ ngày 4) nhưng chép kèm các món ngày khác y nguyên. Bản sao không đổi đó vô hại:
             // backend vốn giữ nguyên mọi món ngoài phạm vi, nên bỏ chúng thay vì từ chối cả đề xuất. Món ngoài phạm vi bị đổi vẫn bị từ chối.
             if (output.Items is not null)
@@ -56,18 +57,18 @@ public sealed class AgentProposalBuilder
                 if (supplied > 0 && output.Items.Length == 0)
                     throw Invalid($"Đề xuất chỉ gồm các món ngoài phạm vi {(output.Scope.DayNumber is { } day ? $"ngày {day}" : "đã chọn")}{(output.Scope.MealSlot is { } slot ? $", bữa {slot}" : "")}. Chỉ gửi món thay thế thuộc đúng phạm vi đó.");
             }
-            // STEP-07: Throw the error from Invalid when output.Items is missing, output.Items.Length is 0, output.Changes is missing or 1 more condition(s).
+            // STEP-08: Throw the error from Invalid when output.Items is missing, output.Items.Length is 0, output.Changes is missing or 1 more condition(s).
             // Lý do này là phản hồi cho lần sửa của model (hội thoại 240, 241, 244: model gửi đề xuất không có món nào và lặp lại khi chỉ được báo "không hợp lệ").
             if (output.Items is null || output.Items.Length == 0)
                 throw Invalid("create_proposal không có món nào. Gửi món mới cho từng bữa cần đổi trong items (dishId từ ứng viên đã được cấp), hoặc dùng patch_proposal với changes replace.");
             if (output.Changes is null || output.Changes.Length != 0) throw Invalid("create_proposal phải có changes=[]; món mới nằm trong items.");
-            // STEP-08: Throw the error from Invalid when Select(filtered).Distinct().ToArray() has the expected shape.
+            // STEP-09: Throw the error from Invalid when Select(filtered).Distinct().ToArray() has the expected shape.
             if (output.Items.Where(item => !output.Scope.Contains(item)).Select(item => $"ngày {item.DayNumber} {AgentReplyBuilder.Meal(item.MealSlot)}")
                 .Distinct().ToArray() is { Length: > 0 } outOfScope)
                 // Phản hồi cụ thể để lần sửa của model biết bỏ món nào, thay vì trả về đề xuất rỗng.
                 throw Invalid($"Món nằm ngoài phạm vi yêu cầu ({string.Join(", ", outOfScope)}). Chỉ gửi các món thuộc phạm vi đã chọn; " +
                     "món ngoài phạm vi được giữ nguyên.");
-            // STEP-09: Give a fresh key to every repeated item key.
+            // STEP-10: Give a fresh key to every repeated item key.
             // Khóa món chỉ là định danh kỹ thuật: model đôi khi lặp lại một khóa cho hai bữa (hội thoại 238), nên backend đặt khóa mới cho lần lặp
             // thay vì bỏ cả lịch. Lần xuất hiện đầu giữ khóa cũ để vẫn khớp món nguồn.
             // A blank or over-long key is just as technical: it got the same refusal twice and ended the turn with 503 (Round 3, AG-14/AG-20).
@@ -83,9 +84,9 @@ public sealed class AgentProposalBuilder
                     return item with { ItemKey = fresh };
                 }).ToArray() };
             }
-            // STEP-10: Prepare replaced through original.Where().ToArray.
+            // STEP-11: Prepare replaced through original.Where().ToArray.
             var replaced = original.Where(output.Scope.Contains).ToArray();
-            // STEP-11: When context.Request.SelectedItemKey exists, set replaced and throw the error from Invalid when output.Items.Length is not 1 and more.
+            // STEP-12: When context.Request.SelectedItemKey exists, set replaced and throw the error from Invalid when output.Items.Length is not 1 and more.
             if (context.Request.SelectedItemKey is { } selected)
             {
                 replaced = original.Where(item => item.ItemKey == selected).ToArray();
@@ -93,24 +94,24 @@ public sealed class AgentProposalBuilder
                     output.Items[0].MealSlot != replaced[0].MealSlot)
                     throw Invalid("Đề xuất phải chỉ thay món đã chọn trong đúng ngày/bữa.");
             }
-            // STEP-12: Prepare replacedKeys through replaced.Select(filtered).ToHashSet.
+            // STEP-13: Prepare replacedKeys through replaced.Select(filtered).ToHashSet.
             var replacedKeys = replaced.Select(item => item.ItemKey).ToHashSet(StringComparer.Ordinal);
-            // STEP-13: Remove the matching entries from items.
+            // STEP-14: Remove the matching entries from items.
             items.RemoveAll(item => replacedKeys.Contains(item.ItemKey));
-            // STEP-14: Call retainedKeys.ExceptWith.
+            // STEP-15: Call retainedKeys.ExceptWith.
             retainedKeys.ExceptWith(replacedKeys);
-            // STEP-15: Prepare usedKeys as HashSet<string>.
+            // STEP-16: Prepare usedKeys as HashSet<string>.
             var usedKeys = new HashSet<string>(StringComparer.Ordinal);
-            // STEP-16: Go through each item in output.Items.
+            // STEP-17: Go through each item in output.Items.
             foreach (var item in output.Items)
             {
-                // STEP-17: Prepare previous from replaced.FirstOrDefault.
+                // STEP-18: Prepare previous from replaced.FirstOrDefault.
                 var previous = replaced.FirstOrDefault(old => old.ItemKey == item.ItemKey && !usedKeys.Contains(old.ItemKey))
                     ?? replaced.FirstOrDefault(old => !usedKeys.Contains(old.ItemKey) && old.DayNumber == item.DayNumber &&
                         old.MealSlot == item.MealSlot && old.SortOrder == item.SortOrder);
-                // STEP-18: When previous exists, call usedKeys.Add.
+                // STEP-19: When previous exists, call usedKeys.Add.
                 if (previous is not null) usedKeys.Add(previous.ItemKey);
-                // STEP-19: When previous exists, source exists, previous.DishId is item.DishId and 5 more condition(s), call retainedKeys.Add, call items.Add and 1 more action(s).
+                // STEP-20: When previous exists, source exists, previous.DishId is item.DishId and 5 more condition(s), call retainedKeys.Add, call items.Add and 1 more action(s).
                 // A full snapshot may copy unaffected rows along with edited days. Only fresh selections
                 // consume new ranking provenance; an exact, unaffected copy keeps its original metadata.
                 if (previous is not null && source is not null && previous.DishId == item.DishId &&
@@ -125,7 +126,7 @@ public sealed class AgentProposalBuilder
                     items.Add(previous);
                     continue;
                 }
-                // STEP-20: Add the built entries to items.
+                // STEP-21: Add the built entries to items.
                 // Một món mới không khớp khóa nào có thể nhận khóa của món nguồn cùng bữa, trùng với khóa model đặt cho món khác (hội thoại 241): đặt khóa mới.
                 var built = Clean(previous is null ? item : item with { ItemKey = previous.ItemKey }, previous);
                 if (items.Any(existing => existing.ItemKey == built.ItemKey))
@@ -193,25 +194,26 @@ public sealed class AgentProposalBuilder
             }
         }
 
-        // STEP-21: Prepare outside through Where(filtered).OrderBy(filtered).ToArray.
+        // STEP-22: Prepare outside through Where(filtered).OrderBy(filtered).ToArray.
         var outside = original.Where(item => !output.Scope.Contains(item)).OrderBy(x => x.ItemKey).ToArray();
-        // STEP-22: Throw the error from Invalid when outside.SequenceEqual(...) does not hold.
+        // STEP-23: Throw the error from Invalid when outside.SequenceEqual(...) does not hold.
         if (!outside.SequenceEqual(items.Where(item => !output.Scope.Contains(item)).OrderBy(x => x.ItemKey))) throw Invalid("Các món ngoài phạm vi phải được giữ nguyên.");
-        // STEP-23: Throw the error from Invalid when items.Count > AgentStateValidator.MaxItems, items.Any matches the filter or Select(filtered).Distinct().Count() is not items.Count.
+        // STEP-24: Throw the error from Invalid when items.Count > AgentStateValidator.MaxItems, items.Any matches the filter or Select(filtered).Distinct().Count() is not items.Count.
         // Each refusal names its reason and the keys involved, so a repair can fix exactly that instead of repeating the same output.
         var maxItems = AgentStateValidator.MaxItemsFor(context.Roadmap?.NumDays);
         if (items.Count > maxItems) throw Invalid($"Số món ({items.Count}) vượt giới hạn {maxItems}.");
         if (items.Any(x => string.IsNullOrWhiteSpace(x.ItemKey) || x.ItemKey.Length > 100)) throw Invalid("Có món thiếu itemKey hoặc itemKey dài quá 100 ký tự.");
         if (items.GroupBy(x => x.ItemKey).Where(group => group.Count() > 1).Select(group => group.Key).ToArray() is { Length: > 0 } repeated)
             throw Invalid($"Khóa món bị trùng: {string.Join(", ", repeated.Take(5))}. Mỗi món cần một itemKey riêng; món giữ nguyên dùng đúng khóa của món nguồn.");
-        // STEP-24: When context.Request.Command is "alternative", prepare excluded through original.Where().Select(filtered).ToHashSet and more.
+        // STEP-25: When context.Request.Command is "alternative", prepare excluded through original.Where().Select(filtered).ToHashSet and more.
         if (context.Request.Command == "alternative")
         {
             var excluded = original.Where(output.Scope.Contains).Select(x => x.DishId).ToHashSet();
             if (items.Where(output.Scope.Contains).Any(x => excluded.Contains(x.DishId))) throw Invalid("Chưa đủ món để tạo phương án khác; cần làm rõ điều kiện.");
         }
-        // STEP-25: For each alternative in context.AlternativeScopes, prepare excluded through original.Where().Select(filtered).ToHashSet and more.
-        foreach (var alternative in context.AlternativeScopes)
+        // STEP-26: For each alternative in context.AlternativeScopes, prepare excluded through original.Where().Select(filtered).ToHashSet and more.
+        // With no plan yet there is no old dish to replace (see STEP-05).
+        foreach (var alternative in original.Length > 0 ? context.AlternativeScopes : [])
         {
             var excluded = original.Where(alternative.Contains).Select(item => item.DishId).ToHashSet();
             // Candidate search scope is read-only: it must not force replacing untouched meals or side dishes.
@@ -220,43 +222,77 @@ public sealed class AgentProposalBuilder
             if (replacements.Length == 0 || replacements.Any(item => excluded.Contains(item.DishId)))
                 throw Invalid("Phương án thay thế cần có món mới khác món cũ; giữ nguyên các món không được yêu cầu sửa.");
         }
-        // STEP-26: Prepare grants through Select(filtered).Where(filtered).ToArray.
+        // STEP-27: Prepare grants through Select(filtered).Where(filtered).ToArray.
         // Keep authorization for selected items; full issued candidate sets remain in the durable tool transcript.
         var grants = (source?.Grants ?? []).Concat(context.Grants).Select(grant => grant with
         {
             DishIds = grant.DishIds.Where(id => items.Any(item => item.DishId == id &&
                 (!grant.DayNumber.HasValue || grant.DayNumber == item.DayNumber) && (grant.MealSlot is null || grant.MealSlot == item.MealSlot))).ToArray()
         }).Where(grant => grant.DishIds.Length > 0).ToArray();
-        // STEP-27: Return a new AgentSnapshot.
+        // STEP-28: Return a new AgentSnapshot.
         return new AgentSnapshot(context.State, AgentJson.OrderItems(items), grants,
             context.Roadmap?.Id, context.Roadmap?.UpdatedAt, Delta(original, items), output.Scope,
             original.Where(old => retainedKeys.Contains(old.ItemKey) &&
-                items.Any(item => item.ItemKey == old.ItemKey && item.DishId == old.DishId)).ToArray(), BaseRoadmapNumDays: context.Roadmap?.NumDays);
+                items.Any(item => item.ItemKey == old.ItemKey && item.DishId == old.DishId)).ToArray(), BaseRoadmapNumDays: context.Roadmap?.NumDays,
+            Basis: AgentPlanBasis.Of(items, grants));
     }
 
     // Mỗi món trong nguồn gửi cho model tốn khoảng 100 token ở mọi lần gọi; quá mức này chỉ gửi các ngày tin nhắn nhắc tới.
     private const int MaxPromptItems = 60;
 
-    /// <summary>A long plan cut to the days or dishes this message names; null when the whole source fits, so short plans reach the model as before.</summary>
-    public static AgentSnapshot? PromptSource(AgentContext context)
+    /// <summary>
+    /// The plan as the model reads it: the long-plan cut when there is one, and never the grants, which only the backend reads (conversation 195: 21 grants,
+    /// each with a copy of the trip state, made the context 335,585 characters and every message failed with 503).
+    /// </summary>
+    public static AgentSnapshot? ForPrompt(AgentContext context) => (context.PromptSource ?? context.Source) is { } source ? source with { Grants = [] } : null;
+
+    /// <summary>
+    /// The grants a stored proposal keeps: for each item only the grant confirm will match (same day, meal and dish, and the item's ranking request and
+    /// fingerprint when it has one), each without the suggestion lists in its state, which neither the fingerprint nor the issued-condition checks read.
+    /// </summary>
+    /// <remarks>
+    /// Every turn appended its grants to the source's, each with a full copy of the trip state; conversation 195's proposal reached 21 grants and 271,295
+    /// characters, 88% of it offeredLists and offeredDishes. The grants stay: confirm and save need them to prove each dish came from a ranking.
+    /// </remarks>
+    public static AgentCandidateGrant[] StoredGrants(AgentSnapshot snapshot)
     {
-        // STEP-01: Return null early when context.Source is not { } source or source.Items.Length <= MaxPromptItems.
-        if (context.Source is not { } source || source.Items.Length <= MaxPromptItems) return null;
-        // STEP-02: Prepare named through AgentMealScopePolicy.Read and days through Days.Concat().Concat().Concat().ToHashSet.
-        var named = AgentMealScopePolicy.Read(context.Request.Content, context.State);
-        var days = named.Days.Concat(named.Meals.Select(meal => meal.DayNumber ?? 0)).Concat(context.MovedDays)
-            .Concat(source.Items.Where(item => item.ItemKey == context.Request.SelectedItemKey).Select(item => item.DayNumber)).ToHashSet();
-        // STEP-03: When context.State.FocusDay exists, call days.Add.
-        if (context.State.FocusDay is { } focus) days.Add(focus);
-        // STEP-04: Prepare message through NameWords.
-        var message = NameWords(context.Request.Content);
-        // STEP-05: Return a copy of source with updated fields.
-        return source with { Items = source.Items.Where(item => days.Contains(item.DayNumber) || item.DishName is not null && message.Contains(NameWords(item.DishName), StringComparison.Ordinal)).ToArray(),
-            Grants = [], Changes = null, RetainedItems = null, DishNotes = null, DaySummaries = null };
+        // STEP-01: For each item, find the last grant the confirm check accepts and remember the dish under that grant.
+        var kept = new Dictionary<int, HashSet<int>>();
+        foreach (var item in snapshot.Items)
+        {
+            var index = Array.FindLastIndex(snapshot.Grants, grant => (!grant.DayNumber.HasValue || grant.DayNumber == item.DayNumber) &&
+                (grant.MealSlot is null || grant.MealSlot == item.MealSlot) && grant.DishIds.Contains(item.DishId) &&
+                (item.RankingFingerprint is null || grant.RequestId == item.RequestId &&
+                    AgentScopedPlanning.Fingerprint(grant.Constraints, item.DayNumber, item.MealSlot) == item.RankingFingerprint));
+            if (index < 0) continue;
+            if (!kept.TryGetValue(index, out var dishes)) kept[index] = dishes = [];
+            dishes.Add(item.DishId);
+        }
+        // STEP-02: Return the matched grants in their order, with only the matched dishes and without the suggestion lists.
+        return snapshot.Grants.Select((grant, index) => kept.TryGetValue(index, out var dishes)
+                ? grant with { DishIds = grant.DishIds.Where(dishes.Contains).ToArray(),
+                    Constraints = grant.Constraints with { OfferedLists = null, OfferedDishes = null, LastSuggestion = null } }
+                : null)
+            .OfType<AgentCandidateGrant>().ToArray();
     }
 
-    // Khớp nguyên từ: "Dish 2" không được khớp "Dish 25".
-    private static string NameWords(string text) => $" {Regex.Replace(AgentScopedPlanning.Normalize(text)!, @"[^\p{L}\p{M}\p{N}]+", " ").Trim()} ";
+    /// <summary>
+    /// A long plan cut to the days the read step said this message is about (context.ReadScopes), the moved days, the selected dish's day and the focused day;
+    /// null when the whole source fits, so short plans reach the model as before. Before the read step it holds only the selected and focused days: the read
+    /// step finds the day of a dish the user names in sourceDishes. A regex over the message's day numbers and dish names chose the days before (2026-12-04 audit).
+    /// </summary>
+    public static AgentSnapshot? PromptSource(AgentContext context)
+    {
+        // STEP-01: Return null early when the whole source fits.
+        if (context.Source is not { } source || source.Items.Length <= MaxPromptItems) return null;
+        // STEP-02: Prepare the days from the read step's scopes, the moved days, the selected dish and the focused day.
+        var days = context.ReadScopes.Where(scope => scope.DayNumber.HasValue).Select(scope => scope.DayNumber!.Value).Concat(context.MovedDays)
+            .Concat(source.Items.Where(item => item.ItemKey == context.Request.SelectedItemKey).Select(item => item.DayNumber)).ToHashSet();
+        if (context.State.FocusDay is { } focus) days.Add(focus);
+        // STEP-03: Return a copy of source with only those days.
+        return source with { Items = source.Items.Where(item => days.Contains(item.DayNumber)).ToArray(),
+            Grants = [], Changes = null, RetainedItems = null, DishNotes = null, DaySummaries = null };
+    }
 
     /// <summary>A long trip whose whole plan this turn searched for: the backend assembles it, because the model could not write that many items in one reply.</summary>
     public static bool AssemblesWholeTrip(AgentContext context)
@@ -264,10 +300,9 @@ public sealed class AgentProposalBuilder
         // STEP-01: Return false early when AgentScopedPlanning.IsLongTrip(context.State) does not hold, context.Grants.Count is 0, context.Exchanges.Count is 0 or 1 more condition(s).
         if (!AgentScopedPlanning.IsLongTrip(context.State) || context.Grants.Count == 0 || context.Exchanges.Count == 0 ||
             !context.Exchanges[^1].Calls.Any(call => call.Name == "get_recommendation" && call.Arguments.TryGetProperty("scope", out var scope) && scope.GetString() == "full")) return false;
-        // STEP-02: Prepare named through AgentMealScopePolicy.Read.
-        var named = AgentMealScopePolicy.Read(context.Request.Content, context.State);
-        // STEP-03: Return the computed condition.
-        return context.Source is not { Items.Length: > 0 } || named.Days.Length == 0 && named.Meals.Length == 0 && !context.ItineraryChanged;
+        // STEP-02: Return true for a new plan, or over a plan when the read step named no day or meal and no day moved (the message's words were read
+        // here by a regex before, 2026-12-04 audit).
+        return context.Source is not { Items.Length: > 0 } || context.ReadScopes.Length == 0 && !context.ItineraryChanged;
     }
 
     /// <summary>
@@ -304,6 +339,66 @@ public sealed class AgentProposalBuilder
             }
         // STEP-05: Return one of two results depending on items.Count is 0.
         return items.Count == 0 ? null : new AgentOutput { Action = "create_proposal", Reply = "", Items = items.ToArray() };
+    }
+
+    /// <summary>
+    /// Puts back on each meal the backend arranged this turn (context.ArrangedPicks, i.e. suggestedDays) the dish it arranged, when the model's draft holds another one
+    /// there: the model copied day 1's dishes into day 3 (conversation 194). A meal the user named a dish or restaurant for keeps the model's dish; a meal the draft
+    /// leaves empty gets the arranged dish unless it is a skipped meal; every other row (other days, side dishes) stays. Returns the rows and how many it changed.
+    /// </summary>
+    public static (AgentItem[] Items, int Changed) AlignToArranged(AgentContext context, AgentOutput output)
+    {
+        // STEP-01: Nothing arranged this turn leaves the draft as it is.
+        var items = output.Items;
+        if (context.ArrangedPicks.Count == 0) return (items, 0);
+        var state = context.State;
+        var rows = items.ToList();
+        var changed = 0;
+        // STEP-02: Go through each arranged meal and keep its arranged dish there.
+        foreach (var ((day, meal), dishId) in context.ArrangedPicks.OrderBy(pair => pair.Key.DayNumber).ThenBy(pair => Array.IndexOf(AgentStateValidator.Meals, pair.Key.MealSlot)))
+        {
+            // Only meals inside the draft's own boundary: its scope, and the meals it says it edits.
+            var position = new AgentScope(day, meal);
+            if (!(output.Scope ?? new AgentScope()).Covers(position) || output.EditMeals is { Length: > 0 } edits && !edits.Any(edit => edit.Covers(position))) continue;
+            if (state.MealRequests.Any(request => (request.DayNumber is null || request.DayNumber == day) && (request.MealSlot is null || request.MealSlot == meal) &&
+                (request.DishName is not null || request.DishId is not null || request.RestaurantName is not null))) continue;
+            var here = rows.Where(row => row.DayNumber == day && row.MealSlot == meal).OrderBy(row => row.SortOrder).ToArray();
+            if (here.Any(row => row.DishId == dishId)) continue;
+            if (here.Length == 0)
+            {
+                if (state.SkippedMeals?.Contains(new AgentScope(day, meal)) == true) continue;
+                rows.Add(new($"day{day}-{meal}", null, day, meal, 0, dishId));
+            }
+            else rows[rows.IndexOf(here[0])] = here[0] with { DishId = dishId, Price = 0, DishName = null, RestaurantName = null, Latitude = null, Longitude = null, RequestId = null, RankingFingerprint = null };
+            changed++;
+        }
+        // STEP-03: Return the rows and the count.
+        return ([.. rows], changed);
+    }
+
+    /// <summary>
+    /// The whole plan from this turn's arrangement, one arranged dish per meal of every day; null when a meal of the trip has none, a meal was left empty for
+    /// distance, or the turn edits a narrowed scope. Used when the model asks for the same ranking again instead of drafting (conversation 194: "3 củ, tiêu xả láng"
+    /// fetched a plan within the budget, asked for it again and answered "chưa thể cập nhật").
+    /// </summary>
+    public static AgentOutput? FromArranged(AgentContext context)
+    {
+        // STEP-01: Return null early when there is nothing to assemble or the plan needs the model's words (far meals, alternatives, a focused meal).
+        var state = context.State;
+        if (context.ArrangedPicks.Count == 0 || context.FarMeals.Count > 0 || context.AlternativeScopes.Count > 0 || state.NumDays is not { } days ||
+            state.FocusDay.HasValue || context.Request.SelectedItemKey is not null) return null;
+        // STEP-02: One arranged dish per meal of every day, in day and meal order.
+        var meals = state.MealSlots.Length > 0 ? AgentStateValidator.Meals.Where(state.MealSlots.Contains).ToArray() : ["breakfast", "lunch", "dinner"];
+        var items = new List<AgentItem>();
+        for (short day = 1; day <= days; day++)
+            foreach (var meal in meals)
+            {
+                if (state.SkippedMeals?.Contains(new AgentScope(day, meal)) == true) continue;
+                if (!context.ArrangedPicks.TryGetValue((day, meal), out var dishId)) return null;
+                items.Add(new($"day{day}-{meal}", null, day, meal, 0, dishId));
+            }
+        // STEP-03: Return the draft; the orchestrator gives it the plan template and the builder and validator check it as any draft.
+        return items.Count == 0 ? null : new AgentOutput { Action = "create_proposal", Reply = "", Items = [.. items] };
     }
 
     /// <summary>

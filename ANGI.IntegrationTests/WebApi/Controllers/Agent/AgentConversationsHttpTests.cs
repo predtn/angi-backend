@@ -281,10 +281,10 @@ public sealed class AgentConversationsHttpTests(PostgresApiFactory factory) : IC
         (await factory.ExecuteDbAsync(db => db.OutboxMessages.CountAsync(x => x.EventType == OutboxEventType.AgentImpressionRecorded))).Should().Be(3);
     }
 
-    // TEST-07: A full replan replaces a twelve-item fallback preview with nine personalized items that keep the old stable keys.
+    // TEST-07: A full replan replaces a twelve-item fallback preview with nine items that keep the old stable keys; the day with a taste is personalized.
     /// <summary>Verifies per-meal candidates and builder key reuse across a full-scope update.</summary>
     [PostgresEndToEndFact]
-    public async Task FullSelection_UpdatesOldTwelveItemFallbackToNineRecoItems()
+    public async Task FullSelection_UpdatesOldTwelveItemFallbackToNineItems()
     {
         // STEP-01: Define recovering as false and get reco from ScopedReco.
         var recovering = false;
@@ -341,7 +341,8 @@ public sealed class AgentConversationsHttpTests(PostgresApiFactory factory) : IC
 
         updated.Proposal.Should().NotBeNull();
         updated.Proposal!.Version.Should().Be(first.Proposal.Version + 1);
-        updated.Proposal.Snapshot.Items.Should().HaveCount(9).And.OnlyContain(item => item.RequestId != null);
+        // Only day 1 has a taste (the sweet said for it), so only day 1 is ranked by reco; days 2 and 3 have none and take the most liked dishes (user decision 2026-12-04).
+        updated.Proposal.Snapshot.Items.Should().HaveCount(9).And.OnlyContain(item => (item.RequestId != null) == (item.DayNumber == 1));
         // STEP-07: Assert updated.Proposal.Snapshot.Items.Select(filtered) only holds items matching the condition and updated.Proposal.Validation.Errors is empty.
         updated.Proposal.Snapshot.Items.Select(item => item.ItemKey).Should().OnlyContain(key => key.StartsWith("old-"));
         updated.Proposal.Validation.Errors.Should().BeEmpty();
@@ -2074,10 +2075,10 @@ public sealed class AgentConversationsHttpTests(PostgresApiFactory factory) : IC
         (await factory.ExecuteDbAsync(db => db.Roadmaps.CountAsync())).Should().Be(1);
     }
 
-    // TEST-61: A save wish over an undated preview writes nothing and shows the model's date question; the start date the model reads from the answer is then saved on the roadmap.
-    /// <summary>Verifies through HTTP and PostgreSQL that a chat save asks for the start date first, as the roadmap's date step requires, with every reply worded by the model.</summary>
+    // TEST-61: A save wish over an undated preview saves it at once without a start date (user decision 2026-12-02: no date question; the date is set later on the roadmap).
+    /// <summary>Verifies through HTTP and PostgreSQL that a chat save over an undated plan writes the roadmap with no start date and shows the model's reply.</summary>
     [PostgresEndToEndFact]
-    public async Task ChatOnly_SaveWithoutDate_AsksThenStoresTheDate()
+    public async Task ChatOnly_SaveWithoutDate_SavesAtOnceWithoutADate()
     {
         // STEP-01: Get scenario from SetupAsync, derive host from scenario.Host, derive client from scenario.Client and call EnableChatPlanning.
         var scenario = await SetupAsync(); using var host = scenario.Host; using var client = scenario.Client;
@@ -2086,28 +2087,14 @@ public sealed class AgentConversationsHttpTests(PostgresApiFactory factory) : IC
         var conversation = await OpenAsync(client);
         await SendChatAsync(client, conversation.ConversationId, conversation.Version, "Plan one lunch");
 
-        // STEP-03: Script the save wish with the model's date question; obtain asked through SendPromptAsync.
-        const string question = "Bạn muốn bắt đầu lịch từ ngày nào? Chưa biết thì nhắn “để sau” nhé.";
-        scenario.Llm.Override = _ => new([], new AgentOutput { Action = "request_save", Reply = question });
-        var asked = await SendPromptAsync(client, conversation.ConversationId, "chốt đi");
-        // STEP-04: Assert asked shows the model's question, commits nothing, and the preview is still ready with no roadmap.
-        asked.Reply.Should().Be(question); asked.Commit.Should().BeNull();
-        (await GetAsync(client, conversation.ConversationId)).CurrentProposal!.Status.Should().Be("ready");
-        (await factory.ExecuteDbAsync(db => db.Roadmaps.CountAsync())).Should().Be(0);
-
-        // STEP-05: Script the model reading the awaited date answer as 2099-06-15; obtain saved through SendPromptAsync.
-        string? awaited = null;
-        scenario.Llm.Override = context =>
-        {
-            awaited = context.AwaitedAnswer;
-            return new([], new AgentOutput { Action = "answer", Reply = "Mình lưu lịch bắt đầu ngày 15/06/2099 nhé.", PendingAnswer = "accept", AnswerStartDate = "2099-06-15" });
-        };
-        var saved = await SendPromptAsync(client, conversation.ConversationId, "15/6/2099");
-        // STEP-06: Assert the model was waited on for save_date, saved.Commit is not null and the reply is the model's.
-        awaited.Should().Be(AgentConfirmationPolicy.AwaitingSaveDate);
-        saved.Commit.Should().NotBeNull(); saved.Reply.Should().Be("Mình lưu lịch bắt đầu ngày 15/06/2099 nhé.");
-        // STEP-07: Assert in the database the single roadmap starts on 2099-06-15.
-        (await factory.ExecuteDbAsync(db => db.Roadmaps.SingleAsync())).StartDate.Should().Be(new DateOnly(2099, 6, 15));
+        // STEP-03: Script the save wish; obtain saved through SendPromptAsync.
+        const string reply = "Mình lưu lịch rồi nhé, ngày bắt đầu bạn đặt sau trên lịch trình.";
+        scenario.Llm.Override = _ => new([], new AgentOutput { Action = "request_save", Reply = reply });
+        var saved = await SendPromptAsync(client, conversation.ConversationId, "chốt đi");
+        // STEP-04: Assert saved.Commit is not null and the reply is the model's.
+        saved.Commit.Should().NotBeNull(); saved.Reply.Should().Be(reply);
+        // STEP-05: Assert in the database the single roadmap has no start date.
+        (await factory.ExecuteDbAsync(db => db.Roadmaps.SingleAsync())).StartDate.Should().BeNull();
     }
 
     // TEST-62: An agreement the model reads while no question is open saves nothing, and a later save wish saves the dated preview at once with its start date.

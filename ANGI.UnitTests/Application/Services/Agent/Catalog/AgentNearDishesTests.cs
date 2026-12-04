@@ -23,8 +23,10 @@ public sealed class AgentNearDishesTests
     [Fact]
     public void Find_CoffeeWithMilk_ListsNameMatchesFirst()
     {
+        // STEP-01: Prepare near.
         var near = AgentNearDishes.Find("cà phê sữa đá", Menu);
 
+        // STEP-02: Assert the result of near.Select and near.
         near.Select(x => x.Name).Should().ContainInOrder("Cà Phê Nâu Đá", "Cà Phê Đen Đá", "Bạc Xỉu");
         near.Should().ContainSingle(x => x.Name == "Cà Phê Nâu Đá").Which.Should().Match<AgentNearDish>(x => x.Price == 28000 && x.Restaurants == 2);
     }
@@ -34,6 +36,7 @@ public sealed class AgentNearDishesTests
     [Fact]
     public void Find_Accents_DecideHowWordsCompare()
     {
+        // STEP-01: Assert the result of AgentNearDishes.Find.
         AgentNearDishes.Find("cà phê sữa đá", Menu).Should().NotContain(x => x.Name.StartsWith("Cá"));
         AgentNearDishes.Find("ca phe sua da", Menu).Select(x => x.Name).Should().Contain("Cà Phê Nâu Đá");
     }
@@ -43,6 +46,7 @@ public sealed class AgentNearDishesTests
     [Fact]
     public void Find_SharedWords_DecideWhatIsListed()
     {
+        // STEP-01: Assert the result of AgentNearDishes.Find.
         AgentNearDishes.Find("trà tắc", Menu).Select(x => x.Name).Should().Equal("Trà Quất Mật Ong");
         AgentNearDishes.Find("cafe", Menu).Should().BeEmpty();
         AgentNearDishes.Find("pizza", Menu).Should().BeEmpty();
@@ -55,6 +59,7 @@ public sealed class AgentNearDishesTests
     [Fact]
     public void SameName_ExactNameOnly()
     {
+        // STEP-01: Assert the result of AgentNearDishes.SameName.
         AgentNearDishes.SameName("Cà Phê Nâu Đá", "  cà phê  nâu đá ").Should().BeTrue();
         AgentNearDishes.SameName("Cà Phê Nâu Đá", "Cà Phê Nâu").Should().BeFalse();
     }

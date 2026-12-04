@@ -322,12 +322,13 @@ public sealed class AgentProposalValidatorTests
         else result.Validation.Errors.Should().BeEmpty();
     }
 
-    // TEST-13b: A meal asked as "cơm hoặc bún" accepts a dish of either kind, and a dish of neither is still refused.
+    // TEST-14: A meal asked as "cơm hoặc bún" accepts a dish of either kind, and a dish of neither is still refused.
     /// <summary>Reads several tags of one type in a meal request as alternatives.</summary>
     [Theory]
     [InlineData(31, true)][InlineData(33, false)]
     public async Task ValidateAsync_MealRequestWithTagsOfOneType_AcceptsEitherTag(short dishTagId, bool accepted)
     {
+        // STEP-01: Prepare tags, dish and fixture and stub GetTagsAsync.
         var tags = new[] { (Id: (short)31, Code: "form.mon_com_va_ngu_coc"), (Id: (short)32, Code: "form.mon_soi"), (Id: (short)33, Code: "form.lau") }
             .Select(x => new ANGI.Domain.Entities.Tag { Id = x.Id, Code = x.Code, Name = x.Code, TagType = TagType.Category }).ToArray();
         var dish = AgentTestData.Dish(); dish.DishTags.Add(new() { DishId = 1, TagId = dishTagId, Tag = tags.Single(x => x.Id == dishTagId) });
@@ -337,12 +338,14 @@ public sealed class AgentProposalValidatorTests
         var grant = new AgentCandidateGrant(1, "lunch", [1], Guid.NewGuid(), state);
         var snapshot = new AgentSnapshot(state, [AgentTestData.Item(1, "a", 1, "lunch") with { Price = 50000 }], [grant]);
 
+        // STEP-02: Run ValidateAsync and keep result.
         var result = await fixture.Validator.ValidateAsync(snapshot, null, false, false, default, [grant]);
 
+        // STEP-03: Assert the result of result.Validation.Errors.Any.
         result.Validation.Errors.Any(error => error.Contains("tag được yêu cầu")).Should().Be(!accepted);
     }
 
-    // TEST-14: A new item repeating an earlier dish name is flagged for backend replacement only when an unused authorized dish fits that position; the flag never becomes an error; covers with and without a spare dish.
+    // TEST-15: A new item repeating an earlier dish name is flagged for backend replacement only when an unused authorized dish fits that position; the flag never becomes an error; covers with and without a spare dish.
     /// <summary>Lets the backend vary a multi-day plan while never blocking a plan whose catalog cannot avoid the repeat.</summary>
     [Theory]
     [InlineData(true)][InlineData(false)]
@@ -363,7 +366,7 @@ public sealed class AgentProposalValidatorTests
         else result.Validation.AvoidableRepeatItemKeys.Should().BeNull();
     }
 
-    // TEST-15: A declared meal may stay empty when the user removed it or the source already lacked it; covers a skipped meal, a pre-existing gap,
+    // TEST-16: A declared meal may stay empty when the user removed it or the source already lacked it; covers a skipped meal, a pre-existing gap,
     // a gap this edit creates, a day new to this plan and a meal slot new to this plan.
     /// <summary>Stops an unrelated edit being rejected for a meal removed earlier, while a real coverage gap still blocks.</summary>
     [Theory]
@@ -389,7 +392,7 @@ public sealed class AgentProposalValidatorTests
         result.Validation.Errors.Any(error => error.StartsWith("Chưa có món cho bữa", StringComparison.Ordinal)).Should().Be(!valid);
     }
 
-    // TEST-18: A dish must lie within its own day's place; another day without a place accepts it, and a day place overrides the trip's origin radius.
+    // TEST-17: A dish must lie within its own day's place; another day without a place accepts it, and a day place overrides the trip's origin radius.
     /// <summary>Ensures a model cannot move day-1 dishes across the city, which is the point of following the itinerary.</summary>
     [Fact]
     public async Task ValidateAsync_DayArea_AppliesOnlyToItsDay()
@@ -411,7 +414,7 @@ public sealed class AgentProposalValidatorTests
         (await Errors(AgentTestData.State() with { OriginMode = "pinned", OriginLatitude = 21.03m, OriginLongitude = 105.85m, RadiusKm = 3m, DayAreas = [near] })).Should().BeEmpty();
     }
 
-    // TEST-19: A widened meal accepts a dish within its wider radius; another meal of that day, or a dish past that radius, is still rejected.
+    // TEST-18: A widened meal accepts a dish within its wider radius; another meal of that day, or a dish past that radius, is still rejected.
     /// <summary>Ensures widening one meal never loosens the rest of the day, and passes the dish the search issued.</summary>
     [Fact]
     public async Task ValidateAsync_WidenedMeal_AppliesOnlyToThatMeal()
@@ -434,7 +437,7 @@ public sealed class AgentProposalValidatorTests
         (await Errors([new(1, "lunch", 5m)])).Should().Contain(error => error.Contains("không đáp ứng ràng buộc chuyến đi"));
     }
 
-    // TEST-19b: Declared business hours must reach the meal on the trip day's weekday; without a start date any weekday counts, and no hours never block.
+    // TEST-19: Declared business hours must reach the meal on the trip day's weekday; without a start date any weekday counts, and no hours never block.
     /// <summary>Ensures a restaurant closed at that meal is reported with the closed-restaurant marker (user decision 2026-11-16).</summary>
     [Fact]
     public async Task ValidateAsync_RestaurantClosedAtMeal_ReportsClosed()
@@ -473,7 +476,7 @@ public sealed class AgentProposalValidatorTests
         return (new AgentSnapshot(state, items, grants.ToArray(), Scope: new()), grants, catalog);
     }
 
-    // TEST-20b: A dish the user put on a meal is not flagged as unfit for it, even when its tags list another meal; a dish the backend picked still is.
+    // TEST-20: A dish the user put on a meal is not flagged as unfit for it, even when its tags list another meal; a dish the backend picked still is.
     /// <summary>"Iced tea vào bữa sáng" showed "không phù hợp bữa đã chọn" on the card although the user chose that meal (conversation 16).</summary>
     [Theory]
     [InlineData(true, false)]
@@ -493,7 +496,7 @@ public sealed class AgentProposalValidatorTests
         result.Validation.Errors.Any(error => error.Contains("không phù hợp bữa đã chọn", StringComparison.Ordinal)).Should().Be(flagged, string.Join(" / ", result.Validation.Errors));
     }
 
-    // TEST-20: Only errors saying a dish was made up name it as fabricated; covers a dish not in the catalog, one not issued, one outside the trip's area or province,
+    // TEST-21: Only errors saying a dish was made up name it as fabricated; covers a dish not in the catalog, one not issued, one outside the trip's area or province,
     // a stale grant, and the soft errors (budget, repeat, meal fit, a missing meal) that stay warnings.
     /// <summary>The orchestrator blocks a made-up dish and lets the model correct it once; soft rule errors keep showing the draft (user decision 2026-11-12).</summary>
     [Theory]
@@ -509,7 +512,7 @@ public sealed class AgentProposalValidatorTests
     // STEP-01: Assert the dish named by a made-up error, and null for any other error.
     public void FabricatedDish_OnlyForMadeUpDishes(string error, int? dish) => AgentProposalValidator.FabricatedDish(error).Should().Be(dish);
 
-    // TEST-LONG-03: Saving a draft of a longer stored roadmap is not blocked by the limit for new trips.
+    // TEST-22: Saving a draft of a longer stored roadmap is not blocked by the limit for new trips.
     /// <summary>The draft was shown as ready but every save failed, with no way out through the chat.</summary>
     [Theory]
     [InlineData((short)10, false)]
@@ -526,7 +529,7 @@ public sealed class AgentProposalValidatorTests
         errors.Any(error => error.StartsWith("Số ngày phải", StringComparison.Ordinal)).Should().Be(blocked);
     }
 
-    // TEST-21: A dish added beside a kept one keeps the kept dish, even though the meal request now names the added dish.
+    // TEST-23: A dish added beside a kept one keeps the kept dish, even though the meal request now names the added dish.
     /// <summary>"Thêm món bún chả vào bữa trưa ngày 1" swapped the lunch dish: the new request made the kept dish look stale (AI-D07).</summary>
     [Theory]
     [InlineData("add", false)]

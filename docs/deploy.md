@@ -93,7 +93,7 @@ Keys use `__` instead of `:`. The [external service keys](configuration.md) are 
 | `Recommendation__BaseUrl` | `http://angi-reco:8000` (service name on `angi_default`) |
 | `Recommendation__ApiKey` | At least 32 characters; the same value as `RECO_API_KEY` of reco |
 | `Ai__Model`, `Ai__ApiKey` | The model and key of the Agent and AI roadmaps (see [Agent](agent.md#provider-calls)) |
-| `Agent__MaxOutputTokens`, `Agent__ReasoningEffort` | `16000`, `none` |
+| `Agent__MaxOutputTokens`, `Agent__ReasoningEffort`, `Agent__ReadReasoningEffort` | `16000`, `none`, `low`; update older overrides when deploying |
 | `Cloudinary__CloudName`, `Cloudinary__ApiKey`, `Cloudinary__ApiSecret` | Images and verification documents |
 | `Google__ClientId` | Same value as `NEXT_PUBLIC_GOOGLE_CLIENT_ID` on the frontend |
 | `Brevo__ApiKey` | The v3 API key (`xkeysib-…`), not the SMTP key (`xsmtpsib-…`) |

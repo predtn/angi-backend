@@ -14,6 +14,8 @@ using ANGI.Application.Services.Agent.Places;
 using ANGI.Domain.Entities;
 using FluentAssertions;
 using Moq;
+using ANGI.Domain.Enums;
+using ANGI.Application.Services.Agent.Constraints;
 
 namespace ANGI.UnitTests.Application.Services.Agent;
 
@@ -39,12 +41,13 @@ public sealed class AgentToolExecutorTests
         context.ToolNotice.Should().BeNull();
     }
 
-    // TEST-01b: A state the validator rejects (a meal slot without its day) goes back to the model as a tool error, so the turn
+    // TEST-02: A state the validator rejects (a meal slot without its day) goes back to the model as a tool error, so the turn
     // continues and the model can ask which day, instead of ending with the previous, often empty, reply (conversation 548).
     /// <summary>Returns invalid_arguments naming the rule and keeps the turn's state.</summary>
     [Fact]
     public async Task ExecuteAsync_RecommendationWithInvalidState_ReturnsErrorToModel()
     {
+        // STEP-01: Run ExecuteAsync and keep fixture, context and before.
         var fixture = AgentTestData.Validator();
         var context = AgentTestData.Context();
         var before = context.State;
@@ -52,21 +55,24 @@ public sealed class AgentToolExecutorTests
         var invalid = before with { MealRequests = [new AgentMealRequest(null, "lunch", "Bánh Cuốn Chay Nấm Hương", null, [])] };
         var result = await tools.ExecuteAsync(context, Call(Input() with { State = invalid }), CancellationToken.None);
 
+        // STEP-02: Assert the result of result.GetProperty and context.State.
         result.GetProperty("status").GetString().Should().Be("invalid_arguments");
         result.GetProperty("warnings")[0].GetString().Should().Contain("MealRequests").And.Contain("dayNumber");
         context.State.Should().BeSameAs(before);
     }
 
-    // TEST-01c: Starter buttons carry their whole meaning: the backend fixes the tool and every argument, so nothing is left for the model to guess.
+    // TEST-03: Starter buttons carry their whole meaning: the backend fixes the tool and every argument, so nothing is left for the model to guess.
     /// <summary>plan_trip plans the whole trip with three meals; suggest_lunch caps lunch at the trip budget shared over every meal.</summary>
     [Fact]
     public async Task StarterCallAsync_FixesToolAndArguments()
     {
+        // STEP-01: Prepare fixture, tools and context.
         var fixture = AgentTestData.Validator();
         var tools = new AgentToolExecutor(fixture.Dishes.Object, fixture.Tags.Object, Mock.Of<IRecommendationService>(), new(), new(fixture.Routes.Object), new(), Mock.Of<IAgentTelemetry>());
         var context = AgentTestData.Context();
         context.State = context.State with { BudgetAmount = 600000 };
 
+        // STEP-02: Run StarterCallAsync and keep plan, lunch and chat.
         context.Request.Command = "plan_trip";
         var plan = await tools.StarterCallAsync(context, CancellationToken.None);
         context.Request.Command = "suggest_lunch";
@@ -74,6 +80,7 @@ public sealed class AgentToolExecutorTests
         context.Request.Command = "chat";
         var chat = await tools.StarterCallAsync(context, CancellationToken.None);
 
+        // STEP-03: Assert plan!.Name, the result of plan.Arguments.GetProperty and context.State.MealSlots.
         plan!.Name.Should().Be("get_recommendation");
         plan.Arguments.GetProperty("scope").GetString().Should().Be("full");
         context.State.MealSlots.Should().Equal("breakfast", "lunch", "dinner");
@@ -84,7 +91,7 @@ public sealed class AgentToolExecutorTests
         chat.Should().BeNull();
     }
 
-    // TEST-01c2: Every starter call passes the same strict tool schema the model's calls pass; plan_trip once sent the whole state,
+    // TEST-04: Every starter call passes the same strict tool schema the model's calls pass; plan_trip once sent the whole state,
     // whose backend-owned fields the schema refuses, and every press failed with "Cấu trúc tham số công cụ không hợp lệ" (conversation 556).
     /// <summary>Checks each starter's arguments against the tool schema checked at the top of ExecuteAsync.</summary>
     [Theory]
@@ -93,6 +100,7 @@ public sealed class AgentToolExecutorTests
     [InlineData("suggest_specialty")]
     public async Task StarterCallAsync_ArgumentsPassToolSchema(string command)
     {
+        // STEP-01: Prepare fixture, tools and context and stub GetTagsAsync.
         var fixture = AgentTestData.Validator();
         fixture.Tags.Setup(x => x.GetTagsAsync(null, It.IsAny<CancellationToken>())).ReturnsAsync(ProdTags.All);
         var tools = new AgentToolExecutor(fixture.Dishes.Object, fixture.Tags.Object, Mock.Of<IRecommendationService>(), new(), new(fixture.Routes.Object), new(), Mock.Of<IAgentTelemetry>());
@@ -101,8 +109,10 @@ public sealed class AgentToolExecutorTests
         context.State = context.State with { Preferences = new() { Initialized = true }, OfferedDishes = [new(1, "Phở", 2, "Quán A")] };
         context.Request.Command = command;
 
+        // STEP-02: Run StarterCallAsync and keep call.
         var call = await tools.StarterCallAsync(context, CancellationToken.None);
 
+        // STEP-03: Assert the result of AgentLlmSchema.IsValid.
         AgentLlmSchema.IsValid(call!.Arguments, AgentLlmSchema.Tools[call.Name]).Should().BeTrue();
     }
 
@@ -147,52 +157,59 @@ public sealed class AgentToolExecutorTests
         return (result.GetProperty("dishes").EnumerateArray().Select(dish => dish.GetProperty("name").GetString()).ToArray(), seen!);
     }
 
-    // TEST-01c2b: Starters and other side roles carry no main-dish tag on production, so the main-dish default must give way to them.
+    // TEST-05: Starters and other side roles carry no main-dish tag on production, so the main-dish default must give way to them.
     /// <summary>A side role finds its dishes; a role tag beside a named dish does not narrow the name search.</summary>
     [Fact]
     public async Task ExecuteAsync_SuggestSideRole_DoesNotRequireMainDish()
     {
+        // STEP-01: Run the step and keep starters and tea.
         var (starters, filter) = await SuggestProd([ProdTags.Starter.Id]);
         var (tea, _) = await SuggestProd([ProdTags.DrinkRole.Id], "trà");
 
+        // STEP-02: Assert starters, filter.TagIds and tea.
         starters.Should().Equal("Nem khai vị");
         filter.TagIds.Should().Equal(ProdTags.Starter.Id);
         tea.Should().Equal("Trà đào");
     }
 
-    // TEST-01c2c: Rice and noodles are meals themselves, so asking for them means their main dishes and not plain rice.
+    // TEST-06: Rice and noodles are meals themselves, so asking for them means their main dishes and not plain rice.
     /// <summary>A meal kind keeps the main-dish tag; a side kind replaces it.</summary>
     [Fact]
     public async Task ExecuteAsync_SuggestMealKind_KeepsMainDish()
     {
+        // STEP-01: Run the step and keep rice and drinks.
         var (rice, filter) = await SuggestProd([ProdTags.Rice.Id]);
         var (drinks, _) = await SuggestProd([ProdTags.Drink.Id]);
 
+        // STEP-02: Assert rice, filter.TagIds and drinks.
         rice.Should().Equal("Cơm gà");
         filter.TagIds.Should().BeEquivalentTo([ProdTags.Rice.Id, ProdTags.Main.Id]);
         drinks.Should().Equal("Trà đào");
     }
 
-    // TEST-01c2d: A dish has one kind and usually one meat, so two tags of one type mean either.
+    // TEST-07: A dish has one kind and usually one meat, so two tags of one type mean either.
     /// <summary>"Cơm hoặc bún" and "bò hoặc gà" reach the catalog as alternatives, with the main dish still required.</summary>
     [Fact]
     public async Task ExecuteAsync_SuggestTagsOfOneType_MeanAlternatives()
     {
+        // STEP-01: Run the step and keep kinds and meats.
         var (kinds, filter) = await SuggestProd([ProdTags.Rice.Id, ProdTags.Noodle.Id]);
         var (meats, _) = await SuggestProd([ProdTags.Beef.Id, ProdTags.Chicken.Id]);
 
+        // STEP-02: Assert kinds, filter.TagIds and filter.TagAnyGroups.
         kinds.Should().BeEquivalentTo("Phở bò", "Cơm gà");
         filter.TagIds.Should().Equal(ProdTags.Main.Id);
         filter.TagAnyGroups.Should().ContainSingle().Which.Should().BeEquivalentTo([ProdTags.Rice.Id, ProdTags.Noodle.Id]);
         meats.Should().BeEquivalentTo("Phở bò", "Cơm gà");
     }
 
-    // TEST-01c2e: The specialty button asks for the province's specialties as a wish, never the specialty tag, even when the catalogue has that tag
+    // TEST-08: The specialty button asks for the province's specialties as a wish, never the specialty tag, even when the catalogue has that tag
     // (user decision 2026-11-27); its arguments still pass the strict tool schema.
     /// <summary>Sends suggest_dish with a wish naming the province and no tag.</summary>
     [Fact]
     public async Task StarterCallAsync_Specialty_SendsWishNotTag()
     {
+        // STEP-01: Prepare fixture, tools and context and stub GetTagsAsync.
         var fixture = AgentTestData.Validator();
         fixture.Tags.Setup(x => x.GetTagsAsync(null, It.IsAny<CancellationToken>())).ReturnsAsync(ProdTags.All);
         var tools = new AgentToolExecutor(fixture.Dishes.Object, fixture.Tags.Object, Mock.Of<IRecommendationService>(), new(), new(fixture.Routes.Object), new(), Mock.Of<IAgentTelemetry>(),
@@ -200,20 +217,50 @@ public sealed class AgentToolExecutorTests
         var context = AgentTestData.Context();
         context.Request.Command = "suggest_specialty";
 
+        // STEP-02: Run StarterCallAsync and keep call.
         var call = await tools.StarterCallAsync(context, CancellationToken.None);
 
+        // STEP-03: Assert call!.Name, the result of call.Arguments.GetProperty and the result of AgentLlmSchema.IsValid.
         call!.Name.Should().Be("suggest_dish");
         call.Arguments.GetProperty("tagIds").GetArrayLength().Should().Be(0);
         call.Arguments.GetProperty("wish").GetString().Should().Contain(context.State.Province!);
         AgentLlmSchema.IsValid(call.Arguments, AgentLlmSchema.Tools[call.Name]).Should().BeTrue();
     }
 
-    // TEST-01c2e2: Without a pick step a wish cannot be applied: the list is the ordinary ranking and the result says wishApplied=false, so the reply
+    // TEST-09: Specialties the model names are found among the filtered dishes, also without the province's name ("Phở bò Hà Nội" is "Phở bò" on
+    // menus), and the ones ANGI lacks are named back; the wish step no longer picks specialties from names alone (conversation 192).
+    /// <summary>suggest_dish with specialties shows the found ones in the groups and lists the missing ones.</summary>
+    [Fact]
+    public async Task ExecuteAsync_SuggestSpecialties_FindsThemOnAngi()
+    {
+        // STEP-01: Prepare fixture, context and tools and stub GetTagsAsync and GetCandidateIdsAsync.
+        var fixture = AgentTestData.Validator(ProdDishes);
+        fixture.Tags.Setup(x => x.GetTagsAsync(null, It.IsAny<CancellationToken>())).ReturnsAsync(ProdTags.All);
+        fixture.Dishes.Setup(x => x.GetCandidateIdsAsync(It.IsAny<DishCandidateFilter>(), It.IsAny<int>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(ProdDishes.Select(dish => dish.Id).ToArray());
+        var context = AgentTestData.Context();
+        context.State = new AgentState { Province = "Thành phố Hà Nội" };
+        var tools = new AgentToolExecutor(fixture.Dishes.Object, fixture.Tags.Object, Mock.Of<IRecommendationService>(), new(), new(fixture.Routes.Object), new(), Mock.Of<IAgentTelemetry>());
+        var call = new AgentToolCall("s", "suggest_dish", JsonSerializer.SerializeToElement(new AgentSuggestionInput(TagIds: [], ExcludeTagIds: [], TasteTargets: [], Count: 10, Mixed: true,
+            Specialties: [new AgentSpecialty("Phở Hà Nội", "Món phở nổi tiếng", ["Phở bò Hà Nội"]), new AgentSpecialty("Bún thang", "Món bún cầu kỳ", [])]), AgentJson.Options));
+
+        // STEP-02: Run ExecuteAsync and keep result.
+        var result = await tools.ExecuteAsync(context, call, CancellationToken.None);
+
+        // STEP-03: Assert the result of DishNames, the result of result.GetProperty and context.DishSuggestion!.FixedReply.
+        DishNames(result).Should().Equal("Phở bò");
+        result.GetProperty("specialty").GetBoolean().Should().BeTrue();
+        result.GetProperty("specialtiesNotOnAngi").EnumerateArray().Select(name => name.GetString()).Should().Equal("Bún thang");
+        context.DishSuggestion!.FixedReply.Should().Contain(AgentDishSuggestionPolicy.SpecialtyCommunityLabel).And.Contain(AgentDishSuggestionPolicy.SpecialtyAiLabel);
+    }
+
+    // TEST-10: Without a pick step a wish cannot be applied: the list is the ordinary ranking and the result says wishApplied=false, so the reply
     // never calls those dishes specialties.
     /// <summary>suggest_dish with a wish and no picker returns dishes with wishApplied=false.</summary>
     [Fact]
     public async Task ExecuteAsync_SuggestWishWithoutPicker_IsNotApplied()
     {
+        // STEP-01: Prepare fixture, context and tools and stub GetTagsAsync and GetCandidateIdsAsync.
         var fixture = AgentTestData.Validator(WishDishes);
         fixture.Tags.Setup(x => x.GetTagsAsync(null, It.IsAny<CancellationToken>())).ReturnsAsync(ProdTags.All);
         fixture.Dishes.Setup(x => x.GetCandidateIdsAsync(It.IsAny<DishCandidateFilter>(), It.IsAny<int>(), It.IsAny<CancellationToken>()))
@@ -224,8 +271,10 @@ public sealed class AgentToolExecutorTests
         var call = new AgentToolCall("s", "suggest_dish", JsonSerializer.SerializeToElement(new AgentSuggestionInput(TagIds: [], ExcludeTagIds: [], TasteTargets: [], Count: 5,
             Wish: "món đặc trưng Hà Nội"), AgentJson.Options));
 
+        // STEP-02: Run ExecuteAsync and keep result.
         var result = await tools.ExecuteAsync(context, call, CancellationToken.None);
 
+        // STEP-03: Assert the result of DishNames and the result of result.GetProperty.
         DishNames(result).Should().HaveCount(5);
         result.GetProperty("wishApplied").GetBoolean().Should().BeFalse();
     }
@@ -254,16 +303,19 @@ public sealed class AgentToolExecutorTests
         return (result, picker, seen);
     }
 
+    /// <summary>The dish names of a suggestion result, in order.</summary>
     private static string?[] DishNames(JsonElement result) => result.GetProperty("dishes").EnumerateArray().Select(dish => dish.GetProperty("name").GetString()).ToArray();
 
-    // TEST-01c2e3: A wish is answered only with dishes the picker chose from the filtered list: ids it invented are dropped, a repeated id counts once,
+    // TEST-11: A wish is answered only with dishes the picker chose from the filtered list: ids it invented are dropped, a repeated id counts once,
     // clear matches come first, and nothing that did not fit is added to fill the count ("món đặc trưng Hà Nội" once showed abalone and ramen).
     /// <summary>Shows best then good picks, drops unknown and repeated ids, and reports the wish as applied.</summary>
     [Fact]
     public async Task ExecuteAsync_SuggestWish_ShowsOnlyValidPicks()
     {
+        // STEP-01: Run the step and keep result.
         var (result, _, seen) = await SuggestWish(new AgentDishPick([14, 999, 12], [12, 15, 15]));
 
+        // STEP-02: Assert seen!.Wish, the result of seen.Candidates.Select and seen.MaxPicks.
         seen!.Wish.Should().Be("món đặc trưng Hà Nội");
         seen.Candidates.Select(dish => dish.Id).Should().BeEquivalentTo([11, 12, 13, 14, 15, 16]);
         seen.MaxPicks.Should().Be(5);
@@ -272,15 +324,17 @@ public sealed class AgentToolExecutorTests
         result.GetProperty("wish").GetString().Should().Be("món đặc trưng Hà Nội");
     }
 
-    // TEST-01c2e4: When no dish fits the wish the answer is nothing found, never the plain ranking; when the pick step fails the list is ranked as
+    // TEST-12: When no dish fits the wish the answer is nothing found, never the plain ranking; when the pick step fails the list is ranked as
     // before and the reply is told the wish was not applied, so it cannot call those dishes specialties.
     /// <summary>An empty pick gives nothing_found with wishApplied=true; a failed pick gives the ranked list with wishApplied=false.</summary>
     [Fact]
     public async Task ExecuteAsync_SuggestWish_EmptyOrFailedPick()
     {
+        // STEP-01: Run the step and keep empty and failed.
         var (empty, _, _) = await SuggestWish(new AgentDishPick([], []));
         var (failed, _, _) = await SuggestWish(null);
 
+        // STEP-02: Assert the result of empty.GetProperty, the result of failed.GetProperty and the result of DishNames.
         empty.GetProperty("status").GetString().Should().Be("nothing_found");
         empty.GetProperty("wishApplied").GetBoolean().Should().BeTrue();
         failed.GetProperty("status").GetString().Should().Be("suggested");
@@ -305,80 +359,95 @@ public sealed class AgentToolExecutorTests
         return (result, context, tools, picker);
     }
 
-    // TEST-01c2e6: A plan wish ("món đặc trưng Hà Nội") limits each meal to the dishes picked for it when they are enough for its days, is kept on the trip
+    // TEST-13: A plan wish ("món đặc trưng Hà Nội") limits each meal to the dishes picked for it when they are enough for its days, is kept on the trip
     // for later replans, and is dropped only by an empty wish (feedback 2026-11-27: "đổi lịch sang món đặc trưng Hà Nội" kept sushi).
     /// <summary>Lunch offers only the picks; the wish stays in state for a call without one and is cleared by an empty one.</summary>
     [Fact]
     public async Task ExecuteAsync_PlanWish_LimitsMealsAndPersists()
     {
+        // STEP-01: Run the step and keep result.
         var (result, context, tools, picker) = await PlanWish(new AgentDishPick([14, 999], [12]), "món đặc trưng Hà Nội");
 
+        // STEP-02: Assert the result of result.GetProperty and context.State.PlanWish.
         result.GetProperty("items").EnumerateArray().Select(item => item.GetProperty("dishId").GetInt32()).Should().BeEquivalentTo([14, 12]);
         result.GetProperty("wishApplied").GetBoolean().Should().BeTrue();
         result.GetProperty("wishShortMeals").ValueKind.Should().Be(JsonValueKind.Null);
         context.State.PlanWish.Should().Be("món đặc trưng Hà Nội");
 
+        // STEP-03: Run ExecuteAsync.
         // Next turn: one day ranked again with no wish keeps the trip's wish.
         context.FirstRecommendation = null;
         await tools.ExecuteAsync(context, Call(Input() with { Scope = "day", DayNumber = 1 }), CancellationToken.None);
+        // STEP-04: Assert context.State.PlanWish.
         context.State.PlanWish.Should().Be("món đặc trưng Hà Nội");
+        // STEP-05: Run ExecuteAsync.
         // Next turn: the whole trip ranked with no wish means none ("không cần theo đặc trưng Hà Nội" sent none and the old wish stayed).
         context.FirstRecommendation = null;
         await tools.ExecuteAsync(context, Call(Input()), CancellationToken.None);
+        // STEP-06: Assert context.State.PlanWish and verify PickAsync calls.
         context.State.PlanWish.Should().BeNull();
         picker.Verify(x => x.PickAsync(It.IsAny<AgentDishPickRequest>(), It.IsAny<CancellationToken>()), Times.Exactly(2));
     }
 
-    // TEST-01c2e6b: Within one turn the first accepted ranking call decides earlier suggestions and the wish: a later call cannot switch the plan to
+    // TEST-14: Within one turn the first accepted ranking call decides earlier suggestions and the wish: a later call cannot switch the plan to
     // them (replay 110 of conversation 109: "vậy lập lịch cho tôi, tôi muốn ăn cay" was planned from the specialties suggested just before).
     /// <summary>A second call of the same turn asking for offered dishes and a wish gets neither.</summary>
     [Fact]
     public async Task ExecuteAsync_SecondRankingOfTurn_KeepsFirstChoice()
     {
+        // STEP-01: Run the step and keep _.
         var (_, context, tools, picker) = await PlanWish(new AgentDishPick([14], [12]), null);
 
+        // STEP-02: Run ExecuteAsync.
         await tools.ExecuteAsync(context, Call(Input() with { FromOffered = true, Wish = "món đặc trưng Hà Nội" }), CancellationToken.None);
 
+        // STEP-03: Assert context.State.PlanWish and context.FirstRecommendation!.FromOffered and verify PickAsync calls.
         context.State.PlanWish.Should().BeNull();
         context.FirstRecommendation!.FromOffered.Should().BeFalse();
         picker.Verify(x => x.PickAsync(It.IsAny<AgentDishPickRequest>(), It.IsAny<CancellationToken>()), Times.Never);
     }
 
-    // TEST-01c2e7: Too few dishes fit the wish for a meal's days: the meal keeps every dish with the fitting one first, so no day is left empty, and the
+    // TEST-15: Too few dishes fit the wish for a meal's days: the meal keeps every dish with the fitting one first, so no day is left empty, and the
     // result names the meal for the reply.
     /// <summary>One pick for a 2-day lunch: the pick leads, other dishes stay, and lunch is in wishShortMeals.</summary>
     [Fact]
     public async Task ExecuteAsync_PlanWishShort_KeepsOtherDishesAfterPicks()
     {
+        // STEP-01: Run the step and keep result.
         var (result, _, _, _) = await PlanWish(new AgentDishPick([15], []), "món đặc trưng Hà Nội");
 
+        // STEP-02: Prepare ids.
         var ids = result.GetProperty("items").EnumerateArray().Select(item => item.GetProperty("dishId").GetInt32()).ToArray();
+        // STEP-03: Assert ids, ids[0] and the result of result.GetProperty.
         ids.Should().HaveCountGreaterThan(1);
         ids[0].Should().Be(15);
         result.GetProperty("wishShortMeals").EnumerateArray().Select(meal => meal.GetString()).Should().Equal("lunch");
     }
 
-    // TEST-01c2e5: A request with no wish never calls the pick step, so ordinary suggestions cost no extra model call (measured 2026-11-27: picking
+    // TEST-16: A request with no wish never calls the pick step, so ordinary suggestions cost no extra model call (measured 2026-11-27: picking
     // for every request from the raw message passed 31/36 scenarios against 34/36 for this).
     /// <summary>The picker is not called and the result carries no wish fields.</summary>
     [Fact]
     public async Task ExecuteAsync_SuggestWithoutWish_SkipsPicker()
     {
+        // STEP-01: Run the step and keep result.
         var (result, picker, _) = await SuggestWish(new AgentDishPick([11], []), wish: null);
 
+        // STEP-02: Assert the result of DishNames and the result of result.GetProperty and verify PickAsync calls.
         picker.Verify(x => x.PickAsync(It.IsAny<AgentDishPickRequest>(), It.IsAny<CancellationToken>()), Times.Never);
-        DishNames(result).Should().HaveCount(5);
+        DishNames(result).Should().NotBeEmpty(); // a broad request is now shown in groups (conversation 193), one restaurant capped per group
         result.GetProperty("wishApplied").ValueKind.Should().Be(JsonValueKind.Null);
         result.GetProperty("wish").ValueKind.Should().Be(JsonValueKind.Null);
     }
 
-    // TEST-01c2f: A planned meal follows the same rules as a suggestion.
+    // TEST-17: A planned meal follows the same rules as a suggestion.
     /// <summary>A starter search for lunch drops the main-dish tag; a rice search keeps it.</summary>
     [Theory]
     [InlineData(40, false)]
     [InlineData(31, true)]
     public async Task ExecuteAsync_PlanWithKindTag_AppliesMainDishRule(short tagId, bool needsMain)
     {
+        // STEP-01: Prepare fixture, seen and context and stub GetTagsAsync and GetCandidateIdsAsync.
         var fixture = AgentTestData.Validator(ProdDishes);
         fixture.Tags.Setup(x => x.GetTagsAsync(null, It.IsAny<CancellationToken>())).ReturnsAsync(ProdTags.All);
         DishCandidateFilter? seen = null;
@@ -388,8 +457,10 @@ public sealed class AgentToolExecutorTests
         context.State = context.State with { MealSlots = ["lunch"] };
         var tools = new AgentToolExecutor(fixture.Dishes.Object, fixture.Tags.Object, Mock.Of<IRecommendationService>(), new(), new(fixture.Routes.Object), new(), Mock.Of<IAgentTelemetry>());
 
+        // STEP-02: Run ExecuteAsync.
         await tools.ExecuteAsync(context, Call(Input() with { TagIds = [tagId] }), CancellationToken.None);
 
+        // STEP-03: Assert the result of seen!.TagIds.Contains.
         seen!.TagIds.Contains(ProdTags.Main.Id).Should().Be(needsMain);
     }
 
@@ -411,13 +482,15 @@ public sealed class AgentToolExecutorTests
         return context;
     }
 
+    /// <summary>A meal tag with the given id and code.</summary>
     private static ANGI.Domain.Entities.Tag MealTag(short id, string code) => new() { Id = id, Code = code, Name = code, TagType = ANGI.Domain.Enums.TagType.MealTime };
 
-    // TEST-01c2g: "Gợi ý bữa sáng, trưa, tối" is one day of ideas: two dishes per meal under each meal's name, none repeated between meals.
+    // TEST-18: "Gợi ý bữa sáng, trưa, tối" is one day of ideas: two dishes per meal under each meal's name, none repeated between meals.
     /// <summary>Groups the reply by meal in meal order and keeps a dish of breakfast out of lunch.</summary>
     [Fact]
     public async Task ExecuteAsync_SuggestSeveralMeals_GroupsDishesByMealWithoutRepeats()
     {
+        // STEP-01: Prepare breakfast and dishes.
         ANGI.Domain.Entities.Tag breakfast = MealTag(1, "breakfast"), lunch = MealTag(2, "lunch"), dinner = MealTag(3, "dinner");
         var dishes = new[]
         {
@@ -425,9 +498,12 @@ public sealed class AgentToolExecutorTests
             Named(4, "Cơm gà", ProdTags.Main, lunch, dinner), Named(5, "Lẩu", ProdTags.Main, dinner), Named(6, "Cá kho", ProdTags.Main, dinner)
         };
 
+        // STEP-02: Run the step and keep context.
         var context = await SuggestMeals(dishes, ["dinner", "breakfast", "lunch"]);
 
+        // STEP-03: Prepare suggestion.
         var suggestion = context.DishSuggestion!;
+        // STEP-04: Assert suggestion.ByMeal, the result of suggestion.Dishes.Select and the result of suggestion.FixedReply.IndexOf.
         suggestion.ByMeal.Should().BeTrue();
         suggestion.Dishes.Select(dish => dish.Name).Should().Equal("Phở", "Xôi", "Bún chả", "Cơm gà", "Lẩu", "Cá kho");
         suggestion.FixedReply.IndexOf("Bữa sáng:", StringComparison.Ordinal).Should().BeLessThan(suggestion.FixedReply.IndexOf("Bữa trưa:", StringComparison.Ordinal));
@@ -436,64 +512,74 @@ public sealed class AgentToolExecutorTests
         context.Suggested.Count.Should().Be(2);
     }
 
-    // TEST-01c2g2: Each meal shows as many dishes as a single-meal suggestion: ten when the user states no number.
+    // TEST-19: Each meal shows as many dishes as a single-meal suggestion: ten when the user states no number.
     /// <summary>Keeps ten dishes for every meal.</summary>
     [Fact]
     public async Task ExecuteAsync_SuggestSeveralMeals_ShowsTenDishesPerMeal()
     {
+        // STEP-01: Prepare breakfast and dishes.
         ANGI.Domain.Entities.Tag breakfast = MealTag(1, "breakfast"), lunch = MealTag(2, "lunch");
         var dishes = Enumerable.Range(1, 24).Select(id => Named(id, $"Món {id}", ProdTags.Main, id <= 12 ? breakfast : lunch)).ToArray();
         foreach (var dish in dishes) dish.RestaurantId = dish.Id;
 
+        // STEP-02: Run the step and keep context.
         var context = await SuggestMeals(dishes, ["breakfast", "lunch"], 10);
 
+        // STEP-03: Assert context.DishSuggestion!.Dishes and context.Suggested!.Count.
         context.DishSuggestion!.Dishes.Should().HaveCount(20);
         context.Suggested!.Count.Should().Be(10);
     }
 
-    // TEST-01c2h: A meal with no dish is said plainly while the other meals are still shown.
+    // TEST-20: A meal with no dish is said plainly while the other meals are still shown.
     /// <summary>Keeps the found meal and marks the empty one.</summary>
     [Fact]
     public async Task ExecuteAsync_SuggestSeveralMeals_SaysWhichMealHasNoDish()
     {
+        // STEP-01: Run the step and keep context.
         var context = await SuggestMeals([Named(1, "Phở", ProdTags.Main, MealTag(1, "breakfast"))], ["breakfast", "lunch"]);
 
+        // STEP-02: Assert context.DishSuggestion!.Dishes and context.DishSuggestion.FixedReply.
         context.DishSuggestion!.Dishes.Should().ContainSingle();
         context.DishSuggestion.FixedReply.Should().Contain("Bữa trưa:\n- Chưa có món phù hợp.");
     }
 
-    // TEST-01c3: A trip stored with the full province name ("Thành phố …") keeps the ranked dishes of restaurants stored with the short name.
+    // TEST-21: A trip stored with the full province name ("Thành phố …") keeps the ranked dishes of restaurants stored with the short name.
     // The ranked list was filtered by an exact name match, so every dish was dropped and plan_trip found nothing (conversation 556, turn 4).
     /// <summary>Returns the ranked dish although the trip and the restaurant spell the province differently.</summary>
     [Fact]
     public async Task ExecuteAsync_FullProvinceName_KeepsRankedDishes()
     {
+        // STEP-01: Prepare fixture, context and tools and stub GetCandidateIdsAsync.
         var fixture = AgentTestData.Validator(AgentTestData.Dish(221));
         fixture.Dishes.Setup(x => x.GetCandidateIdsAsync(It.IsAny<DishCandidateFilter>(), 2000, It.IsAny<CancellationToken>())).ReturnsAsync(new[] { 221 });
         var context = AgentTestData.Context();
         context.State = context.State with { Province = "Thành phố Da Nang" };
         var tools = new AgentToolExecutor(fixture.Dishes.Object, fixture.Tags.Object, Mock.Of<IRecommendationService>(), new(), new(fixture.Routes.Object), new(), Mock.Of<IAgentTelemetry>());
 
+        // STEP-02: Run ExecuteAsync and keep result.
         var result = await tools.ExecuteAsync(context, Call(Input() with { Province = null }), CancellationToken.None);
 
+        // STEP-03: Assert the result of result.GetProperty.
         result.GetProperty("items").EnumerateArray().Select(item => item.GetProperty("dishId").GetInt32()).Should().Equal(221);
     }
 
-    // TEST-01d: A starter without a known province runs as an ordinary chat turn instead of guessing a place.
+    // TEST-22: A starter without a known province runs as an ordinary chat turn instead of guessing a place.
     /// <summary>Returns no starter call when the trip has no province yet.</summary>
     [Fact]
     public async Task StarterCallAsync_WithoutProvince_ReturnsNull()
     {
+        // STEP-01: Prepare fixture, tools and context.
         var fixture = AgentTestData.Validator();
         var tools = new AgentToolExecutor(fixture.Dishes.Object, fixture.Tags.Object, Mock.Of<IRecommendationService>(), new(), new(fixture.Routes.Object), new(), Mock.Of<IAgentTelemetry>());
         var context = AgentTestData.Context();
         context.State = context.State with { Province = null };
         context.Request.Command = "suggest_lunch";
 
+        // STEP-02: Assert the result of tools.StarterCallAsync.
         (await tools.StarterCallAsync(context, CancellationToken.None)).Should().BeNull();
     }
 
-    // TEST-02: Selection scope and allowed meal slots never widen a grant; covers full, day and slot scopes.
+    // TEST-23: Selection scope and allowed meal slots never widen a grant; covers full, day and slot scopes.
     /// <summary>Checks that issued grants and allowedMealSlots follow the requested day/meal scope and dish meal tags.</summary>
     [Theory]
     [InlineData(null, null)]
@@ -534,7 +620,114 @@ public sealed class AgentToolExecutorTests
         context.Grants.Single().MealSlot.Should().Be(mealSlot);
     }
 
-    // TEST-03: A day search ranks each declared meal on its own pool, reports a real empty meal and clears it after a slot search.
+    // TEST-24: Each grant records how its dishes were chosen (user request 2026-12-03): with no taste to follow, the default and "likes" are both "community"
+    // (user decision 2026-12-04); the preview's basis is the one its dishes share, "mixed" when they differ.
+    /// <summary>Each grant and the preview say how the dishes were chosen.</summary>
+    [Theory]
+    [InlineData(null, AgentPlanBasis.Community)]
+    [InlineData("likes", AgentPlanBasis.Community)]
+    public async Task ExecuteAsync_GrantRecordsPlanBasis(string? sortBy, string expected)
+    {
+        // STEP-01: Prepare dish, fixture and context and stub GetCandidateIdsAsync.
+        var dish = AgentTestData.Dish(221);
+        var fixture = AgentTestData.Validator(dish);
+        fixture.Dishes.Setup(x => x.GetCandidateIdsAsync(It.IsAny<DishCandidateFilter>(), 2000, It.IsAny<CancellationToken>())).ReturnsAsync(new[] { 221 });
+        var context = AgentTestData.Context();
+        var tools = new AgentToolExecutor(fixture.Dishes.Object, fixture.Tags.Object, Mock.Of<IRecommendationService>(),
+            new(), new(fixture.Routes.Object), new(), Mock.Of<IAgentTelemetry>());
+
+        // STEP-02: Run ExecuteAsync.
+        await tools.ExecuteAsync(context, Call(Input() with { Scope = "slot", DayNumber = 1, MealSlot = "breakfast", SortBy = sortBy }), default);
+
+        // STEP-03: Assert the result of context.Grants.Single.
+        context.Grants.Single().Basis.Should().Be(expected);
+        // STEP-04: Prepare item.
+        var item = new AgentItem("k1", null, 1, "breakfast", 1, 221);
+        // STEP-05: Assert the result of AgentPlanBasis.Of.
+        AgentPlanBasis.Of([item], context.Grants).Should().Be(expected);
+        AgentPlanBasis.Of([item, item with { ItemKey = "k2", DayNumber = 2, DishId = 7 }],
+            [.. context.Grants, new AgentCandidateGrant(2, "breakfast", [7], Guid.NewGuid(), new(), AgentPlanBasis.Personalized)]).Should().Be(AgentPlanBasis.Mixed);
+        AgentPlanBasis.Of([item with { DishId = 9 }], context.Grants).Should().BeNull();
+    }
+
+    // TEST-25: A reco ranking is "personalized" only with a taste to follow, from the survey or said in the chat (user decision 2026-12-04): reco also
+    // ranks a new user's empty vector and answers with a request id. With neither, the plan takes the most liked dishes, not reco's or the rating's order.
+    // A taste said for one day counts for that day only; covers no taste, a profile, a taste for the whole trip, for day 1 and for day 2 (the search is day 1).
+    /// <summary>A reco ranking counts as personalized only with a taste to follow; otherwise the most liked dish comes first and the grant says "community".</summary>
+    [Theory]
+    [InlineData(false, null, AgentPlanBasis.Community, 2)]
+    [InlineData(true, null, AgentPlanBasis.Personalized, 1)]
+    [InlineData(false, "trip", AgentPlanBasis.Personalized, 1)]
+    [InlineData(false, "day 1", AgentPlanBasis.Personalized, 1)]
+    [InlineData(false, "day 2", AgentPlanBasis.Community, 2)]
+    public async Task ExecuteAsync_PersonalizedBasisNeedsATaste(bool hasProfile, string? saidFor, string expected, int first)
+    {
+        // STEP-01: Prepare two dishes, the second more liked, that reco and the rating order both put second, and stub GetCandidateIdsAsync and RecommendConversationAsync.
+        var liked = AgentTestData.Dish(2);
+        liked.LikeCount = 5;
+        var fixture = AgentTestData.Validator(AgentTestData.Dish(), liked);
+        fixture.Dishes.Setup(x => x.GetCandidateIdsAsync(It.IsAny<DishCandidateFilter>(), 2000, It.IsAny<CancellationToken>())).ReturnsAsync(new[] { 1, 2 });
+        var reco = new Mock<IRecommendationService>();
+        reco.Setup(x => x.RecommendConversationAsync(It.IsAny<int>(), It.IsAny<IReadOnlyList<int>>(), It.IsAny<int>(), It.IsAny<RecommendationVector>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new RecommendationResult(Guid.NewGuid(), [1, 2], [], [0.5, 0.4], "conversation"));
+        var context = AgentTestData.Context();
+        context.State = context.State with
+        {
+            Preferences = new() { Initialized = true, BaselineVector = hasProfile ? [0, 0, 0, 0, 0, 0.8, 0, 0, 0, 0, 0, 0] : null },
+            TasteTargets = saidFor == "trip" ? [new("sour", 0.8)] : [],
+            TasteOverrides = saidFor is "day 1" or "day 2" ? [new((short)(saidFor == "day 1" ? 1 : 2), null, [new("sour", 0.8)])] : []
+        };
+        var tools = new AgentToolExecutor(fixture.Dishes.Object, fixture.Tags.Object, reco.Object, new(), new(fixture.Routes.Object), new(), Mock.Of<IAgentTelemetry>());
+
+        // STEP-02: Run ExecuteAsync.
+        await tools.ExecuteAsync(context, Call(Input() with { Scope = "slot", DayNumber = 1, MealSlot = "breakfast" }), default);
+
+        // STEP-03: Assert the grant's basis and which dish it lists first.
+        context.Grants.Single().Basis.Should().Be(expected);
+        context.Grants.Single().DishIds[0].Should().Be(first);
+    }
+
+    // TEST-26: A meal the 10 km leg leaves empty under priceTier=low takes the cheapest dish within 10 km from every dish the meal could take, and the day
+    // reports it as a pricier meal; with a budget the whole trip cannot meet that way, the meal stays empty (user decision 2026-12-03: never raise the budget).
+    /// <summary>An empty meal under priceTier=low takes the cheapest close dish only when the budget still fits.</summary>
+    [Theory]
+    [InlineData(null, true)]
+    [InlineData(80000, false)]
+    [InlineData(90000, true)]
+    public async Task ExecuteAsync_EmptyMealUnderPriceShare_TakesCheapestNearDishWithinBudget(int? budget, bool filled)
+    {
+        // STEP-01: Prepare fixture, context and tools and stub GetCandidateIdsAsync.
+        ANGI.Domain.Entities.Dish Make(int id, decimal price, decimal latitude) { var dish = AgentTestData.Dish(id); dish.Price = price; dish.Restaurant!.Latitude = latitude; return dish; }
+        // The three cheapest dishes lie more than 10 km from each other, so only one meal can take one of them; dish 4 is pricier and next to dish 1.
+        var dishes = new[] { Make(1, 30000, 16.05m), Make(2, 31000, 16.35m), Make(3, 32000, 15.75m), Make(4, 60000, 16.051m) };
+        var fixture = AgentTestData.Validator(dishes);
+        fixture.Dishes.Setup(x => x.GetCandidateIdsAsync(It.IsAny<DishCandidateFilter>(), 2000, It.IsAny<CancellationToken>())).ReturnsAsync(new[] { 1, 2, 3, 4 });
+        var context = AgentTestData.Context();
+        context.State = context.State with { NumDays = 1, MealSlots = ["lunch", "dinner"], BudgetAmount = budget };
+        var tools = new AgentToolExecutor(fixture.Dishes.Object, fixture.Tags.Object, Mock.Of<IRecommendationService>(), new(), new(fixture.Routes.Object), new(), Mock.Of<IAgentTelemetry>());
+
+        // STEP-02: Run ExecuteAsync and keep result.
+        var result = await tools.ExecuteAsync(context, Call(Input() with { PriceTier = "low" }), CancellationToken.None);
+
+        // STEP-03: Prepare day and meals.
+        var day = result.GetProperty("suggestedDays")[0];
+        var meals = day.GetProperty("meals").EnumerateArray().Select(meal => meal.GetProperty("dishId").GetInt32()).ToArray();
+        // STEP-04: Assert the outcome in each case.
+        if (filled)
+        {
+            meals.Should().Contain([1, 4]);
+            day.GetProperty("pricierMeals").GetArrayLength().Should().Be(1);
+            context.Grants.Should().Contain(grant => grant.DishIds.SequenceEqual(new[] { 4 }));
+        }
+        else
+        {
+            meals.Should().HaveCount(1).And.NotContain(4);
+            day.GetProperty("pricierMeals").ValueKind.Should().Be(JsonValueKind.Null);
+            day.GetProperty("emptyMeals").GetArrayLength().Should().Be(1);
+        }
+    }
+
+    // TEST-27: A day search ranks each declared meal on its own pool, reports a real empty meal and clears it after a slot search.
     /// <summary>A day search ranks each declared meal on its own pool, so a popular meal cannot hide another meal; real gaps stay visible.</summary>
     [Fact]
     public async Task ExecuteAsync_DayScopeWithDeclaredMeals_RanksEachMealSeparatelyAndReportsRealGap()
@@ -587,7 +780,7 @@ public sealed class AgentToolExecutorTests
         context.MealCoverage.Should().HaveCount(2);
     }
 
-    // TEST-04: A full-trip search issues per-meal grants with distinct names, prefers names unused by earlier meals and returns a compact payload.
+    // TEST-28: A full-trip search issues per-meal grants with distinct names, prefers names unused by earlier meals and returns a compact payload.
     /// <summary>A full-trip search returns per-meal grants with distinct names, prefers names unused by earlier meals and keeps the payload compact.</summary>
     [Fact]
     public async Task ExecuteAsync_FullTripWithDeclaredMeals_DeduplicatesNamesAndKeepsMealsDistinct()
@@ -632,7 +825,7 @@ public sealed class AgentToolExecutorTests
         result.GetProperty("coverageWarning").ValueKind.Should().Be(JsonValueKind.Null);
     }
 
-    // TEST-05: Exclude previous scoped dishes before ranking alternatives and preserve fallback provenance.
+    // TEST-29: Exclude previous scoped dishes before ranking alternatives and preserve fallback provenance.
     /// <summary>Verifies a deliberate alternative remains distinct from a transport retry or a recommender fallback.</summary>
     [Fact]
     public async Task ExecuteAsync_Alternative_FiltersBeforeRanking()
@@ -656,7 +849,7 @@ public sealed class AgentToolExecutorTests
         context.Grants.Single().RequestId.Should().BeNull(); context.Grants.Single().DishIds.Should().Equal(2);
     }
 
-    // TEST-06: Reject unknown tools, injected user identity and a scope outside the schema enum before ranking; covers all three.
+    // TEST-30: Reject unknown tools, injected user identity and a scope outside the schema enum before ranking; covers all three.
     /// <summary>Checks the backend allowlist independently of provider strict-mode promises.</summary>
     [Theory]
     [InlineData("unknown")][InlineData("identity")][InlineData("scope")]
@@ -676,7 +869,7 @@ public sealed class AgentToolExecutorTests
         reco.VerifyNoOtherCalls();
     }
 
-    // TEST-07: Reject out-of-candidate IDs, malformed scores and invalid request IDs in successful ranking responses.
+    // TEST-31: Reject out-of-candidate IDs, malformed scores and invalid request IDs in successful ranking responses.
     /// <summary>Validates the response contract before any ranked dish becomes authorized provenance.</summary>
     [Theory]
     [InlineData("foreign-id")][InlineData("foreign-ignored")][InlineData("missing-scores")][InlineData("score-count")]
@@ -709,7 +902,7 @@ public sealed class AgentToolExecutorTests
         context.Grants.Should().BeEmpty();
     }
 
-    // TEST-08: An empty reco response for ignored candidates returns a notice and an empty grant instead of an error.
+    // TEST-32: An empty reco response for ignored candidates returns a notice and an empty grant instead of an error.
     /// <summary>Accepts an empty reco response when all catalog candidates are ignored.</summary>
     [Fact]
     public async Task ExecuteAsync_AllCandidatesIgnored_ReturnsNoResultsNoticeWithoutError()
@@ -740,7 +933,7 @@ public sealed class AgentToolExecutorTests
         context.Grants.Single().RequestId.Should().BeNull();
     }
 
-    // TEST-09: Empty candidate sets ask for clarification without calling ranking or loosening constraints.
+    // TEST-33: Empty candidate sets ask for clarification without calling ranking or loosening constraints.
     /// <summary>Verifies the no-candidate business boundary.</summary>
     [Fact]
     public async Task ExecuteAsync_NoCandidates_ReturnsClarificationMetadata()
@@ -759,7 +952,7 @@ public sealed class AgentToolExecutorTests
         result.GetProperty("items").GetArrayLength().Should().Be(0); context.Grants.Should().BeEmpty(); reco.VerifyNoOtherCalls();
     }
 
-    // TEST-10: Routing arbitrary dish IDs and reading a roadmap not bound to the conversation return invalid_arguments to the model without
+    // TEST-34: Routing arbitrary dish IDs and reading a roadmap not bound to the conversation return invalid_arguments to the model without
     // any route call or roadmap data, instead of failing the chat turn; covers both tools.
     /// <summary>Keeps ownership and candidate-source restrictions while letting the model recover from a bad read-only tool call.</summary>
     [Fact]
@@ -784,7 +977,7 @@ public sealed class AgentToolExecutorTests
         fixture.Routes.VerifyNoOtherCalls();
     }
 
-    // TEST-11: When every declared meal has no candidate, the search returns the no-candidate notice, records zero coverage and never ranks.
+    // TEST-35: When every declared meal has no candidate, the search returns the no-candidate notice, records zero coverage and never ranks.
     /// <summary>Verifies the per-meal search keeps the no-candidate boundary without calling Recommendation.</summary>
     [Fact]
     public async Task ExecuteAsync_PerMealSearchWithNoCandidates_ReturnsNoticeWithoutRanking()
@@ -814,7 +1007,7 @@ public sealed class AgentToolExecutorTests
         reco.VerifyNoOtherCalls();
     }
 
-    // TEST-12: A per-meal search over-requests ranking for name de-duplication up to MaxRanked while a slot search keeps the model's topK;
+    // TEST-36: A per-meal search over-requests ranking for name de-duplication up to MaxRanked while a slot search keeps the model's topK;
     // covers the reserve depth of 30 above the quota (2 days: 4 per meal x 3 = 12), a MaxRanked cap of 10 and slot scope.
     /// <summary>Checks the requested ranking size so de-duplication has headroom without exceeding the Recommendation contract.</summary>
     [Theory]
@@ -848,7 +1041,7 @@ public sealed class AgentToolExecutorTests
         requested.Should().Equal(expected);
     }
 
-    // TEST-13: A malformed ranking in a per-meal search fails the tool and issues no grant.
+    // TEST-37: A malformed ranking in a per-meal search fails the tool and issues no grant.
     /// <summary>Keeps the reco response contract enforced for every meal-specific ranking call.</summary>
     [Fact]
     public async Task ExecuteAsync_PerMealSearchMalformedRanking_DoesNotIssueGrant()
@@ -870,7 +1063,7 @@ public sealed class AgentToolExecutorTests
         context.Grants.Should().BeEmpty();
     }
 
-    // TEST-14: A dish requested by name keeps every branch with that name so the model can ask which restaurant, instead of de-duplicating.
+    // TEST-38: A dish requested by name keeps every branch with that name so the model can ask which restaurant, instead of de-duplicating.
     /// <summary>Protects named-dish requests from losing branches through name de-duplication.</summary>
     [Fact]
     public async Task ExecuteAsync_NamedDishRequest_KeepsSameNameBranches()
@@ -898,7 +1091,7 @@ public sealed class AgentToolExecutorTests
         context.Grants.Single().DishIds.Should().Equal(1, 2);
     }
 
-    // TEST-14a: A dish picked from the chat's own suggestion by its dishId is that exact dish at that restaurant, never another branch of the same name;
+    // TEST-39: A dish picked from the chat's own suggestion by its dishId is that exact dish at that restaurant, never another branch of the same name;
     // an id of a real catalog dish picked from a catalog search counts too (conversation 14 refused "lẩu gà lá é" picked from such a list), and an id the catalog
     // does not hold goes back to the model. Feedback 2026-11-25: the plan took another "cơm rang" than the one the list showed.
     /// <summary>The name is not searched at all when the dish was picked by id.</summary>
@@ -933,7 +1126,7 @@ public sealed class AgentToolExecutorTests
         filters.Should().NotContain(filter => filter.DishIds.Contains(3 - dishId));
     }
 
-    // TEST-14a2: Two dishes picked from a suggestion with no day or meal ("lập lịch có 2 món trên") each get a meal of their own and are both in the plan;
+    // TEST-40: Two dishes picked from a suggestion with no day or meal ("lập lịch có 2 món trên") each get a meal of their own and are both in the plan;
     // conversation 11 left both out after its two requests were refused as one scope.
     /// <summary>Each picked dish is placed on its own meal and granted there.</summary>
     [Fact]
@@ -962,7 +1155,7 @@ public sealed class AgentToolExecutorTests
         context.Grants.SelectMany(grant => grant.DishIds).Should().Contain(new[] { 126, 127 });
     }
 
-    // TEST-14a3: fromOffered with offeredMeals keeps the suggested dishes to those meals only; every other meal is searched over the whole catalog
+    // TEST-41: fromOffered with offeredMeals keeps the suggested dishes to those meals only; every other meal is searched over the whole catalog
     // (conversation 15: "bữa trưa ngày 1 có món trong danh sách gợi ý, còn lại theo đề xuất của bạn" made the whole trip from the list).
     /// <summary>Day 1 lunch searches only the offered dishes; the other meals search everything.</summary>
     [Fact]
@@ -979,7 +1172,8 @@ public sealed class AgentToolExecutorTests
         var tools = new AgentToolExecutor(fixture.Dishes.Object, fixture.Tags.Object, Mock.Of<IRecommendationService>(), new(), new(fixture.Routes.Object), new(), Mock.Of<IAgentTelemetry>());
 
         // STEP-02: Plan the trip with only day 1 lunch from the offered dishes.
-        await tools.ExecuteAsync(context, Call(Input() with { Province = null, FromOffered = true, OfferedMeals = [new AgentScope(1, "lunch")] }), CancellationToken.None);
+        context.Request.Content = "bữa trưa ngày 1 lấy từ mấy món trên";
+        await tools.ExecuteAsync(context, Call(Input() with { Province = null, FromOffered = true, OfferedQuote = "mấy món trên", OfferedMeals = [new AgentScope(1, "lunch")] }), CancellationToken.None);
 
         // STEP-03: Assert only the day 1 lunch search was limited to the offered dishes.
         filters.Where(filter => filter.DishIds.Count > 0).Should().NotBeEmpty().And.OnlyContain(filter => filter.DishIds.OrderBy(id => id).SequenceEqual(new[] { 126, 127 }));
@@ -987,12 +1181,13 @@ public sealed class AgentToolExecutorTests
         context.Grants.Single(grant => grant.DayNumber == 1 && grant.MealSlot == "lunch").DishIds.Should().OnlyContain(id => id == 126 || id == 127);
     }
 
-    // TEST-14b: A dish the user names for a meal stays a candidate even when the plan already has it at another meal:
+    // TEST-42: A dish the user names for a meal stays a candidate even when the plan already has it at another meal:
     // the no-repeat rule only covers dishes the backend picks itself (conversation 552 ended with no_candidates).
     /// <summary>Grants the named dish for the named meal although the source plan serves it elsewhere.</summary>
     [Fact]
     public async Task ExecuteAsync_NamedDishAlreadyInPlan_StaysCandidate()
     {
+        // STEP-01: Prepare fixture, catalog and context and stub GetCandidateIdsAsync and SearchAsync.
         var fixture = AgentTestData.Validator(Named(1, "Phở"));
         fixture.Dishes.Setup(x => x.GetCandidateIdsAsync(It.IsAny<DishCandidateFilter>(), 2000, It.IsAny<CancellationToken>()))
             .ReturnsAsync((DishCandidateFilter filter, int _, CancellationToken _) => filter.ExcludeDishIds.Contains(1) ? [] : new[] { 1 });
@@ -1003,13 +1198,15 @@ public sealed class AgentToolExecutorTests
         var tools = new AgentToolExecutor(fixture.Dishes.Object, fixture.Tags.Object, Mock.Of<IRecommendationService>(), new(),
             new(fixture.Routes.Object), new(), Mock.Of<IAgentTelemetry>(), catalogSearch: catalog.Object);
 
+        // STEP-02: Run ExecuteAsync and keep result.
         var result = await tools.ExecuteAsync(context, Call(Input() with { Scope = "slot", DayNumber = 2, MealSlot = "dinner" }), CancellationToken.None);
 
+        // STEP-03: Assert the result of result.GetProperty and the result of context.Grants.Single.
         result.GetProperty("items").EnumerateArray().Select(item => item.GetProperty("dishId").GetInt32()).Should().Equal(1);
         context.Grants.Single().DishIds.Should().Equal(1);
     }
 
-    // TEST-15: Caller cancellation during the per-meal candidate query propagates and issues no grant.
+    // TEST-43: Caller cancellation during the per-meal candidate query propagates and issues no grant.
     /// <summary>Verifies the cancellation token reaches the catalog query and is not converted into a tool result.</summary>
     [Fact]
     public async Task ExecuteAsync_CallerCancellation_Propagates()
@@ -1030,7 +1227,7 @@ public sealed class AgentToolExecutorTests
         context.Grants.Should().BeEmpty();
     }
 
-    // TEST-16: A recommendation requested before the budget, duration or province is known returns missing_trip_details, flags the turn,
+    // TEST-44: A recommendation requested before the budget, duration or province is known returns missing_trip_details, flags the turn,
     // keeps the taste the model just accepted and never queries the catalog or reco; covers budget, days and province.
     /// <summary>Ensures missing trip values become a user question instead of a contract failure that turns the chat into HTTP 503.</summary>
     [Theory]
@@ -1067,7 +1264,7 @@ public sealed class AgentToolExecutorTests
         reco.VerifyNoOtherCalls();
     }
 
-    // TEST-18: A per-meal search grants the meal quota to the model and keeps the rest of the ranked distinct names as a reserve grant
+    // TEST-45: A per-meal search grants the meal quota to the model and keeps the rest of the ranked distinct names as a reserve grant
     // for the same position, which is never returned to the model.
     /// <summary>Keeps unused ranked dishes available for backend repeat repair without enlarging the model's payload.</summary>
     [Fact]
@@ -1099,7 +1296,7 @@ public sealed class AgentToolExecutorTests
         result.GetProperty("items").EnumerateArray().Select(item => item.GetProperty("dishId").GetInt32()).Should().Equal(1, 2, 3);
     }
 
-    // TEST-19: A dish with the same name as a dish kept outside the edited slot is not offered again, even at another restaurant.
+    // TEST-46: A dish with the same name as a dish kept outside the edited slot is not offered again, even at another restaurant.
     /// <summary>Prevents "món khác" from returning the same dish name from a different restaurant.</summary>
     [Fact]
     public async Task ExecuteAsync_EditedSlot_ExcludesSameNameAtOtherRestaurant()
@@ -1120,7 +1317,7 @@ public sealed class AgentToolExecutorTests
         context.Grants.Single().DishIds.Should().Equal(4);
     }
 
-    // TEST-20: Malformed recommendation arguments from the model come back as invalid_arguments with the reason, without ranking or failing
+    // TEST-47: Malformed recommendation arguments from the model come back as invalid_arguments with the reason, without ranking or failing
     // the turn; covers topK 0 and 2001, missing day, missing meal, another province, radius, fractional price, a negative
     // excluded ID, an unknown tag and a day beyond the trip.
     /// <summary>Lets the model correct a bad tool call within the turn instead of turning the chat into HTTP 503 or 409.</summary>
@@ -1159,7 +1356,7 @@ public sealed class AgentToolExecutorTests
         telemetry.Verify(x => x.Record("tool_argument_error", 7, It.IsAny<long?>(), It.IsAny<long?>(), It.IsAny<object?>()), Times.Once);
     }
 
-    // TEST-21: An exact search_catalog match is kept only as an answer fact, never as a notice that replaces a clarification, while an
+    // TEST-48: An exact search_catalog match is kept only as an answer fact, never as a notice that replaces a clarification, while an
     // unfound name becomes both the turn notice and the catalog notice; covers a found and an unfound restaurant.
     /// <summary>Stops "Mình tìm thấy đúng món/quán bạn hỏi trên ANGI." from being sent as the reply to an unrelated question.</summary>
     [Theory]
@@ -1197,7 +1394,7 @@ public sealed class AgentToolExecutorTests
         }
     }
 
-    // TEST-21b: A branch whose name is longer than the name the user gave resolves once the user was asked to choose for that name;
+    // TEST-49: A branch whose name is longer than the name the user gave resolves once the user was asked to choose for that name;
     // covers no ID, a listed ID after the question, a listed ID the model picked before any question, and an unlisted ID.
     /// <summary>Fixes the loop where "Cháo Súp Linh Hoa" kept asking which branch (Round 2) without letting the model pick a branch unasked (Round 3, AG-22).</summary>
     [Theory]
@@ -1229,7 +1426,7 @@ public sealed class AgentToolExecutorTests
         else context.AmbiguousNames.Should().Contain(AgentScopedPlanning.Normalize("Cháo Linh")!);
     }
 
-    // TEST-22: A named dish without a meal is placed on one fitting meal before ranking, so other meals keep their own candidates.
+    // TEST-50: A named dish without a meal is placed on one fitting meal before ranking, so other meals keep their own candidates.
     /// <summary>Fixes "phải có món X" filtering every meal to X and ending in "no candidates for breakfast".</summary>
     [Fact]
     public async Task ExecuteAsync_NamedDishWithoutMeal_IsPlacedOnOneMeal()
@@ -1256,7 +1453,7 @@ public sealed class AgentToolExecutorTests
         context.PlacedRequests.Should().Equal(new AgentMealRequest(1, "lunch", "Phở", null, []));
     }
 
-    // TEST-57a: Conversation 596: a budget sent without the user's words goes back asking for those words, with no "keep the old value" way out;
+    // TEST-51: Conversation 596: a budget sent without the user's words goes back asking for those words, with no "keep the old value" way out;
     // a quote the user wrote earlier in any wording ("8 lít") is accepted, since the backend only checks the user really wrote it.
     /// <summary>The refusal asks for the quote; slang copied from an earlier message passes.</summary>
     [Theory]
@@ -1264,6 +1461,7 @@ public sealed class AgentToolExecutorTests
     [InlineData("8 lít", "ranked")]
     public async Task ExecuteAsync_BudgetQuote_AsksForUserWordsOrAcceptsEarlierSlang(string? quote, string outcome)
     {
+        // STEP-01: Prepare fixture, context and tools and stub GetCandidateIdsAsync.
         var fixture = AgentTestData.Validator(AgentTestData.Dish(221));
         fixture.Dishes.Setup(x => x.GetCandidateIdsAsync(It.IsAny<DishCandidateFilter>(), It.IsAny<int>(), It.IsAny<CancellationToken>())).ReturnsAsync(new[] { 221 });
         var context = AgentTestData.Context();
@@ -1271,8 +1469,10 @@ public sealed class AgentToolExecutorTests
         context.Request.Content = "ok";
         var tools = new AgentToolExecutor(fixture.Dishes.Object, fixture.Tags.Object, Mock.Of<IRecommendationService>(), new(), new(fixture.Routes.Object), new(), Mock.Of<IAgentTelemetry>());
 
+        // STEP-02: Run ExecuteAsync and keep result.
         var result = await tools.ExecuteAsync(context, Call(Input() with { State = context.State with { BudgetAmount = 800000, BudgetQuote = quote } }), CancellationToken.None);
 
+        // STEP-03: Assert the outcome in each case.
         if (outcome == "invalid_arguments")
         {
             result.GetProperty("status").GetString().Should().Be(outcome);
@@ -1281,7 +1481,7 @@ public sealed class AgentToolExecutorTests
         else result.TryGetProperty("status", out var status).Should().BeFalse(status.ToString());
     }
 
-    // TEST-57b: Conversation 597: "dựa vào các món like nhiều nhất" meant an earlier list, not the latest one. offeredListIds limits the candidates to
+    // TEST-52: Conversation 597: "dựa vào các món like nhiều nhất" meant an earlier list, not the latest one. offeredListIds limits the candidates to
     // the named lists (several are merged), no id means the latest list, and an id the state never stored goes back to the model.
     /// <summary>Covers one earlier list, two lists merged, the latest by default and an unknown id.</summary>
     [Theory]
@@ -1291,6 +1491,7 @@ public sealed class AgentToolExecutorTests
     [InlineData(new[] { 9 }, new int[0], "invalid_arguments")]
     public async Task ExecuteAsync_OfferedListIds_LimitToNamedLists(int[] listIds, int[] expected, string outcome)
     {
+        // STEP-01: Prepare fixture, limits and context and stub GetCandidateIdsAsync.
         var fixture = AgentTestData.Validator(Named(1, "Phở"), Named(2, "Bún"));
         var limits = new List<int[]>();
         fixture.Dishes.Setup(x => x.GetCandidateIdsAsync(It.IsAny<DishCandidateFilter>(), It.IsAny<int>(), It.IsAny<CancellationToken>()))
@@ -1301,13 +1502,16 @@ public sealed class AgentToolExecutorTests
             OfferedLists = [new(1, new AgentLastSuggestion(SortBy: "likes"), [pho]), new(2, new AgentLastSuggestion("dinner"), [bun])] };
         var tools = new AgentToolExecutor(fixture.Dishes.Object, fixture.Tags.Object, Mock.Of<IRecommendationService>(), new(), new(fixture.Routes.Object), new(), Mock.Of<IAgentTelemetry>());
 
-        var result = await tools.ExecuteAsync(context, Call(Input() with { FromOffered = true, OfferedListIds = listIds }), CancellationToken.None);
+        // STEP-02: Run ExecuteAsync and keep result.
+        context.Request.Content = "lập lịch từ mấy món trên";
+        var result = await tools.ExecuteAsync(context, Call(Input() with { FromOffered = true, OfferedQuote = "mấy món trên", OfferedListIds = listIds }), CancellationToken.None);
 
+        // STEP-03: Assert the outcome in each case.
         if (outcome == "invalid_arguments") { result.GetProperty("status").GetString().Should().Be(outcome); limits.Should().BeEmpty(); return; }
         limits[0].Should().BeEquivalentTo(expected);
     }
 
-    // TEST-57: fromOffered ranks only the suggested dishes that fit, and a meal they cannot fill is ranked over the whole catalog with a warning; without it the catalog is used.
+    // TEST-53: fromOffered ranks only the suggested dishes that fit, and a meal they cannot fill is ranked over the whole catalog with a warning; without it the catalog is used.
     /// <summary>"Dựa vào các món trên hãy lập lịch" limits the candidates to the suggestion instead of pinning each dish to a meal (conversations 568 and 570).</summary>
     [Theory]
     [InlineData(true, 1)]
@@ -1330,7 +1534,8 @@ public sealed class AgentToolExecutorTests
             new(fixture.Routes.Object), new(), Mock.Of<IAgentTelemetry>());
 
         // STEP-02: Run tools.ExecuteAsync with context.
-        var result = await tools.ExecuteAsync(context, Call(Input() with { FromOffered = fromOffered }), CancellationToken.None);
+        context.Request.Content = "lập lịch từ mấy món trên";
+        var result = await tools.ExecuteAsync(context, Call(Input() with { FromOffered = fromOffered, OfferedQuote = fromOffered ? "mấy món trên" : null }), CancellationToken.None);
 
         // STEP-03: Assert the first search was limited to the suggestion only with fromOffered, and a meal of three days fell back to the catalog with a warning.
         limits[0].Should().Equal(fromOffered ? [1] : Array.Empty<int>());
@@ -1339,7 +1544,7 @@ public sealed class AgentToolExecutorTests
         if (warned) limits[^1].Should().BeEmpty();
     }
 
-    // TEST-59: A day that declares only lunch reads lunch's request, so a dish the user named for it filters the search.
+    // TEST-54: A day that declares only lunch reads lunch's request, so a dish the user named for it filters the search.
     /// <summary>The scope of a whole day used to read breakfast's request first, and a dish named for lunch on a lunch-only trip was ignored.</summary>
     [Fact]
     public async Task ExecuteAsync_LunchOnlyDay_ReadsLunchRequest()
@@ -1364,7 +1569,7 @@ public sealed class AgentToolExecutorTests
         limits.Should().Contain(ids => ids.SequenceEqual(new[] { 1 }));
     }
 
-    // TEST-23: A request already on a meal stays on it, whatever the wording and whatever meal the restaurant usually serves.
+    // TEST-55: A request already on a meal stays on it, whatever the wording and whatever meal the restaurant usually serves.
     /// <summary>The backend no longer moves a placed request by reading the user's wording (user decision 2026-11-11: a named dish goes on the meal it was put on).</summary>
     [Theory]
     [InlineData("đổi sang quán Lẩu Bò", "lunch")]
@@ -1392,7 +1597,7 @@ public sealed class AgentToolExecutorTests
         context.State.MealRequests.Single().MealSlot.Should().Be(expected);
     }
 
-    // TEST-24: An unresolved name keeps its wide request so the ranking step reports it as a catalog question.
+    // TEST-56: An unresolved name keeps its wide request so the ranking step reports it as a catalog question.
     /// <summary>Ensures placement never hides a dish the catalog does not have.</summary>
     [Fact]
     public async Task ExecuteAsync_UnknownNamedDish_StaysUnplacedAndAsks()
@@ -1417,7 +1622,7 @@ public sealed class AgentToolExecutorTests
         context.ToolNotice.Should().Contain("Phở Sao Hỏa");
     }
 
-    // TEST-25: Pointing words are refused as a catalog name before any lookup and never become a "not found" notice.
+    // TEST-57: Pointing words are refused as a catalog name before any lookup and never become a "not found" notice.
     /// <summary>Stops "cái này" from producing a false claim that the dish is not in the catalog.</summary>
     [Fact]
     public async Task ExecuteAsync_SearchPointingWords_ReturnsArgumentErrorWithoutLookup()
@@ -1442,7 +1647,7 @@ public sealed class AgentToolExecutorTests
         catalog.VerifyNoOtherCalls();
     }
 
-    // TEST-26: Dishes the user replaced earlier are not ranked again; when they are the only candidates they are still offered.
+    // TEST-58: Dishes the user replaced earlier are not ranked again; when they are the only candidates they are still offered.
     /// <summary>Prevents repeated "món khác" from cycling back while never leaving a meal without candidates.</summary>
     [Theory]
     [InlineData(new[] { "Bún" }, new[] { 1 })]
@@ -1466,7 +1671,7 @@ public sealed class AgentToolExecutorTests
         result.GetProperty("items").EnumerateArray().Select(item => item.GetProperty("dishId").GetInt32()).Should().Equal(expected);
     }
 
-    // TEST-27: One full search splits days with different places, each searched around its own place, while a day without one searches the whole province and keeps its own grant.
+    // TEST-59: One full search splits days with different places, each searched around its own place, while a day without one searches the whole province and keeps its own grant.
     /// <summary>Ensures the model needs one call for the whole itinerary and that candidates of one day never authorize another.</summary>
     [Fact]
     public async Task ExecuteAsync_ItineraryDays_SearchEachDayAroundItsPlace()
@@ -1493,7 +1698,7 @@ public sealed class AgentToolExecutorTests
         result.GetProperty("scopedResults").GetArrayLength().Should().Be(3);
     }
 
-    // TEST-28: A place the itinerary holds is refused as a catalog name before any lookup, so the reply never claims it is "not found"; other names are still searched.
+    // TEST-60: A place the itinerary holds is refused as a catalog name before any lookup, so the reply never claims it is "not found"; other names are still searched.
     /// <summary>Stops the failure of the reported conversation, where "Hoàn Kiếm" was searched as a restaurant name.</summary>
     [Fact]
     public async Task ExecuteAsync_SearchItineraryPlace_ReturnsArgumentErrorWithoutLookup()
@@ -1519,7 +1724,7 @@ public sealed class AgentToolExecutorTests
         catalog.VerifyNoOtherCalls();
     }
 
-    // TEST-29: A named place offers the nearer of two dishes with nearly equal scores first, asks reco for the deep list, and keeps a clearly better taste on top; covers a day of the itinerary and a whole-trip area.
+    // TEST-61: A named place offers the nearer of two dishes with nearly equal scores first, asks reco for the deep list, and keeps a clearly better taste on top; covers a day of the itinerary and a whole-trip area.
     /// <summary>Ensures the near-first rule reaches the model's list and the grant order the backend repairs from.</summary>
     [Theory]
     [InlineData("day")]
@@ -1543,7 +1748,7 @@ public sealed class AgentToolExecutorTests
         reco.Verify(x => x.RecommendConversationAsync(3, It.IsAny<IReadOnlyList<int>>(), new AgentLimits().MaxRanked, It.IsAny<RecommendationVector>(), It.IsAny<CancellationToken>()), Times.Once);
     }
 
-    // TEST-30: Every case already handled keeps reco's order and depth; covers the whole province, GPS, a pinned map origin and a label that no longer matches the origin.
+    // TEST-62: Every case already handled keeps reco's order and depth; covers the whole province, GPS, a pinned map origin and a label that no longer matches the origin.
     /// <summary>Guards the user's rule that this new case must not change what the system already does.</summary>
     [Theory]
     [InlineData("province")]
@@ -1572,7 +1777,7 @@ public sealed class AgentToolExecutorTests
         reco.Verify(x => x.RecommendConversationAsync(3, It.IsAny<IReadOnlyList<int>>(), 30, It.IsAny<RecommendationVector>(), It.IsAny<CancellationToken>()), Times.Once);
     }
 
-    // TEST-31: A rating fallback has no taste score to compare, so a named place keeps its order.
+    // TEST-63: A rating fallback has no taste score to compare, so a named place keeps its order.
     /// <summary>Ensures distance never replaces the rating order when reco did not rank the dishes.</summary>
     [Fact]
     public async Task ExecuteAsync_NamedPlaceWithRatingFallback_KeepsOrder()
@@ -1588,7 +1793,7 @@ public sealed class AgentToolExecutorTests
         result.GetProperty("items").EnumerateArray().Select(item => item.GetProperty("dishId").GetInt32()).Should().Equal(1, 2, 3);
     }
 
-    // TEST-32: A named place sends reco the nearest branch of a dish; without one the first-rated branch stays, as before.
+    // TEST-64: A named place sends reco the nearest branch of a dish; without one the first-rated branch stays, as before.
     /// <summary>Ensures the same dish is offered close to the user only in the new case.</summary>
     [Theory]
     [InlineData(true, 2)]
@@ -1614,7 +1819,7 @@ public sealed class AgentToolExecutorTests
         result.GetProperty("items").EnumerateArray().Single().GetProperty("dishId").GetInt32().Should().Be(expected);
     }
 
-    // TEST-33: A meal with no dish in its named place searches further step by step, stops at the first step with a dish and records it; the day's other meals keep their radius.
+    // TEST-65: A meal with no dish in its named place searches further step by step, stops at the first step with a dish and records it; the day's other meals keep their radius.
     /// <summary>Implements the chosen rule: only the empty meal widens, with no question and no extra model call.</summary>
     [Fact]
     public async Task ExecuteAsync_MealWithoutDishInNamedPlace_WidensOnlyThatMeal()
@@ -1634,7 +1839,7 @@ public sealed class AgentToolExecutorTests
         result.GetProperty("mealCoverage").EnumerateArray().Should().OnlyContain(meal => meal.GetProperty("availableCount").GetInt32() > 0);
     }
 
-    // TEST-34: The same search keeps the old behaviour everywhere else; covers the whole province, GPS and a map origin.
+    // TEST-66: The same search keeps the old behaviour everywhere else; covers the whole province, GPS and a map origin.
     /// <summary>Guards the user's rule that the new case must not change meals already handled: they report a gap instead of widening.</summary>
     [Theory]
     [InlineData("province")]
@@ -1660,7 +1865,7 @@ public sealed class AgentToolExecutorTests
         context.State.WidenedMeals.Should().BeNull();
     }
 
-    // TEST-35: With nothing even at the largest radius the meal is reported as a real gap, and no wider radius is recorded.
+    // TEST-67: With nothing even at the largest radius the meal is reported as a real gap, and no wider radius is recorded.
     /// <summary>Ensures widening has an end, and that the existing coverage question still covers the last case.</summary>
     [Fact]
     public async Task ExecuteAsync_NoDishAtLargestRadius_ReportsGap()
@@ -1678,7 +1883,7 @@ public sealed class AgentToolExecutorTests
         context.MealCoverage.Single().AvailableCount.Should().Be(0);
     }
 
-    // TEST-36: A later search that finds dishes inside the radius drops the recorded widening, and only for that meal.
+    // TEST-68: A later search that finds dishes inside the radius drops the recorded widening, and only for that meal.
     /// <summary>Ensures a stale wider radius cannot keep allowing far dishes once nearer ones exist.</summary>
     [Fact]
     public async Task ExecuteAsync_DishesBackInRadius_ClearsThatMealsWidening()
@@ -1695,7 +1900,7 @@ public sealed class AgentToolExecutorTests
         context.State.WidenedMeals.Should().Equal(new AgentWidenedMeal(1, "dinner", 12m));
     }
 
-    // TEST-37: A dish requested by name is not searched further out, because a wider circle cannot make a different dish the one the user asked for.
+    // TEST-69: A dish requested by name is not searched further out, because a wider circle cannot make a different dish the one the user asked for.
     /// <summary>Keeps the existing "thiếu món" answer for named dishes inside a named place.</summary>
     [Fact]
     public async Task ExecuteAsync_NamedDishMissingInPlace_DoesNotWiden()
@@ -1748,7 +1953,8 @@ public sealed class AgentToolExecutorTests
         reco.Setup(x => x.RecommendConversationAsync(3, It.IsAny<IReadOnlyList<int>>(), It.IsAny<int>(), It.IsAny<RecommendationVector>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(new RecommendationResult(Guid.NewGuid(), [1, 2, 3], [], [.9, .87, .6], "conversation"));
         var context = AgentTestData.Context();
-        context.State = context.State with { Preferences = new() { Initialized = true } };
+        // A taste profile, so the plan follows the taste ranking and its scores (a plan with no taste takes the most liked dishes instead).
+        context.State = context.State with { Preferences = new() { Initialized = true, BaselineVector = [0, 0, 0, 0, 0, 0.8, 0, 0, 0, 0, 0, 0] } };
         var tools = new AgentToolExecutor(fixture.Dishes.Object, fixture.Tags.Object, reco.Object, new(), new(fixture.Routes.Object), new(), Mock.Of<IAgentTelemetry>());
         return (tools, reco, context);
     }
@@ -1761,7 +1967,7 @@ public sealed class AgentToolExecutorTests
         return dish;
     }
 
-    // TEST-38: A level other than the default that the user never stated is refused before any catalog read or ranking and leaves the state unchanged; covers no quote, a quote nobody wrote and a quote naming only the taste.
+    // TEST-70: A level other than the default that the user never stated is refused before any catalog read or ranking and leaves the state unchanged; covers no quote, a quote nobody wrote and a quote naming only the taste.
     /// <summary>Conversation 10 got a level the model invented; the model is told to quote the user and use the default level, never to ask.</summary>
     [Theory]
     [InlineData(null)]
@@ -1789,7 +1995,7 @@ public sealed class AgentToolExecutorTests
         fixture.Dishes.Verify(x => x.GetCandidateIdsAsync(It.IsAny<DishCandidateFilter>(), It.IsAny<int>(), It.IsAny<CancellationToken>()), Times.Never);
     }
 
-    // TEST-58: A taste the user wrote with no level is ranked at the default moderate level instead of being refused; covers liking wording and a bare taste.
+    // TEST-71: A taste the user wrote with no level is ranked at the default moderate level instead of being refused; covers liking wording and a bare taste.
     /// <summary>Conversation 568 asked "cay nhẹ, vừa, nhiều hay rất nhiều, cả chuyến hay một bữa?" after "ưu tiên đồ cay" (user decision 2026-11-12: plan instead).</summary>
     [Theory]
     [InlineData("ưu tiên đồ cay")]
@@ -1812,7 +2018,7 @@ public sealed class AgentToolExecutorTests
         context.State.TasteTargets.Should().ContainSingle(x => x.Dimension == "spicy" && x.Target == ANGI.Application.Services.Agent.Constraints.AgentConstraintGuard.DefaultTasteLevel);
     }
 
-    // TEST-39: An unknown taste dimension is refused by the strict schema before any catalog read or ranking.
+    // TEST-72: An unknown taste dimension is refused by the strict schema before any catalog read or ranking.
     /// <summary>Stops a made-up dimension from reaching the vector, where it has no position.</summary>
     [Fact]
     public async Task ExecuteAsync_SuggestDishUnknownDimension_IsRefused()
@@ -1832,7 +2038,7 @@ public sealed class AgentToolExecutorTests
         fixture.Dishes.Verify(x => x.GetCandidateIdsAsync(It.IsAny<DishCandidateFilter>(), It.IsAny<int>(), It.IsAny<CancellationToken>()), Times.Never);
     }
 
-    // TEST-40: A price ceiling written in thousands goes back to the model before any catalog read; covers a suggestion and a recommendation.
+    // TEST-73: A price ceiling written in thousands goes back to the model before any catalog read; covers a suggestion and a recommendation.
     /// <summary>Run as given, "50" for 50k filters out every dish and the user is told nothing fits.</summary>
     [Theory]
     [InlineData("suggest_dish")]
@@ -1857,7 +2063,7 @@ public sealed class AgentToolExecutorTests
         fixture.Dishes.Verify(x => x.GetCandidateIdsAsync(It.IsAny<DishCandidateFilter>(), It.IsAny<int>(), It.IsAny<CancellationToken>()), Times.Never);
     }
 
-    // TEST-41: A relaxed condition the model sends with get_recommendation is applied at once, with nothing staged and no exception that would turn into a fixed backend reply (conversation 223).
+    // TEST-74: A relaxed condition the model sends with get_recommendation is applied at once, with nothing staged and no exception that would turn into a fixed backend reply (conversation 223).
     /// <summary>Keeps the tool path in line with the model's own state, which is applied as written.</summary>
     [Fact]
     public async Task ExecuteAsync_RelaxedStateInRecommendation_IsAppliedWithoutStaging()
@@ -1876,7 +2082,7 @@ public sealed class AgentToolExecutorTests
         context.State.ExcludeTagIds.Should().BeEmpty(); context.State.PendingStateChange.Should().BeNull();
     }
 
-    // TEST-42: A suggestion counts as personalized only when the user has a taste profile and reco confirms ranking with it; covers a real vector, an empty profile, a zero vector, a rating fallback and an unavailable profile.
+    // TEST-75: A suggestion counts as personalized only when the user has a taste profile and reco confirms ranking with it; covers a real vector, an empty profile, a zero vector, a rating fallback and an unavailable profile.
     /// <summary>The model may only say "theo khẩu vị của bạn" when that is what actually happened.</summary>
     [Theory]
     [InlineData("vector", "conversation", true)]
@@ -1912,7 +2118,7 @@ public sealed class AgentToolExecutorTests
         context.DishSuggestion!.Personalized.Should().Be(personalized);
     }
 
-    // TEST-43: With no dish found the tool says so to the model, carries no dish and keeps the fixed line for a failed wording; the ranking service is not asked.
+    // TEST-76: With no dish found the tool says so to the model, carries no dish and keeps the fixed line for a failed wording; the ranking service is not asked.
     /// <summary>Tells the model there is nothing to word, instead of letting it make something up.</summary>
     [Fact]
     public async Task ExecuteAsync_SuggestDishNothingFound_ReportsNothingFound()
@@ -1936,7 +2142,7 @@ public sealed class AgentToolExecutorTests
         reco.Verify(x => x.RecommendConversationAsync(It.IsAny<int>(), It.IsAny<IReadOnlyList<int>>(), It.IsAny<int>(), It.IsAny<RecommendationVector>(), It.IsAny<CancellationToken>()), Times.Never);
     }
 
-    // TEST-44: A place named for a suggestion narrows the search around it inside its province, and the reply is told where it searched.
+    // TEST-77: A place named for a suggestion narrows the search around it inside its province, and the reply is told where it searched.
     /// <summary>Conversation 158 kept suggesting Hai Bà Trưng and Hà Đông to someone who said they live in Cầu Giấy, because the tool could not take a place.</summary>
     [Fact]
     public async Task ExecuteAsync_SuggestDishWithArea_SearchesAroundIt()
@@ -1960,7 +2166,7 @@ public sealed class AgentToolExecutorTests
         context.DishSuggestion.FixedReply.Should().Contain("quanh Cầu Giấy");
     }
 
-    // TEST-45: A place that cannot be located searches nothing and is reported, so no dish of the trip's earlier area or of anywhere comes back as if it were
+    // TEST-78: A place that cannot be located searches nothing and is reported, so no dish of the trip's earlier area or of anywhere comes back as if it were
     // there (feedback 2026-11-25); a province is no place to search around, so it searches the province as before.
     /// <summary>The user is asked for the place another way instead of getting dishes from somewhere else.</summary>
     [Theory]
@@ -1986,7 +2192,7 @@ public sealed class AgentToolExecutorTests
         context.DishSuggestion.Dishes.Should().BeEmpty();
     }
 
-    // TEST-46: A dish tagged for one meal says so when the user named no meal, and stays quiet when they named one.
+    // TEST-79: A dish tagged for one meal says so when the user named no meal, and stays quiet when they named one.
     /// <summary>Conversation 158 offered a breakfast-only dish without saying so, and the user replied that they wanted lunch.</summary>
     [Theory]
     [InlineData(null, "bữa sáng")]
@@ -2009,7 +2215,7 @@ public sealed class AgentToolExecutorTests
         context.DishSuggestion!.Dishes[0].Meals.Should().Be(meals);
     }
 
-    // TEST-46b: "Right now" searches restaurants open at the Vietnam time of today and the meal that time falls in, unless the user named a meal.
+    // TEST-80: "Right now" searches restaurants open at the Vietnam time of today and the meal that time falls in, unless the user named a meal.
     /// <summary>User decision 2026-11-16: the model only flags now; the backend reads the time, so 23:05 on a Monday is late night, open at 23:05 on day 1.</summary>
     // A dish the user named keeps no meal of the time (conversation 640: cà phê at 22:36 was dropped as not late night); open now still applies.
     [Theory]
@@ -2043,7 +2249,7 @@ public sealed class AgentToolExecutorTests
         context.Suggested!.Now.Should().BeTrue();
     }
 
-    // TEST-46c: A dish name the catalog does not hold returns near names for the model to choose from, and the suggestion is not final yet.
+    // TEST-81: A dish name the catalog does not hold returns near names for the model to choose from, and the suggestion is not final yet.
     /// <summary>User decision 2026-11-16: "cà phê sữa đá" lists Cà Phê Nâu Đá; a name the model makes up is refused; a chosen name searches that dish's ids.</summary>
     [Fact]
     public async Task ExecuteAsync_SuggestDishMissingName_ReturnsNearNamesThenSearchesChosen()
@@ -2087,7 +2293,7 @@ public sealed class AgentToolExecutorTests
         public override DateTimeOffset GetUtcNow() => now;
     }
 
-    // TEST-47: locate_places stores what it found on the state, grows the trip for a later day, keeps the user's note for the next question and never takes coordinates from the model.
+    // TEST-82: locate_places stores what it found on the state, grows the trip for a later day, keeps the user's note for the next question and never takes coordinates from the model.
     /// <summary>The model reads the itinerary; where each place is stays the backend's.</summary>
     [Fact]
     public async Task ExecuteAsync_LocatePlaces_StoresDaysAndNote()
@@ -2109,7 +2315,7 @@ public sealed class AgentToolExecutorTests
         result.GetProperty("dayAreas")[0].GetProperty("label").GetString().Should().Be("Cầu Giấy", "the model tells the user from these facts");
     }
 
-    // TEST-48: A whole-trip area becomes the search circle; a name nowhere on ANGI is reported as not found and changes nothing.
+    // TEST-83: A whole-trip area becomes the search circle; a name nowhere on ANGI is reported as not found and changes nothing.
     /// <summary>"Cầu Giấy" for the whole trip and a place outside the data take different paths.</summary>
     [Theory]
     [InlineData("Cầu Giấy", "located")]
@@ -2130,7 +2336,50 @@ public sealed class AgentToolExecutorTests
         context.State.Province.Should().Be(status == "located" ? "Hà Nội" : null);
     }
 
-    // TEST-49: Arguments outside the contract go back to the model without changing anything; covers nothing named, no days, a day out of range on each side and a name too long.
+    // TEST-84: A province ANGI has no restaurant in, the only place named ("lập lịch food tour Hưng Yên", conversation 191), changes nothing and is reported
+    // as province_without_data, so no plan is drafted in another province this turn.
+    /// <summary>Applied, every day became "not found" and the model redrew the Hà Nội plan.</summary>
+    [Fact]
+    public async Task ExecuteAsync_LocatePlacesProvinceWithoutData_ChangesNothing()
+    {
+        // STEP-01: Prepare fixture, context and before.
+        var fixture = AgentTestData.Validator();
+        var context = AgentTestData.Context();
+        context.State = new AgentState { Province = "Hà Nội", NumDays = 3 };
+        var before = context.State;
+        var call = new AgentToolCall("l", "locate_places", JsonSerializer.SerializeToElement(new AgentLocateInput("Hưng Yên", [], "province", null), AgentJson.Options));
+
+        // STEP-02: Run ExecuteAsync and keep result.
+        var result = await PlaceTools(fixture.Dishes.Object, fixture.Tags.Object, fixture.Routes.Object).ExecuteAsync(context, call, CancellationToken.None);
+
+        // STEP-03: Assert the result of result.GetProperty, context.NoDataPlaces and context.State.
+        result.GetProperty("status").GetString().Should().Be("province_without_data");
+        context.NoDataPlaces.Should().Equal("Hưng Yên");
+        context.State.Should().BeSameAs(before);
+    }
+
+    // TEST-85: get_recommendation for a province ANGI has no restaurant in (measured 2026-12-03: the model sent "Tỉnh Hưng Yên", was told to send
+    // province=null and rebuilt the Hà Nội plan) ranks nothing and reports province_without_data; a catalog province spelled otherwise is still the trip's.
+    /// <summary>A province without data ranks nothing and reports province_without_data instead of the trip's plan.</summary>
+    [Fact]
+    public async Task ExecuteAsync_RecommendationProvinceWithoutData_RanksNothing()
+    {
+        // STEP-01: Prepare fixture, context and tools.
+        var fixture = AgentTestData.Validator();
+        var context = AgentTestData.Context();
+        context.State = new AgentState { Province = "Hà Nội", NumDays = 3 };
+        var tools = PlaceTools(fixture.Dishes.Object, fixture.Tags.Object, fixture.Routes.Object);
+
+        // STEP-02: Run ExecuteAsync and keep result.
+        var result = await tools.ExecuteAsync(context, Call(Input() with { Province = "Tỉnh Hưng Yên" }), CancellationToken.None);
+
+        // STEP-03: Assert the result of result.GetProperty, context.NoDataPlaces and context.Grants.
+        result.GetProperty("status").GetString().Should().Be("province_without_data");
+        context.NoDataPlaces.Should().Equal("Tỉnh Hưng Yên");
+        context.Grants.Should().BeEmpty();
+    }
+
+    // TEST-86: Arguments outside the contract go back to the model without changing anything; covers nothing named, no days, a day out of range on each side and a name too long.
     /// <summary>Bad arguments are the model's to fix, and must not fail the turn.</summary>
     [Theory]
     [InlineData("empty")]
@@ -2161,7 +2410,7 @@ public sealed class AgentToolExecutorTests
         context.State.DayAreas.Should().BeNull();
     }
 
-    // TEST-49f: A province the model read as one that ANGI has no restaurant in is its own status, not "place not found", searches nothing, and the place is not
+    // TEST-87: A province the model read as one that ANGI has no restaurant in is its own status, not "place not found", searches nothing, and the place is not
     // kept in the suggestion's conditions, so the next request does not carry it (conversation 10: "Hưng Yên" came back on "tìm giúp tôi").
     /// <summary>Hà Nam and Hưng Yên were answered "chưa xác định được", then stuck to later requests.</summary>
     [Theory]
@@ -2188,7 +2437,7 @@ public sealed class AgentToolExecutorTests
         context.Suggested.NameQuery.Should().Be("phở");
     }
 
-    // TEST-49g: A suggestion around a located place gives the trip its province; a province outside the catalog sent as the province is "no data", not a search.
+    // TEST-88: A suggestion around a located place gives the trip its province; a province outside the catalog sent as the province is "no data", not a search.
     /// <summary>Replay of conversation 10 asked the province three times after "nội thành Hà Nội", and answered bare "Hưng Yên" with "không tìm thấy món".</summary>
     [Fact]
     public async Task ExecuteAsync_SuggestionProvince_IsKeptOrToldWithoutData()
@@ -2210,7 +2459,7 @@ public sealed class AgentToolExecutorTests
         result.GetProperty("status").GetString().Should().Be("province_without_data");
     }
 
-    // TEST-49e: Around a named place with nothing that fits, the suggestion reaches further step by step, never past WideRadiusKm, and says how far it went;
+    // TEST-89: Around a named place with nothing that fits, the suggestion reaches further step by step, never past WideRadiusKm, and says how far it went;
     // a sparse place starts at WideRadiusKm instead of the 50 km it needs for 20 restaurants (feedback 2026-11-25: "buffet ở Xã Đàn", Sóc Sơn).
     /// <summary>Dishes from 30 km away were shown as "quanh" a place before.</summary>
     [Theory]
@@ -2252,7 +2501,7 @@ public sealed class AgentToolExecutorTests
         }
     }
 
-    // TEST-49b: A whole-trip zone stores all its circles and leaves the wording to the model; a zone with no place found keeps the province it named.
+    // TEST-90: A whole-trip zone stores all its circles and leaves the wording to the model; a zone with no place found keeps the province it named.
     /// <summary>"Nội đô Hà Nội" read as several places searches all of them; when none is found the trip still knows it is in Hà Nội.</summary>
     [Theory]
     [InlineData(new[] { "Cầu Giấy", "Hoàn Kiếm" }, "located")]
@@ -2277,7 +2526,7 @@ public sealed class AgentToolExecutorTests
         context.State.OriginMode.Should().Be(status == "located" ? "pinned" : "none");
     }
 
-    // TEST-49c: A suggestion around a zone searches every located place of it and reports them for the reply.
+    // TEST-91: A suggestion around a zone searches every located place of it and reports them for the reply.
     /// <summary>The model listed the places of the zone; the filter holds one circle per place.</summary>
     [Fact]
     public async Task ExecuteAsync_SuggestDishInZone_SearchesEveryPlace()
@@ -2300,7 +2549,7 @@ public sealed class AgentToolExecutorTests
         (context.DishSuggestion!.Dishes.Single().Address ?? "").Should().NotContain("cách", "a distance from a zone means nothing to the user");
     }
 
-    // TEST-49d: A zone sent with no places goes back to the model to list them, for a suggestion and for a trip, and changes nothing.
+    // TEST-92: A zone sent with no places goes back to the model to list them, for a suggestion and for a trip, and changes nothing.
     /// <summary>On the real model "nội đô Hà Nội" came as kind=zone with areaParts=[], which searched nowhere and said it could not find the place.</summary>
     [Theory]
     [InlineData("suggest_dish")]
@@ -2372,7 +2621,7 @@ public sealed class AgentToolExecutorTests
 
     private static readonly NearbyArea Center = new(21.03m, 105.85m, 5m);
 
-    // TEST-50: Inside one band the nearer dish comes first; a dish clearly better on taste stays ahead however far it is.
+    // TEST-93: Inside one band the nearer dish comes first; a dish clearly better on taste stays ahead however far it is.
     /// <summary>Ensures the rule the user chose: a near dish only overtakes a dish of about the same taste.</summary>
     [Fact]
     public void OrderNearby_NearlyEqualScores_NearerFirst_ClearlyBetterTasteStaysAhead()
@@ -2388,7 +2637,7 @@ public sealed class AgentToolExecutorTests
         ordered.Select(dish => dish.Id).Should().Equal(2, 1, 3);
     }
 
-    // TEST-51: The band edge: exactly under the limit shares a band with the best dish, at the limit starts the next band; covers the boundary both ways.
+    // TEST-94: The band edge: exactly under the limit shares a band with the best dish, at the limit starts the next band; covers the boundary both ways.
     /// <summary>Pins the meaning of "gần bằng nhau" so a later change to it is deliberate.</summary>
     [Theory]
     [InlineData(.9, new[] { 2, 1 })]
@@ -2403,7 +2652,7 @@ public sealed class AgentToolExecutorTests
         ordered.Select(dish => dish.Id).Should().Equal(expected);
     }
 
-    // TEST-52: Equal scores, as for an account with no taste survey, are ordered by distance alone; equal distance keeps the ranking.
+    // TEST-95: Equal scores, as for an account with no taste survey, are ordered by distance alone; equal distance keeps the ranking.
     /// <summary>Ensures long ties cannot hide a near restaurant, and the order stays stable when distance cannot decide.</summary>
     [Fact]
     public void OrderNearby_AllTied_UsesDistanceThenKeepsRanking()
@@ -2416,7 +2665,7 @@ public sealed class AgentToolExecutorTests
         AgentToolExecutor.OrderNearby([At(1, 0.01m), At(2, 0.01m)], new Dictionary<int, double> { [1] = .44, [2] = .44 }, Center).Select(dish => dish.Id).Should().Equal(1, 2);
     }
 
-    // TEST-53: Dishes with no score stay after scored ones in their order; a list with none is returned unchanged; an empty list stays empty.
+    // TEST-96: Dishes with no score stay after scored ones in their order; a list with none is returned unchanged; an empty list stays empty.
     /// <summary>Ensures missing data never invents a position.</summary>
     [Fact]
     public void OrderNearby_MissingScores_StayLastInOrder()
@@ -2430,7 +2679,7 @@ public sealed class AgentToolExecutorTests
         AgentToolExecutor.OrderNearby([], new Dictionary<int, double>(), Center).Should().BeEmpty();
     }
 
-    // TEST-54: Branches of one dish reduce to the nearest while the dish keeps its first position; different dishes are untouched.
+    // TEST-97: Branches of one dish reduce to the nearest while the dish keeps its first position; different dishes are untouched.
     /// <summary>Ensures "Phở" near the place is offered rather than the better-rated branch across the city.</summary>
     [Fact]
     public void NearestBranches_KeepsNearestAtFirstPosition()
@@ -2444,7 +2693,7 @@ public sealed class AgentToolExecutorTests
         AgentToolExecutor.NearestBranches([farBranch, other, nearBranch], dish => dish.Name, Center).Select(dish => dish.Id).Should().Equal(3, 2);
     }
 
-    // TEST-55: A taste stated in the request reaches reco for this ranking only, over the trip's taste and the profile; a level off the scale is dropped, state stays, and a user with no profile is not called personalized.
+    // TEST-98: A taste stated in the request reaches reco for this ranking only, over the trip's taste and the profile; a level off the scale is dropped, state stays, and a user with no profile is not called personalized.
     /// <summary>"Gợi ý món chua" must change the ranking without changing the trip or claiming a match reco would not make for a user with no interactions.</summary>
     [Theory]
     [InlineData(true)]
@@ -2484,7 +2733,7 @@ public sealed class AgentToolExecutorTests
         context.State.Should().BeSameAs(before);
     }
 
-    // TEST-56: A dish already in the plan is left out of a suggestion unless nothing else fits, and the tool says a plan exists; with no plan it says so.
+    // TEST-99: A dish already in the plan is left out of a suggestion unless nothing else fits, and the tool says a plan exists; with no plan it says so.
     /// <summary>"Gợi ý 1 món" right after planning used to name a dish the plan already holds.</summary>
     [Theory]
     [InlineData(new[] { 1 }, 2, true)]
@@ -2509,21 +2758,24 @@ public sealed class AgentToolExecutorTests
         result.GetProperty("hasPlan").GetBoolean().Should().Be(hasPlan);
     }
 
-    // TEST-56b: "Bữa trưa hợp ngân sách" with no budget asks first (conversation 578); an open budget suggests with no cap.
+    // TEST-100: "Bữa trưa hợp ngân sách" with no budget asks first (conversation 578); an open budget suggests with no cap.
     /// <summary>suggest_lunch runs no tool while the budget is unknown, and runs uncapped once the user left it open.</summary>
     [Fact]
     public async Task StarterCallAsync_LunchWithoutBudget_AsksFirst_OpenBudgetSuggestsFreely()
     {
+        // STEP-01: Prepare fixture, tools and context.
         var fixture = AgentTestData.Validator();
         var tools = new AgentToolExecutor(fixture.Dishes.Object, fixture.Tags.Object, Mock.Of<IRecommendationService>(), new(), new(fixture.Routes.Object), new(), Mock.Of<IAgentTelemetry>());
         var context = AgentTestData.Context();
         context.Request.Command = "suggest_lunch";
         context.State = context.State with { BudgetAmount = null, MaxPricePerMeal = null, BudgetUnrestricted = false };
 
+        // STEP-02: Run StarterCallAsync and keep unknown and open.
         var unknown = await tools.StarterCallAsync(context, CancellationToken.None);
         context.State = context.State with { BudgetUnrestricted = true };
         var open = await tools.StarterCallAsync(context, CancellationToken.None);
 
+        // STEP-03: Assert unknown, context.State.LastSuggestion and open!.Name.
         unknown.Should().BeNull();
         // The lunch suggestion stays the topic, so the price the user answers suggests lunch again.
         context.State.LastSuggestion.Should().Match<AgentLastSuggestion>(x => x.MealSlot == "lunch" && x.BudgetShare);
@@ -2531,7 +2783,7 @@ public sealed class AgentToolExecutorTests
         open.Arguments.GetProperty("maxPrice").ValueKind.Should().Be(JsonValueKind.Null);
     }
 
-    // TEST-56c: "Tôi muốn phở khô" (conversation 585) matches dish names, ignores the category the model guessed, and still skips a dish shown before unless no other matches.
+    // TEST-101: "Tôi muốn phở khô" (conversation 585) matches dish names, ignores the category the model guessed, and still skips a dish shown before unless no other matches.
     /// <summary>A named kind of dish keeps only dishes of that kind; dishes already suggested stay out while another fits.</summary>
     [Theory]
     [InlineData(new[] { 1, 2, 3 }, false, "Phở Khô Gia Lai")]
@@ -2539,6 +2791,7 @@ public sealed class AgentToolExecutorTests
     [InlineData(new[] { 1, 3 }, true, "Phở Khô Gia Lai")]
     public async Task ExecuteAsync_SuggestDishByName_KeepsTheKindAndSkipsShown(int[] pool, bool shownBefore, string expected)
     {
+        // STEP-01: Prepare dry, other and noodle and stub GetCandidateIdsAsync.
         var dry = AgentTestData.Dish(1); dry.Name = "Phở Khô Gia Lai"; dry.Price = 60000;
         var other = AgentTestData.Dish(2); other.Name = "Phở Trộn Khô Bò"; other.Price = 60000;
         var noodle = AgentTestData.Dish(3); noodle.Name = "Mì Quảng Ếch";
@@ -2552,13 +2805,15 @@ public sealed class AgentToolExecutorTests
         var call = new AgentToolCall("s", "suggest_dish", JsonSerializer.SerializeToElement(new AgentSuggestionInput(TagIds: [13], ExcludeTagIds: [], TasteTargets: [], Count: 1,
             NameQuery: "phở khô"), AgentJson.Options));
 
+        // STEP-02: Run ExecuteAsync and keep result.
         var result = await tools.ExecuteAsync(context, call, CancellationToken.None);
 
+        // STEP-03: Assert the result of result.GetProperty.
         result.GetProperty("dishes").EnumerateArray().Select(dish => dish.GetProperty("name").GetString()).Should().NotContain("Mì Quảng Ếch");
         result.GetProperty("dishes")[0].GetProperty("name").GetString().Should().Be(expected);
     }
 
-    // TEST-56c2: "Phở khô" is nameQuery "phở" with dishForm dry: the catalog's dish form filters the search, so phở trộn, cuốn and xào stay and soups go.
+    // TEST-102: "Phở khô" is nameQuery "phở" with dishForm dry: the catalog's dish form filters the search, so phở trộn, cuốn and xào stay and soups go.
     /// <summary>dishForm reaches the catalog filter as the domain enum; an unknown form goes back to the model.</summary>
     [Theory]
     [InlineData("dry", ANGI.Domain.Enums.DishForm.Dry)]
@@ -2566,6 +2821,7 @@ public sealed class AgentToolExecutorTests
     [InlineData(null, null)]
     public async Task ExecuteAsync_SuggestDishForm_FiltersCatalogByDishForm(string? form, ANGI.Domain.Enums.DishForm? expected)
     {
+        // STEP-01: Prepare dish, fixture and filters and stub GetCandidateIdsAsync.
         var dish = AgentTestData.Dish(1); dish.Name = "Phở Cuốn Ngũ Xã";
         var fixture = AgentTestData.Validator(dish);
         var filters = new List<DishCandidateFilter>();
@@ -2577,14 +2833,16 @@ public sealed class AgentToolExecutorTests
         var call = new AgentToolCall("s", "suggest_dish", JsonSerializer.SerializeToElement(new AgentSuggestionInput(TagIds: [], ExcludeTagIds: [], TasteTargets: [],
             NameQuery: "phở", DishForm: form), AgentJson.Options));
 
+        // STEP-02: Run ExecuteAsync and keep result.
         var result = await tools.ExecuteAsync(context, call, CancellationToken.None);
 
+        // STEP-03: Assert the result of filters.Single, the result of result.GetProperty and the result of AgentLlmSchema.IsValid.
         filters.Single().DishForm.Should().Be(expected);
         result.GetProperty("dishes")[0].GetProperty("name").GetString().Should().Be("Phở Cuốn Ngũ Xã");
         AgentLlmSchema.IsValid(call.Arguments, AgentLlmSchema.Tools["suggest_dish"]).Should().BeTrue();
     }
 
-    // TEST-56c3: Planning, a place or a catalog lookup ends the suggestion as the topic; another suggestion replaces it.
+    // TEST-103: Planning, a place or a catalog lookup ends the suggestion as the topic; another suggestion replaces it.
     /// <summary>LastSuggestion is cleared before get_recommendation, locate_places and search_catalog run, so a later budget belongs to the trip.</summary>
     [Theory]
     [InlineData("get_recommendation")]
@@ -2592,6 +2850,7 @@ public sealed class AgentToolExecutorTests
     [InlineData("search_catalog")]
     public async Task ExecuteAsync_OtherTool_ClearsLastSuggestion(string tool)
     {
+        // STEP-01: Prepare fixture, context and call.
         var fixture = AgentTestData.Validator();
         var context = AgentTestData.Context();
         context.State = context.State with { LastSuggestion = new("lunch", [], [], BudgetShare: true) };
@@ -2602,19 +2861,21 @@ public sealed class AgentToolExecutorTests
             _ => new AgentToolCall("c", "search_catalog", JsonSerializer.SerializeToElement(new AgentCatalogInput("dish", "Phở Bò"), AgentJson.Options))
         };
 
+        // STEP-02: Assert try { await PlaceTools.
         try { await PlaceTools(fixture.Dishes.Object, fixture.Tags.Object, fixture.Routes.Object).ExecuteAsync(context, call, CancellationToken.None); }
         catch (Exception) { /* Only the clearing before the tool runs is under test here. */ }
 
         context.State.LastSuggestion.Should().BeNull();
     }
 
-    // TEST-56c4: "Món được like nhiều nhất" / "rate cao nhất" (conversation 594) return the true top by the catalog's counts, dishes already shown included.
+    // TEST-104: "Món được like nhiều nhất" / "rate cao nhất" (conversation 594) return the true top by the catalog's counts, dishes already shown included.
     /// <summary>likes orders by likes minus dislikes; rating by the restaurant score, restaurants with too few reviews last.</summary>
     [Theory]
     [InlineData("likes", new[] { 2, 3, 1 })]
     [InlineData("rating", new[] { 3, 1, 2 })]
     public async Task ExecuteAsync_SuggestDishSortBy_ReturnsTrueTopIncludingShown(string sortBy, int[] expected)
     {
+        // STEP-01: Prepare one, two and three and stub GetCandidateIdsAsync.
         var one = AgentTestData.Dish(1); one.LikeCount = 1; one.Restaurant.RatingAvg = 4.2m; one.Restaurant.RatingCount = 10;
         var two = AgentTestData.Dish(2); two.LikeCount = 5; two.DislikeCount = 1; two.Restaurant = new Restaurant { Name = "B", ProvinceName = "Da Nang", RatingAvg = 5m, RatingCount = 1 };
         var three = AgentTestData.Dish(3); three.LikeCount = 3; three.Restaurant = new Restaurant { Name = "C", ProvinceName = "Da Nang", RatingAvg = 4.8m, RatingCount = 20 };
@@ -2627,19 +2888,22 @@ public sealed class AgentToolExecutorTests
         var tools = new AgentToolExecutor(fixture.Dishes.Object, fixture.Tags.Object, reco.Object, new(), new(fixture.Routes.Object), new(), Mock.Of<IAgentTelemetry>());
         var call = new AgentToolCall("s", "suggest_dish", JsonSerializer.SerializeToElement(new AgentSuggestionInput(TagIds: [], ExcludeTagIds: [], TasteTargets: [], Count: 10, SortBy: sortBy), AgentJson.Options));
 
+        // STEP-02: Run ExecuteAsync and keep result.
         var result = await tools.ExecuteAsync(context, call, CancellationToken.None);
 
+        // STEP-03: Assert the result of context.DishSuggestion!.Dishes.Select and the result of result.GetProperty and verify RecommendConversationAsync calls.
         context.DishSuggestion!.Dishes.Select(dish => dish.DishId).Should().Equal(expected);
         result.GetProperty("sortedBy").GetString().Should().Be(sortBy);
         result.GetProperty("personalized").GetBoolean().Should().BeFalse();
         reco.Verify(x => x.RecommendConversationAsync(It.IsAny<int>(), It.IsAny<IReadOnlyList<int>>(), It.IsAny<int>(), It.IsAny<RecommendationVector>(), It.IsAny<CancellationToken>()), Times.Never);
     }
 
-    // TEST-56d: "Món đúng 32000" (conversation 582) is searched as exactly that price; when none exists the nearest prices below and above are returned.
+    // TEST-105: "Món đúng 32000" (conversation 582) is searched as exactly that price; when none exists the nearest prices below and above are returned.
     /// <summary>An exact price filters both bounds and nothing found says what does exist.</summary>
     [Fact]
     public async Task ExecuteAsync_SuggestDishExactPrice_NothingFoundGivesNearestPrices()
     {
+        // STEP-01: Prepare cheap, dear and fixture and stub GetCandidateIdsAsync.
         var cheap = AgentTestData.Dish(1); cheap.Price = 30000;
         var dear = AgentTestData.Dish(2); dear.Price = 35000;
         var fixture = AgentTestData.Validator(cheap, dear);
@@ -2653,8 +2917,10 @@ public sealed class AgentToolExecutorTests
         var call = new AgentToolCall("s", "suggest_dish", JsonSerializer.SerializeToElement(new AgentSuggestionInput(TagIds: [], ExcludeTagIds: [], TasteTargets: [],
             MinPrice: 32000, MaxPrice: 32000), AgentJson.Options));
 
+        // STEP-02: Run ExecuteAsync and keep result.
         var result = await tools.ExecuteAsync(context, call, CancellationToken.None);
 
+        // STEP-03: Assert filters[0].MinPrice, filters[0].MaxPrice and the result of result.GetProperty.
         filters[0].MinPrice.Should().Be(32000);
         filters[0].MaxPrice.Should().Be(32000);
         result.GetProperty("status").GetString().Should().Be("nothing_found");
@@ -2662,31 +2928,36 @@ public sealed class AgentToolExecutorTests
         result.GetProperty("nearestPriceAbove").GetDecimal().Should().Be(35000);
     }
 
-    // TEST-56e: A minimum above the maximum goes back to the model instead of searching.
+    // TEST-106: A minimum above the maximum goes back to the model instead of searching.
     /// <summary>minPrice over maxPrice is the model's to fix.</summary>
     [Fact]
     public async Task ExecuteAsync_SuggestDishMinAboveMax_IsSentBack()
     {
+        // STEP-01: Prepare fixture, context and tools.
         var fixture = AgentTestData.Validator();
         var context = AgentTestData.Context();
         var tools = new AgentToolExecutor(fixture.Dishes.Object, fixture.Tags.Object, Mock.Of<IRecommendationService>(), new(), new(fixture.Routes.Object), new(), Mock.Of<IAgentTelemetry>());
         var call = new AgentToolCall("s", "suggest_dish", JsonSerializer.SerializeToElement(new AgentSuggestionInput(TagIds: [], ExcludeTagIds: [], TasteTargets: [],
             MinPrice: 50000, MaxPrice: 30000), AgentJson.Options));
 
+        // STEP-02: Run ExecuteAsync and keep result.
         var result = await tools.ExecuteAsync(context, call, CancellationToken.None);
 
+        // STEP-03: Assert the result of result.GetProperty and context.DishSuggestion.
         result.GetProperty("status").GetString().Should().Be("invalid_arguments");
         context.DishSuggestion.Should().BeNull();
     }
 
-    // TEST-56f: "Toàn món đắt nhất" (conversation 581) keeps the priciest third of a meal, never fewer than its days plus two; "low" the cheapest; no tier changes nothing.
+    // TEST-107: "Toàn món đắt nhất" (conversation 581) keeps the priciest third of a meal, never fewer than its days plus two; "low" the cheapest; no tier changes nothing.
     /// <summary>The share keeps rank order and only reads prices.</summary>
     [Fact]
     public void PriceTierShare_KeepsPriciestOrCheapestShareInOrder()
     {
+        // STEP-01: Prepare dishes.
         var dishes = Enumerable.Range(1, 9).Select(id => { var dish = AgentTestData.Dish(id); dish.Price = id * 10000; return dish; }).Reverse().ToArray();
         dishes = [.. dishes.Where(dish => dish.Id % 2 == 0), .. dishes.Where(dish => dish.Id % 2 == 1)];
 
+        // STEP-02: Assert the result of AgentToolExecutor.PriceTierShare.
         AgentToolExecutor.PriceTierShare(dishes, "high", 1).Select(dish => dish.Id).Should().Equal(8, 9, 7);
         AgentToolExecutor.PriceTierShare(dishes, "low", 1).Select(dish => dish.Id).Should().Equal(2, 3, 1);
         AgentToolExecutor.PriceTierShare(dishes, "high", 3).Should().HaveCount(5);
@@ -2697,27 +2968,32 @@ public sealed class AgentToolExecutorTests
         AgentToolExecutor.PriceTierShare(dishes, "high", 1, 15000).Select(dish => dish.Id).Should().Equal(2, 3, 1);
     }
 
-    // TEST-56f3: A low budget used to reorder a pool of dearer top picks and find nothing cheap; now reco ranks the dishes the budget affords,
+    // TEST-108: A low budget used to reorder a pool of dearer top picks and find nothing cheap; now reco ranks the dishes the budget affords,
     // topped up with the cheapest above it when too few fit, and nothing changes without a budget.
     /// <summary>Covers enough affordable dishes, too few (filled from the cheapest above, order kept) and no budget.</summary>
     [Fact]
     public void AffordableShare_KeepsWhatTheBudgetAffords_FillsFromCheapest()
     {
+        // STEP-01: Prepare dishes.
         var dishes = Enumerable.Range(1, 40).Select(id => { var dish = AgentTestData.Dish(id); dish.Price = id * 10000; return dish; }).Reverse().ToArray();
 
+        // STEP-02: Assert the result of AgentToolExecutor.AffordableShare.
         AgentToolExecutor.AffordableShare(dishes, 350000, 3).Select(dish => dish.Price).Should().OnlyContain(price => price <= 350000).And.HaveCount(35);
+        // STEP-03: Prepare topped.
         var topped = AgentToolExecutor.AffordableShare(dishes, 100000, 3);
+        // STEP-04: Assert topped, the result of topped.Max and the result of topped.Select.
         topped.Should().HaveCount(AgentToolExecutor.MinAffordable);
         topped.Max(dish => dish.Price).Should().Be(300000);
         topped.Select(dish => dish.Id).Should().BeInDescendingOrder();
         AgentToolExecutor.AffordableShare(dishes, null, 3).Should().Equal(dishes);
     }
 
-    // TEST-56f4: get_recommendation with a low budget ranks only the affordable dishes: reco receives the cheap ones, not the dearer top of the catalog.
+    // TEST-109: get_recommendation with a low budget ranks only the affordable dishes: reco receives the cheap ones, not the dearer top of the catalog.
     /// <summary>The candidates sent to reco follow the budget per meal.</summary>
     [Fact]
     public async Task ExecuteAsync_RecommendationWithLowBudget_RanksAffordableDishes()
     {
+        // STEP-01: Prepare catalog, fixture and context and stub GetCandidateIdsAsync.
         var catalog = Enumerable.Range(1, 40).Select(id => { var dish = AgentTestData.Dish(id); dish.Name = $"Dish {id}"; dish.Price = (41 - id) * 10000; return dish; }).ToArray();
         var fixture = AgentTestData.Validator(catalog);
         fixture.Dishes.Setup(x => x.GetCandidateIdsAsync(It.IsAny<DishCandidateFilter>(), It.IsAny<int>(), It.IsAny<CancellationToken>())).ReturnsAsync(catalog.Select(dish => dish.Id).ToArray());
@@ -2726,18 +3002,22 @@ public sealed class AgentToolExecutorTests
         context.State = context.State with { BudgetAmount = 600000 };
         var tools = new AgentToolExecutor(fixture.Dishes.Object, fixture.Tags.Object, Mock.Of<IRecommendationService>(), new(), new(fixture.Routes.Object), new(), Mock.Of<IAgentTelemetry>());
 
+        // STEP-02: Run ExecuteAsync and keep result.
         var result = await tools.ExecuteAsync(context, Call(Input()), CancellationToken.None);
 
+        // STEP-03: Prepare prices.
         var prices = result.GetProperty("items").EnumerateArray().Select(item => catalog.Single(dish => dish.Id == item.GetProperty("dishId").GetInt32()).Price).ToArray();
+        // STEP-04: Assert prices.
         prices.Should().NotBeEmpty().And.OnlyContain(price => price <= 300000);
         prices.Should().Contain(price => price <= 100000);
     }
 
-    // TEST-56f2: Conversation 589 could not say whether the plan held ANGI's dearest dishes: the result now names the kept prices and the meal's range on ANGI.
+    // TEST-110: Conversation 589 could not say whether the plan held ANGI's dearest dishes: the result now names the kept prices and the meal's range on ANGI.
     /// <summary>priceTier=high keeps days plus two dearest dishes and reports keptFrom..keptTo, dearestOnAngi and atTop.</summary>
     [Fact]
     public async Task ExecuteAsync_RecommendationPriceTier_ReportsKeptRange()
     {
+        // STEP-01: Prepare catalog, fixture and context and stub GetCandidateIdsAsync.
         var catalog = Enumerable.Range(1, 6).Select(id => { var dish = AgentTestData.Dish(id); dish.Name = $"Dish {id}"; dish.Price = id * 10000; return dish; }).ToArray();
         var fixture = AgentTestData.Validator(catalog);
         fixture.Dishes.Setup(x => x.GetCandidateIdsAsync(It.IsAny<DishCandidateFilter>(), It.IsAny<int>(), It.IsAny<CancellationToken>())).ReturnsAsync(catalog.Select(dish => dish.Id).ToArray());
@@ -2745,9 +3025,12 @@ public sealed class AgentToolExecutorTests
         context.State = context.State with { BudgetAmount = null, BudgetUnrestricted = true };
         var tools = new AgentToolExecutor(fixture.Dishes.Object, fixture.Tags.Object, Mock.Of<IRecommendationService>(), new(), new(fixture.Routes.Object), new(), Mock.Of<IAgentTelemetry>());
 
+        // STEP-02: Run ExecuteAsync and keep result.
         var result = await tools.ExecuteAsync(context, Call(Input() with { PriceTier = "high" }), CancellationToken.None);
 
+        // STEP-03: Prepare tier.
         var tier = result.GetProperty("priceTiers")[0];
+        // STEP-04: Assert the result of tier.GetProperty and the result of result.GetProperty.
         tier.GetProperty("kept").GetInt32().Should().Be(4);
         tier.GetProperty("keptFrom").GetDecimal().Should().Be(30000);
         tier.GetProperty("keptTo").GetDecimal().Should().Be(60000);
@@ -2756,16 +3039,19 @@ public sealed class AgentToolExecutorTests
         result.GetProperty("items").EnumerateArray().Select(item => item.GetProperty("dishId").GetInt32()).Should().NotContain([1, 2]);
     }
 
-    // TEST-56g: Around a named place each address says how far the dish is (conversation 583).
+    // TEST-111: Around a named place each address says how far the dish is (conversation 583).
     /// <summary>The distance goes into the address the reply shows.</summary>
     [Fact]
     public void Suggestion_AroundNamedPlace_AddsDistanceToAddress()
     {
+        // STEP-01: Prepare dish.
         var dish = At(1, 0.01m);
         dish.Restaurant.AddressLine = "127 Hàng Buồm";
 
+        // STEP-02: Prepare suggestion.
         var suggestion = AgentDishSuggestionPolicy.Suggestion([dish], false, false, area: "Hồ Gươm", distanceKm: _ => 0.77);
 
+        // STEP-03: Assert suggestion.Dishes[0].Address and the result of AgentDishSuggestionPolicy.Suggestion.
         suggestion.Dishes[0].Address.Should().Be("127 Hàng Buồm, cách Hồ Gươm khoảng 0,8 km");
         AgentDishSuggestionPolicy.Suggestion([dish], false, false).Dishes[0].Address.Should().Be("127 Hàng Buồm");
     }
@@ -2777,5 +3063,695 @@ public sealed class AgentToolExecutorTests
         dish.Restaurant.Latitude = Center.Latitude + offset;
         dish.Restaurant.Longitude = Center.Longitude;
         return dish;
+    }
+
+    // TEST-112: The dishes the model names from common knowledge are looked up in the suggestion's province: one the catalog holds becomes an ai_knowledge dish
+    // with the catalog's own facts, one the list already shows or the catalog lacks stays a name with its reason. Nothing is added unless asked for.
+    /// <summary>Bún chả is found, phở gà is already in the list, bún thang is not on ANGI.</summary>
+    [Fact]
+    public async Task WithAiDishesAsync_LooksUpTheModelsNames()
+    {
+        // STEP-01: Prepare fixture, catalog and tools and stub SearchAsync.
+        var fixture = AgentTestData.Validator(Named(7, "Bún Chả Hàng Mành"), Named(8, "Phở Gà"), Named(9, "Cafe trứng"));
+        var catalog = new Mock<ANGI.Application.Common.Interfaces.Repositories.Agent.IAgentCatalogRepository>();
+        catalog.Setup(x => x.SearchAsync("dish", "Bún chả", "Hà Nội", 10, It.IsAny<CancellationToken>())).ReturnsAsync([new(7, "Bún Chả Hàng Mành", 10, "Quán A", "Hà Nội", "1 A", true)]);
+        catalog.Setup(x => x.SearchAsync("dish", "Phở gà", "Hà Nội", 10, It.IsAny<CancellationToken>())).ReturnsAsync([new(8, "Phở Gà", 11, "Quán B", "Hà Nội", "2 B", true)]);
+        catalog.Setup(x => x.SearchAsync("dish", "Bún thang", "Hà Nội", 10, It.IsAny<CancellationToken>())).ReturnsAsync([]);
+        // The catalog writes "Cafe trứng": the model's name finds nothing, the spelling it gave beside it does.
+        catalog.Setup(x => x.SearchAsync("dish", "Cà phê trứng", "Hà Nội", 10, It.IsAny<CancellationToken>())).ReturnsAsync([]);
+        catalog.Setup(x => x.SearchAsync("dish", "Cafe trứng", "Hà Nội", 10, It.IsAny<CancellationToken>())).ReturnsAsync([new(9, "Cafe trứng", 12, "Quán C", "Hà Nội", "3 C", true)]);
+        var tools = new AgentToolExecutor(fixture.Dishes.Object, fixture.Tags.Object, Mock.Of<IRecommendationService>(), new(),
+            new(fixture.Routes.Object), new(), Mock.Of<IAgentTelemetry>(), catalogSearch: catalog.Object);
+        var suggestion = new AgentDishSuggestion([new("Phở Gà", "Quán B", 50000, null, DishId: 8, Basis: AgentSuggestionBasis.Community)], false, false, "")
+            { Mixed = true, AiWanted = true, Province = "Hà Nội" };
+        AgentAiDish[] named = [new("Bún chả", "nướng than đặc trưng"), new("Phở gà", "món sáng"), new("Bún thang", "món cầu kỳ"), new("Cà phê trứng", "kem trứng béo", Aliases: ["Cafe trứng"])];
+
+        // STEP-02: Run WithAiDishesAsync and keep result.
+        var result = await tools.WithAiDishesAsync(AgentTestData.Context(null), suggestion, named, CancellationToken.None);
+
+        // STEP-03: Assert result.Dishes, result.Dishes[2] and result.Dishes[1].
+        result.Dishes.Should().HaveCount(3);
+        result.Dishes[2].Should().Match<AgentSuggestedDish>(dish => dish.DishId == 9 && dish.Basis == AgentSuggestionBasis.AiKnowledge);
+        result.Dishes[1].Should().Match<AgentSuggestedDish>(dish => dish.DishId == 7 && dish.Basis == AgentSuggestionBasis.AiKnowledge && dish.Note == "nướng than đặc trưng");
+        result.AiOnly.Should().BeEquivalentTo(new[] { new AgentAiDish("Phở gà", "món sáng", OnAngi: true), new AgentAiDish("Bún thang", "món cầu kỳ") });
+        (await tools.WithAiDishesAsync(AgentTestData.Context(null), suggestion with { AiWanted = false }, named, CancellationToken.None)).Dishes.Should().HaveCount(1);
+    }
+
+    // TEST-113: Around a place the user named (user decision 2026-12-01, conversation 168 "Sơn Tây"), a dish the model names counts as on ANGI only when its
+    // restaurant is inside that place: the same dish elsewhere in the province stays a name for reference.
+    /// <summary>Gà mía is sold inside the area and is added; chè lam is only sold 55 km away and stays a name.</summary>
+    [Fact]
+    public async Task WithAiDishesAsync_AroundPlace_TakesOnlyRestaurantsInside()
+    {
+        // STEP-01: Prepare inside, outside and fixture and stub SearchAsync.
+        var inside = At(7, 0m); inside.Name = "Gà mía Đường Lâm";
+        var outside = At(9, 0.5m); outside.Name = "Chè lam";
+        var fixture = AgentTestData.Validator(inside, outside);
+        var catalog = new Mock<ANGI.Application.Common.Interfaces.Repositories.Agent.IAgentCatalogRepository>();
+        catalog.Setup(x => x.SearchAsync("dish", "Gà mía", "Hà Nội", 30, It.IsAny<CancellationToken>())).ReturnsAsync([new(7, "Gà mía Đường Lâm", 10, "Quán A", "Hà Nội", "1 A", true)]);
+        catalog.Setup(x => x.SearchAsync("dish", "Chè lam", "Hà Nội", 30, It.IsAny<CancellationToken>())).ReturnsAsync([new(9, "Chè lam", 11, "Quán B", "Hà Nội", "2 B", true)]);
+        var tools = new AgentToolExecutor(fixture.Dishes.Object, fixture.Tags.Object, Mock.Of<IRecommendationService>(), new(),
+            new(fixture.Routes.Object), new(), Mock.Of<IAgentTelemetry>(), catalogSearch: catalog.Object);
+        var suggestion = new AgentDishSuggestion([], false, false, "", Area: "Sơn Tây") { Mixed = true, AiWanted = true, Province = "Hà Nội", AiArea = Center };
+
+        // STEP-02: Run WithAiDishesAsync and keep result.
+        var result = await tools.WithAiDishesAsync(AgentTestData.Context(null), suggestion, [new("Gà mía", "gà đặc sản Đường Lâm"), new("Chè lam", "bánh truyền thống")], CancellationToken.None);
+
+        // STEP-03: Assert result.Dishes, result.AiOnly and the result of AgentDishSuggestionPolicy.FillSlots.
+        result.Dishes.Should().ContainSingle(dish => dish.DishId == 7 && dish.Basis == AgentSuggestionBasis.AiKnowledge);
+        result.AiOnly.Should().BeEquivalentTo(new[] { new AgentAiDish("Chè lam", "bánh truyền thống") });
+        AgentDishSuggestionPolicy.FillSlots("{dishes}", result).Should().Contain("- Chè lam: bánh truyền thống (ANGI chưa có quán quanh đây, chỉ để tham khảo)");
+    }
+
+    // TEST-114: The backend, not the model, decides the taste/community groups (conversation 193: "gợi ý bữa trưa 100k" came with mixed=false and
+    // lost the community group). A meal, a price or a taste keeps a suggestion broad; a dish name, several meals, a price order or a wish narrow it.
+    /// <summary>Broad for meal/price/taste, narrow for a name, several meals, a sort or a wish.</summary>
+    [Fact]
+    public void IsBroadSuggestion_MealAndPriceStayBroad_NameSortWishNarrow()
+    {
+        // STEP-01: Assert the result of AgentToolExecutor.IsBroadSuggestion.
+        AgentToolExecutor.IsBroadSuggestion(new AgentSuggestionInput(MealSlot: "lunch", MaxPrice: 100000, Count: 10)).Should().BeTrue();
+        AgentToolExecutor.IsBroadSuggestion(new AgentSuggestionInput(Count: 10, TasteTargets: [new AgentTasteTarget("sweet", 0.75)])).Should().BeTrue();
+        AgentToolExecutor.IsBroadSuggestion(new AgentSuggestionInput(Count: 10, NameQuery: "phở")).Should().BeFalse();
+        AgentToolExecutor.IsBroadSuggestion(new AgentSuggestionInput(Count: 10, MealSlots: ["breakfast", "lunch"])).Should().BeFalse();
+        AgentToolExecutor.IsBroadSuggestion(new AgentSuggestionInput(Count: 10, SortBy: "likes")).Should().BeFalse();
+        AgentToolExecutor.IsBroadSuggestion(new AgentSuggestionInput(Count: 10, Wish: "món Huế")).Should().BeFalse();
+    }
+
+    // TEST-115: A spelling that is a shorter part of the specialty's own name means another dish: "Chả cá Hà Nội" for "Chả cá Lã Vọng" became
+    // "Chả cá" without the province and matched "Chả cá hàn quốc" (all75-1203i). The name without the province ("Phở bò Hà Nội" → "Phở bò") still counts.
+    /// <summary>Chả cá Lã Vọng is not found as Chả cá hàn quốc; Phở bò Hà Nội is found as Phở bò.</summary>
+    [Fact]
+    public async Task ExecuteAsync_SuggestSpecialties_ShorterSpellingNeverMatchesAnotherDish()
+    {
+        // STEP-01: Prepare dishes, fixture and context and stub GetTagsAsync and GetCandidateIdsAsync.
+        ANGI.Domain.Entities.Dish[] dishes = [Named(1, "Phở bò", ProdTags.Main, ProdTags.Noodle, ProdTags.Beef), Named(6, "Chả cá hàn quốc", ProdTags.Main)];
+        var fixture = AgentTestData.Validator(dishes);
+        fixture.Tags.Setup(x => x.GetTagsAsync(null, It.IsAny<CancellationToken>())).ReturnsAsync(ProdTags.All);
+        fixture.Dishes.Setup(x => x.GetCandidateIdsAsync(It.IsAny<DishCandidateFilter>(), It.IsAny<int>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(dishes.Select(dish => dish.Id).ToArray());
+        var context = AgentTestData.Context();
+        context.State = new AgentState { Province = "Thành phố Hà Nội" };
+        var tools = new AgentToolExecutor(fixture.Dishes.Object, fixture.Tags.Object, Mock.Of<IRecommendationService>(), new(), new(fixture.Routes.Object), new(), Mock.Of<IAgentTelemetry>());
+        var call = new AgentToolCall("s", "suggest_dish", JsonSerializer.SerializeToElement(new AgentSuggestionInput(TagIds: [], ExcludeTagIds: [], TasteTargets: [], Count: 10,
+            Specialties: [new AgentSpecialty("Phở bò Hà Nội", "Món phở nổi tiếng", []), new AgentSpecialty("Chả cá Lã Vọng", "Cá nướng thì là", ["Chả cá Hà Nội"])]), AgentJson.Options));
+
+        // STEP-02: Run ExecuteAsync and keep result.
+        var result = await tools.ExecuteAsync(context, call, CancellationToken.None);
+
+        // STEP-03: Assert the result of DishNames and the result of result.GetProperty.
+        DishNames(result).Should().Equal("Phở bò");
+        result.GetProperty("specialtiesNotOnAngi").EnumerateArray().Select(name => name.GetString()).Should().Equal("Chả cá Lã Vọng");
+    }
+
+    // TEST-116: The most specific spelling is tried first: "Chả cá" with the alias "chả cá Lã Vọng" finds Chả cá Lã Vọng, never the Korean fish cake
+    // the bare name also holds (target-1203j).
+    /// <summary>A longer alias wins over the bare name when it finds a dish.</summary>
+    [Fact]
+    public async Task ExecuteAsync_SuggestSpecialties_LongerAliasTriedBeforeBareName()
+    {
+        // STEP-01: Prepare dishes, fixture and context and stub GetTagsAsync and GetCandidateIdsAsync.
+        ANGI.Domain.Entities.Dish[] dishes = [Named(6, "Chả cá hàn quốc", ProdTags.Main), Named(7, "Chả cá Lã Vọng", ProdTags.Main)];
+        var fixture = AgentTestData.Validator(dishes);
+        fixture.Tags.Setup(x => x.GetTagsAsync(null, It.IsAny<CancellationToken>())).ReturnsAsync(ProdTags.All);
+        fixture.Dishes.Setup(x => x.GetCandidateIdsAsync(It.IsAny<DishCandidateFilter>(), It.IsAny<int>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(dishes.Select(dish => dish.Id).ToArray());
+        var context = AgentTestData.Context();
+        context.State = new AgentState { Province = "Thành phố Hà Nội" };
+        var tools = new AgentToolExecutor(fixture.Dishes.Object, fixture.Tags.Object, Mock.Of<IRecommendationService>(), new(), new(fixture.Routes.Object), new(), Mock.Of<IAgentTelemetry>());
+        var call = new AgentToolCall("s", "suggest_dish", JsonSerializer.SerializeToElement(new AgentSuggestionInput(TagIds: [], ExcludeTagIds: [], TasteTargets: [], Count: 10,
+            Specialties: [new AgentSpecialty("Chả cá", "Cá nướng thì là", ["chả cá Lã Vọng", "Chả cá Hà Nội"])]), AgentJson.Options));
+
+        // STEP-02: Run ExecuteAsync and keep result.
+        var result = await tools.ExecuteAsync(context, call, CancellationToken.None);
+
+        // STEP-03: Assert the result of DishNames.
+        DishNames(result).Should().Equal("Chả cá Lã Vọng");
+    }
+
+    // TEST-117: A suggestion call that leaves out the place the read step heard goes back once naming it, and the next call is taken as it is
+    // (conversation 194: "Gợi ý món ngon Hưng Yên" was sent as province Hà Nội and got Hà Nội dishes). A call that names the place passes at once.
+    /// <summary>Hưng Yên heard, Hà Nội sent: sent back once, accepted the second time; Đà Nẵng heard, "Da Nang" sent: accepted.</summary>
+    [Fact]
+    public async Task ExecuteAsync_SuggestLeavesOutTheReadPlace_GoesBackOnce()
+    {
+        // STEP-01: Prepare the production catalog, a context whose read step heard "Hưng Yên", and a call for Hà Nội.
+        var fixture = AgentTestData.Validator(ProdDishes);
+        fixture.Tags.Setup(x => x.GetTagsAsync(null, It.IsAny<CancellationToken>())).ReturnsAsync(ProdTags.All);
+        fixture.Dishes.Setup(x => x.GetCandidateIdsAsync(It.IsAny<DishCandidateFilter>(), It.IsAny<int>(), It.IsAny<CancellationToken>())).ReturnsAsync(ProdDishes.Select(dish => dish.Id).ToArray());
+        var tools = new AgentToolExecutor(fixture.Dishes.Object, fixture.Tags.Object, Mock.Of<IRecommendationService>(), new(), new(fixture.Routes.Object), new(), Mock.Of<IAgentTelemetry>());
+        var context = AgentTestData.Context();
+        context.ReadPlace = "Hưng Yên";
+        AgentToolCall Suggest(string province) => new("s", "suggest_dish", JsonSerializer.SerializeToElement(
+            new AgentSuggestionInput(Province: province, TagIds: [], ExcludeTagIds: [], TasteTargets: [], Count: 5), AgentJson.Options));
+
+        // STEP-02: Run the call twice.
+        var first = await tools.ExecuteAsync(context, Suggest("Thành phố Hà Nội"), CancellationToken.None);
+        var second = await tools.ExecuteAsync(context, Suggest("Thành phố Hà Nội"), CancellationToken.None);
+
+        // STEP-03: Assert the first goes back naming Hưng Yên and the second is answered.
+        first.GetProperty("status").GetString().Should().Be("invalid_arguments");
+        first.GetProperty("warnings")[0].GetString().Should().Contain("\"Hưng Yên\"");
+        context.ReadPlaceChecked.Should().BeTrue();
+        second.GetProperty("status").GetString().Should().NotBe("invalid_arguments");
+
+        // STEP-04: Assert a call naming the heard place in another spelling is answered at once.
+        var named = AgentTestData.Context();
+        named.ReadPlace = "Đà Nẵng";
+        (await tools.ExecuteAsync(named, Suggest("Da Nang"), CancellationToken.None)).GetProperty("status").GetString().Should().NotBe("invalid_arguments");
+        named.ReadPlaceChecked.Should().BeFalse();
+    }
+
+    // TEST-118: A place kind with no place goes back when no province is sent either (conversation 194: "… Hà Nam" and "… Ninh Bình" came as
+    // areaKind=province alone and got the trip's Hà Nội dishes); beside a province the empty kind is dropped and the call is answered.
+    /// <summary>areaKind alone is refused with the rule; areaKind beside a province is answered.</summary>
+    [Fact]
+    public async Task ExecuteAsync_SuggestAreaKindWithoutArea_GoesBackUnlessAProvinceIsSent()
+    {
+        // STEP-01: Prepare the production catalog and tools.
+        var fixture = AgentTestData.Validator(ProdDishes);
+        fixture.Tags.Setup(x => x.GetTagsAsync(null, It.IsAny<CancellationToken>())).ReturnsAsync(ProdTags.All);
+        fixture.Dishes.Setup(x => x.GetCandidateIdsAsync(It.IsAny<DishCandidateFilter>(), It.IsAny<int>(), It.IsAny<CancellationToken>())).ReturnsAsync(ProdDishes.Select(dish => dish.Id).ToArray());
+        var tools = new AgentToolExecutor(fixture.Dishes.Object, fixture.Tags.Object, Mock.Of<IRecommendationService>(), new(), new(fixture.Routes.Object), new(), Mock.Of<IAgentTelemetry>());
+        AgentToolCall Suggest(string? province) => new("s", "suggest_dish", JsonSerializer.SerializeToElement(
+            new AgentSuggestionInput(Province: province, AreaKind: "province", TagIds: [], ExcludeTagIds: [], TasteTargets: [], Count: 5), AgentJson.Options));
+
+        // STEP-02: Run the call without and with a province.
+        var alone = await tools.ExecuteAsync(AgentTestData.Context(), Suggest(null), CancellationToken.None);
+        var withProvince = await tools.ExecuteAsync(AgentTestData.Context(), Suggest("Da Nang"), CancellationToken.None);
+
+        // STEP-03: Assert the first goes back with the rule and the second is answered.
+        alone.GetProperty("status").GetString().Should().Be("invalid_arguments");
+        alone.GetProperty("warnings")[0].GetString().Should().StartWith("areaKind cần area");
+        withProvince.GetProperty("status").GetString().Should().NotBe("invalid_arguments");
+    }
+
+    // TEST-119: The plan's price wish stands until it is dropped (conversation 194: "3 củ, tiêu xả láng" planned dear dishes, the next replan sent no
+    // priceTier and went back to the cheap plan). A ranking without one keeps it; a new budget, "none" or a new plan drop it.
+    /// <summary>"high" is kept by a plain replan and dropped by a budget change, by "none" and by newPlan.</summary>
+    [Fact]
+    public async Task ExecuteAsync_PlanPriceTier_KeptUntilDropped()
+    {
+        // STEP-01: Plan with priceTier=high.
+        var (_, context, tools, _) = await PlanWish(null, null);
+        context.FirstRecommendation = null;
+        await tools.ExecuteAsync(context, Call(Input() with { PriceTier = "high" }), CancellationToken.None);
+        context.State.PlanPriceTier.Should().Be("high");
+
+        // STEP-02: Assert a replan of one day without a tier keeps it.
+        context.FirstRecommendation = null;
+        await tools.ExecuteAsync(context, Call(Input() with { Scope = "day", DayNumber = 1 }), CancellationToken.None);
+        context.State.PlanPriceTier.Should().Be("high");
+
+        // STEP-03: Assert a replan that changes the budget drops it.
+        context.FirstRecommendation = null;
+        context.History.Add(new("user", "nâng lên 900k nhé"));
+        await tools.ExecuteAsync(context, Call(Input() with { State = AgentTestData.State() with { BudgetAmount = 900000, BudgetQuote = "900k", MealSlots = ["lunch"] } }), CancellationToken.None);
+        context.State.PlanPriceTier.Should().BeNull();
+
+        // STEP-04: Assert "none" and a new plan drop it too.
+        foreach (var drop in new[] { Input() with { PriceTier = "none" }, Input() with { NewPlan = true } })
+        {
+            context.FirstRecommendation = null;
+            await tools.ExecuteAsync(context, Call(Input() with { PriceTier = "high" }), CancellationToken.None);
+            context.State.PlanPriceTier.Should().Be("high");
+            context.FirstRecommendation = null;
+            await tools.ExecuteAsync(context, Call(drop), CancellationToken.None);
+            context.State.PlanPriceTier.Should().BeNull();
+        }
+    }
+
+    // TEST-120: A spelling whose search hits are all filtered out does not end the lookup: the next spelling is tried (2026-12-04 review: "Cà phê trứng Giảng"
+    // hit "Cà phê muối" loosely and "Cafe trứng" was never searched).
+    /// <summary>The alias finds Cafe trứng after the name's loose hit is filtered out.</summary>
+    [Fact]
+    public async Task WithAiDishesAsync_FilteredOutSpelling_TriesTheNext()
+    {
+        // STEP-01: Prepare a catalog where the model's name only hits another dish and the alias hits the right one.
+        var fixture = AgentTestData.Validator(Named(5, "Cà phê muối"), Named(9, "Cafe trứng"));
+        var catalog = new Mock<IAgentCatalogRepository>();
+        catalog.Setup(x => x.SearchAsync("dish", "Cà phê trứng Giảng", "Hà Nội", 10, It.IsAny<CancellationToken>())).ReturnsAsync([new(5, "Cà phê muối", 10, "Quán A", "Hà Nội", "1 A", true)]);
+        catalog.Setup(x => x.SearchAsync("dish", "Cafe trứng", "Hà Nội", 10, It.IsAny<CancellationToken>())).ReturnsAsync([new(9, "Cafe trứng", 12, "Quán C", "Hà Nội", "3 C", true)]);
+        var tools = new AgentToolExecutor(fixture.Dishes.Object, fixture.Tags.Object, Mock.Of<IRecommendationService>(), new(),
+            new(fixture.Routes.Object), new(), Mock.Of<IAgentTelemetry>(), catalogSearch: catalog.Object);
+        var suggestion = new AgentDishSuggestion([], false, false, "") { Mixed = true, AiWanted = true, Province = "Hà Nội" };
+
+        // STEP-02: Look up the model's dish.
+        var result = await tools.WithAiDishesAsync(AgentTestData.Context(null), suggestion, [new("Cà phê trứng Giảng", "kem trứng béo", Aliases: ["Cafe trứng"])], CancellationToken.None);
+
+        // STEP-03: Assert Cafe trứng is shown as an ai_knowledge dish and nothing is left as a name.
+        result.Dishes.Should().ContainSingle(dish => dish.DishId == 9 && dish.Basis == AgentSuggestionBasis.AiKnowledge);
+        result.AiOnly.Should().BeEmpty();
+    }
+
+    // TEST-121: A dish found for one AI name counts as shown for the next, and a name with spaces around it is not dropped by the length limit
+    // (2026-12-04 review: "Bún chả" and "Bún chả Hà Nội" listed Bún Chả twice from two restaurants).
+    /// <summary>Bún Chả is listed once; the second name stays a name marked as already on ANGI.</summary>
+    [Fact]
+    public async Task WithAiDishesAsync_SameDishForTwoNames_ListsItOnce()
+    {
+        // STEP-01: Prepare two restaurants selling Bún Chả, found by both names.
+        var cheap = Named(7, "Bún Chả"); cheap.Price = 40000;
+        var fixture = AgentTestData.Validator(cheap, Named(8, "Bún Chả"));
+        var catalog = new Mock<IAgentCatalogRepository>();
+        catalog.Setup(x => x.SearchAsync("dish", It.IsAny<string>(), "Hà Nội", 10, It.IsAny<CancellationToken>())).ReturnsAsync([]);
+        catalog.Setup(x => x.SearchAsync("dish", "Bún chả", "Hà Nội", 10, It.IsAny<CancellationToken>()))
+            .ReturnsAsync([new(7, "Bún Chả", 10, "Quán A", "Hà Nội", "1 A", true), new(8, "Bún Chả", 11, "Quán B", "Hà Nội", "2 B", true)]);
+        var tools = new AgentToolExecutor(fixture.Dishes.Object, fixture.Tags.Object, Mock.Of<IRecommendationService>(), new(),
+            new(fixture.Routes.Object), new(), Mock.Of<IAgentTelemetry>(), catalogSearch: catalog.Object);
+        var suggestion = new AgentDishSuggestion([], false, false, "") { Mixed = true, AiWanted = true, Province = "Hà Nội" };
+        var padded = "  Bún chả Hà Nội" + new string(' ', 100);
+
+        // STEP-02: Look up both names.
+        var result = await tools.WithAiDishesAsync(AgentTestData.Context(null), suggestion, [new("Bún chả", "nướng than"), new(padded, "món trưa")], CancellationToken.None);
+
+        // STEP-03: Assert the cheaper Bún Chả is listed once and the second name is kept as already on ANGI.
+        result.Dishes.Should().ContainSingle().Which.DishId.Should().Be(7);
+        result.AiOnly.Should().BeEquivalentTo(new[] { new AgentAiDish("Bún chả Hà Nội", "món trưa", OnAngi: true) });
+    }
+
+    private static readonly Tag Drink = new() { Id = 40, Name = "Đồ uống", Code = "drink", TagType = TagType.Category };
+    private static readonly Tag Main = new() { Id = 41, Name = "Món chính", Code = AgentScopedPlanning.MainTagCode, TagType = TagType.Category };
+
+    // TEST-122: A kind on a day with no meal named goes on one meal of that day, main meals first, instead of a question (user decision 2026-11-27,
+    // "vừa làm vừa hỏi"); the reply says which meal so the user can move it. Conversation 17 had put the drink on breakfast: lunch comes first.
+    /// <summary>One addition, on lunch of that day, with every other dish kept.</summary>
+    [Fact]
+    public async Task Add_KindWithoutMeal_GoesOnOneMainMeal()
+    {
+        // STEP-01: Prepare tools.
+        var (tools, context) = Setup();
+
+        // STEP-02: Run ExecuteAsync and keep result.
+        var result = await tools.ExecuteAsync(context, Call(new AgentEditOp("add", DayNumber: 1, KindTagIds: [40])), CancellationToken.None);
+
+        // STEP-03: Assert the result of result.GetProperty.
+        result.GetProperty("status").GetString().Should().Be("ready");
+        // STEP-04: Prepare change.
+        var change = context.PreparedChanges.Should().ContainSingle().Subject;
+        // STEP-05: Assert change.Type and change.Item.
+        change.Type.Should().Be("add");
+        change.Item.Should().Match<AgentItem>(item => item.DayNumber == 1 && item.MealSlot == "lunch" && item.DishId == 5);
+    }
+
+    // TEST-123: A replacement described in words no tag or name covers ("món Hàn") is picked for those words by the meal's pick step; sent as a plain
+    // main dish it got chả ốc hấp lá bưởi (conversation 131, 2026-11-28).
+    /// <summary>The pick step reads the op's wish and the replacement is the dish it picked.</summary>
+    [Fact]
+    public async Task Replace_WithWish_PicksForTheWish()
+    {
+        // STEP-01: Prepare seen, picker and tools and stub PickAsync.
+        AgentDishPickRequest? seen = null;
+        var picker = new Mock<IAgentDishPicker>();
+        picker.Setup(x => x.PickAsync(It.IsAny<AgentDishPickRequest>(), It.IsAny<CancellationToken>()))
+            .Callback<AgentDishPickRequest, CancellationToken>((request, _) => seen = request).ReturnsAsync(new AgentDishPick([6], []));
+        var (tools, context) = Setup(picker: picker.Object);
+
+        // STEP-02: Run ExecuteAsync and keep result.
+        var result = await tools.ExecuteAsync(context, Call(new AgentEditOp("replace", TargetItemKey: "l", Wish: "món Hàn")), CancellationToken.None);
+
+        // STEP-03: Assert the result of result.GetProperty, seen!.Wish and context.PreparedChanges.
+        result.GetProperty("status").GetString().Should().Be("ready");
+        seen!.Wish.Should().Be("món Hàn");
+        context.PreparedChanges.Should().ContainSingle().Which.Item!.DishId.Should().Be(6);
+    }
+
+    // TEST-124: A kind on a named meal is the best dish of that kind there, added next to the meal's dish with a grant under the unchanged state.
+    /// <summary>The state's meal requests stay as they were, so a later replan never turns the meal into a drink only (conversation 17).</summary>
+    [Fact]
+    public async Task Add_KindOnMeal_PlacesBesideTheMealWithoutTouchingState()
+    {
+        // STEP-01: Prepare tools and before.
+        var (tools, context) = Setup();
+        var before = context.State;
+
+        // STEP-02: Run ExecuteAsync and keep result.
+        var result = await tools.ExecuteAsync(context, Call(new AgentEditOp("add", DayNumber: 1, MealSlot: "lunch", KindTagIds: [40])), CancellationToken.None);
+
+        // STEP-03: Assert the result of result.GetProperty.
+        result.GetProperty("status").GetString().Should().Be("ready");
+        // STEP-04: Prepare change.
+        var change = context.PreparedChanges.Should().ContainSingle().Subject;
+        // STEP-05: Assert change.Type, change.Item and context.State.MealRequests.
+        change.Type.Should().Be("add");
+        change.Item.Should().Match<AgentItem>(item => item.DayNumber == 1 && item.MealSlot == "lunch" && item.DishId == 5 && item.ItemKey == "" && item.SortOrder == 1);
+        context.State.MealRequests.Should().BeEquivalentTo(before.MealRequests);
+        // STEP-06: Prepare grant.
+        var grant = context.Grants.Should().ContainSingle().Subject;
+        // STEP-07: Assert grant.DishIds and the result of AgentScopedPlanning.Fingerprint.
+        grant.DishIds.Should().Equal(5);
+        AgentScopedPlanning.Fingerprint(grant.Constraints, 1, "lunch").Should().Be(AgentScopedPlanning.Fingerprint(context.State, 1, "lunch"));
+    }
+
+    // TEST-125: An addition that names no dish ("thêm 1 món do bạn đề xuất vào bữa trưa ngày 2") gets one the backend picks for that meal, next to its dish.
+    /// <summary>Replay c192-1203c-x2: the op was refused, and the model suggested a dish instead with a reply whose draft slots stayed unfilled.</summary>
+    [Fact]
+    public async Task Add_NoDishNamed_BackendPicksOneForTheMeal()
+    {
+        // STEP-01: Prepare tools.
+        var (tools, context) = Setup();
+
+        // STEP-02: Run ExecuteAsync and keep result.
+        var result = await tools.ExecuteAsync(context, Call(new AgentEditOp("add", DayNumber: 1, MealSlot: "lunch")), CancellationToken.None);
+
+        // STEP-03: Assert the result of result.GetProperty.
+        result.GetProperty("status").GetString().Should().Be("ready");
+        // STEP-04: Prepare change.
+        var change = context.PreparedChanges.Should().ContainSingle().Subject;
+        // STEP-05: Assert change.Type and change.Item.
+        change.Type.Should().Be("add");
+        change.Item.Should().Match<AgentItem>(item => item.DayNumber == 1 && item.MealSlot == "lunch" && item.ItemKey == "");
+    }
+
+    // TEST-126: "đồ uống" sent as a dish name is pointed back to its catalog tag instead of being searched as a dish (conversation 20).
+    /// <summary>The comparison is with catalog tag names, never with the user's wording.</summary>
+    [Fact]
+    public async Task Add_KindNameAsDishName_IsSentBackToItsTag()
+    {
+        // STEP-01: Prepare tools.
+        var (tools, context) = Setup();
+
+        // STEP-02: Run ExecuteAsync and keep result.
+        var result = await tools.ExecuteAsync(context, Call(new AgentEditOp("add", DayNumber: 1, MealSlot: "lunch", DishName: "đồ uống")), CancellationToken.None);
+
+        // STEP-03: Assert the result of result.GetProperty and context.PreparedChanges.
+        result.GetProperty("status").GetString().Should().Be("invalid_arguments");
+        result.GetProperty("warnings")[0].GetString().Should().Contain("kindTagIds=[40]");
+        context.PreparedChanges.Should().BeNull();
+    }
+
+    // TEST-127: An op's shape is checked, and only a plan can be edited.
+    /// <summary>A double target, a removal naming two dishes or a dish beside whole=true, whole on an addition and a chat with no plan are sent back to the model.</summary>
+    [Fact]
+    public async Task BadOps_AreSentBack()
+    {
+        // STEP-01: Prepare tools.
+        var (tools, context) = Setup();
+        // STEP-02: Assert the result of tools.ExecuteAsync.
+        (await tools.ExecuteAsync(context, Call(new AgentEditOp("add", DayNumber: 1, MealSlot: "lunch", DishId: 6, KindTagIds: [40])), CancellationToken.None))
+            .GetProperty("status").GetString().Should().Be("invalid_arguments");
+        (await tools.ExecuteAsync(context, Call(new AgentEditOp("remove", DayNumber: 1, MealSlot: "lunch", DishId: 6, DishName: "Cơm thố")), CancellationToken.None))
+            .GetProperty("status").GetString().Should().Be("invalid_arguments");
+        (await tools.ExecuteAsync(context, Call(new AgentEditOp("remove", DayNumber: 1, MealSlot: "lunch", DishName: "Trà đá", Whole: true)), CancellationToken.None))
+            .GetProperty("status").GetString().Should().Be("invalid_arguments");
+        (await tools.ExecuteAsync(context, Call(new AgentEditOp("add", DayNumber: 1, MealSlot: "lunch", DishId: 6, Whole: true)), CancellationToken.None))
+            .GetProperty("status").GetString().Should().Be("invalid_arguments");
+
+        // STEP-03: Prepare noPlanTools.
+        var (noPlanTools, noPlan) = Setup(withPlan: false);
+        // STEP-04: Assert the result of noPlanTools.ExecuteAsync.
+        (await noPlanTools.ExecuteAsync(noPlan, Call(new AgentEditOp("add", DayNumber: 1, MealSlot: "lunch", DishId: 6)), CancellationToken.None))
+            .GetProperty("status").GetString().Should().Be("invalid_arguments");
+    }
+
+    // TEST-128: A dish picked by id is that exact dish (an id alone was ignored and another dish ranked in, replay of conversation 16); with no meal it goes
+    // to the meal it fits on that day, main meals first; a longer trip with no day is asked.
+    /// <summary>Dish 6 fits lunch and dinner and is put on lunch; with no day the result asks for one.</summary>
+    [Fact]
+    public async Task Add_DishWithoutMeal_IsThatDishOnTheMealItFits_AndNoDayIsAsked()
+    {
+        // STEP-01: Prepare tools.
+        var (tools, context) = Setup();
+
+        // STEP-02: Run ExecuteAsync and keep placed.
+        var placed = await tools.ExecuteAsync(context, Call(new AgentEditOp("add", DayNumber: 1, DishId: 6)), CancellationToken.None);
+        // STEP-03: Assert the result of placed.GetProperty and context.PreparedChanges.
+        placed.GetProperty("status").GetString().Should().Be("ready");
+        context.PreparedChanges.Should().ContainSingle().Which.Item.Should().Match<AgentItem>(item => item.MealSlot == "lunch" && item.DishId == 6);
+
+        // STEP-04: Run ExecuteAsync and keep noDay.
+        var noDay = await tools.ExecuteAsync(context, Call(new AgentEditOp("add", DishId: 6)), CancellationToken.None);
+        // STEP-05: Assert the result of noDay.GetProperty and context.PreparedChanges.
+        noDay.GetProperty("results")[0].GetProperty("status").GetString().Should().Be("needs_day");
+        context.PreparedChanges.Should().BeNull();
+    }
+
+    // TEST-129: Replacing the meal's only main dish by a named dish keeps its key and stores the request, so a replan still serves it.
+    /// <summary>The replacement change targets lunch's item; the state gains the lunch request and the grant is issued under that state.</summary>
+    [Fact]
+    public async Task Replace_MainDishByName_KeepsKeyAndStoresTheRequest()
+    {
+        // STEP-01: Prepare tools.
+        var (tools, context) = Setup();
+
+        // STEP-02: Run ExecuteAsync and keep result.
+        var result = await tools.ExecuteAsync(context, Call(new AgentEditOp("replace", DayNumber: 1, MealSlot: "lunch", DishId: 6)), CancellationToken.None);
+
+        // STEP-03: Assert the result of result.GetProperty.
+        result.GetProperty("status").GetString().Should().Be("ready");
+        // STEP-04: Prepare change.
+        var change = context.PreparedChanges.Should().ContainSingle().Subject;
+        // STEP-05: Assert change and context.State.MealRequests.
+        change.Should().Match<AgentChange>(c => c.Type == "replace" && c.TargetItemKey == "l" && c.Item!.ItemKey == "l" && c.Item.DishId == 6);
+        context.State.MealRequests.Should().ContainSingle(request => request.DayNumber == 1 && request.MealSlot == "lunch" && request.DishId == 6);
+        // STEP-06: Prepare grant.
+        var grant = context.Grants.Should().ContainSingle().Subject;
+        // STEP-07: Assert the result of AgentScopedPlanning.Fingerprint.
+        AgentScopedPlanning.Fingerprint(grant.Constraints, 1, "lunch").Should().Be(AgentScopedPlanning.Fingerprint(context.State, 1, "lunch"));
+    }
+
+    // TEST-130: A replacement in a meal with several dishes is asked about (which dish), and a removal takes the key, the meal, the day or the meal on every day.
+    /// <summary>needs_target lists the meal's dishes; removals list exactly the items that go.</summary>
+    [Fact]
+    public async Task Replace_InMealWithTwoDishes_AsksWhich_AndRemovalsTakeWhatTheyName()
+    {
+        // STEP-01: Prepare tools.
+        var (tools, context) = Setup(extra: AgentTestData.Item(5, "l2", 1, "lunch") with { SortOrder = 1 });
+
+        // STEP-02: Run ExecuteAsync and keep which.
+        var which = await tools.ExecuteAsync(context, Call(new AgentEditOp("replace", DayNumber: 1, MealSlot: "lunch")), CancellationToken.None);
+        // STEP-03: Assert the result of which.GetProperty and context.PreparedChanges.
+        which.GetProperty("results")[0].GetProperty("status").GetString().Should().Be("needs_target");
+        which.GetProperty("results")[0].GetProperty("dishes").GetArrayLength().Should().Be(2);
+        context.PreparedChanges.Should().BeNull();
+
+        // STEP-04: Run ExecuteAsync.
+        await tools.ExecuteAsync(context, Call(new AgentEditOp("remove", TargetItemKey: "l2")), CancellationToken.None);
+        // STEP-05: Assert the result of context.PreparedChanges!.Select.
+        context.PreparedChanges!.Select(change => change.TargetItemKey).Should().Equal("l2");
+        // STEP-06: Run ExecuteAsync.
+        await tools.ExecuteAsync(context, Call(new AgentEditOp("remove", DayNumber: 1, MealSlot: "lunch", Whole: true)), CancellationToken.None);
+        // STEP-07: Assert the result of context.PreparedChanges!.Select.
+        context.PreparedChanges!.Select(change => change.TargetItemKey).Should().BeEquivalentTo(new[] { "l", "l2" });
+        // STEP-08: Run ExecuteAsync.
+        await tools.ExecuteAsync(context, Call(new AgentEditOp("remove", DayNumber: 1, Whole: true)), CancellationToken.None);
+        // STEP-09: Assert context.PreparedChanges!.
+        context.PreparedChanges!.Should().HaveCount(4).And.OnlyContain(change => change.Type == "remove");
+        // STEP-10: Run ExecuteAsync.
+        await tools.ExecuteAsync(context, Call(new AgentEditOp("remove", MealSlot: "dinner", Whole: true)), CancellationToken.None);
+        // STEP-11: Assert the result of context.PreparedChanges!.Select.
+        context.PreparedChanges!.Select(change => change.TargetItemKey).Should().Equal("d");
+    }
+
+    // TEST-131: "xóa trà đá" read as lunch of day 1 took the rice too (committee review 2026-12-01). A removal that names a dish by name, id or kind takes
+    // only that dish; one that names nothing in a meal of two dishes is asked about instead of emptying the meal.
+    /// <summary>By name, by kind and by id only the drink goes; with nothing named the result is needs_target and nothing changes.</summary>
+    [Fact]
+    public async Task Remove_InMealWithTwoDishes_TakesOnlyTheNamedDish_OrAsks()
+    {
+        // STEP-01: Prepare tools.
+        var (tools, context) = Setup(extra: AgentTestData.Item(5, "l2", 1, "lunch") with { SortOrder = 1 });
+
+        // STEP-02: Run ExecuteAsync and keep byName.
+        var byName = await tools.ExecuteAsync(context, Call(new AgentEditOp("remove", DayNumber: 1, MealSlot: "lunch", DishName: "tra da")), CancellationToken.None);
+        // STEP-03: Assert the result of byName.GetProperty and the result of context.PreparedChanges!.Select.
+        byName.GetProperty("status").GetString().Should().Be("ready");
+        context.PreparedChanges!.Select(change => change.TargetItemKey).Should().Equal("l2");
+
+        // STEP-04: Run ExecuteAsync.
+        await tools.ExecuteAsync(context, Call(new AgentEditOp("remove", DayNumber: 1, KindTagIds: [40])), CancellationToken.None);
+        // STEP-05: Assert the result of context.PreparedChanges!.Select.
+        context.PreparedChanges!.Select(change => change.TargetItemKey).Should().Equal("l2");
+
+        // STEP-06: Run ExecuteAsync.
+        await tools.ExecuteAsync(context, Call(new AgentEditOp("remove", DayNumber: 1, MealSlot: "lunch", DishId: 5)), CancellationToken.None);
+        // STEP-07: Assert the result of context.PreparedChanges!.Select.
+        context.PreparedChanges!.Select(change => change.TargetItemKey).Should().Equal("l2");
+
+        // STEP-08: Run ExecuteAsync and keep ask.
+        var ask = await tools.ExecuteAsync(context, Call(new AgentEditOp("remove", DayNumber: 1, MealSlot: "lunch")), CancellationToken.None);
+        // STEP-09: Assert the result of ask.GetProperty and context.PreparedChanges.
+        ask.GetProperty("results")[0].GetProperty("status").GetString().Should().Be("needs_target");
+        ask.GetProperty("results")[0].GetProperty("dishes").GetArrayLength().Should().Be(2);
+        context.PreparedChanges.Should().BeNull();
+
+        // STEP-10: Run ExecuteAsync and keep missing.
+        var missing = await tools.ExecuteAsync(context, Call(new AgentEditOp("remove", DayNumber: 1, MealSlot: "lunch", DishName: "bún chả")), CancellationToken.None);
+        // STEP-11: Assert the result of missing.GetProperty and context.PreparedChanges.
+        missing.GetProperty("results")[0].GetProperty("status").GetString().Should().Be("nothing_there");
+        context.PreparedChanges.Should().BeNull();
+    }
+
+    // TEST-132: A meal's only dish needs no whole flag, and a dish named with no day is found on the trip.
+    /// <summary>Dinner of day 1 holds one dish and goes; "Trà đá" with no day or meal is the one lunch drink.</summary>
+    [Fact]
+    public async Task Remove_OnlyDishOfMeal_AndNamedDishWithoutDay_AreTaken()
+    {
+        // STEP-01: Prepare tools.
+        var (tools, context) = Setup(extra: AgentTestData.Item(5, "l2", 1, "lunch") with { SortOrder = 1 });
+
+        // STEP-02: Run ExecuteAsync.
+        await tools.ExecuteAsync(context, Call(new AgentEditOp("remove", DayNumber: 1, MealSlot: "dinner")), CancellationToken.None);
+        // STEP-03: Assert the result of context.PreparedChanges!.Select.
+        context.PreparedChanges!.Select(change => change.TargetItemKey).Should().Equal("d");
+
+        // STEP-04: Run ExecuteAsync.
+        await tools.ExecuteAsync(context, Call(new AgentEditOp("remove", DishName: "Trà đá")), CancellationToken.None);
+        // STEP-05: Assert the result of context.PreparedChanges!.Select.
+        context.PreparedChanges!.Select(change => change.TargetItemKey).Should().Equal("l2");
+    }
+
+    // TEST-133: A replacement the user did not name stays within 10 km of breakfast and dinner: with every candidate about 39 km away the meal is kept and
+    // the result says how far the nearest is; a dish the user named is taken however far it is (edit-swap, c21: edits put dishes 22–26 km away).
+    /// <summary>The hard leg between meals holds in edits too (user decision 2026-12-02).</summary>
+    [Fact]
+    public async Task Replace_Unnamed_StaysWithinHardLeg_NamedIsTaken()
+    {
+        // STEP-01: Prepare tools.
+        var (tools, context) = Setup(farCandidates: true);
+        context.Source = context.Source! with { Items = [.. context.Source.Items.Select(item => item with { Latitude = 16.05m, Longitude = 108.2m })] };
+
+        // STEP-02: Run ExecuteAsync and keep far and op.
+        var far = await tools.ExecuteAsync(context, Call(new AgentEditOp("replace", TargetItemKey: "l")), CancellationToken.None);
+        var op = far.GetProperty("results")[0];
+        // STEP-03: Assert the result of op.GetProperty and context.PreparedChanges ?? []).
+        op.GetProperty("status").GetString().Should().Be("no_dish");
+        op.GetProperty("reason").GetString().Should().Contain("10 km").And.Contain("gần nhất cách");
+        (context.PreparedChanges ?? []).Should().BeEmpty();
+
+        // STEP-04: Run ExecuteAsync and keep named.
+        var named = await tools.ExecuteAsync(context, Call(new AgentEditOp("replace", TargetItemKey: "l", DishId: 6)), CancellationToken.None);
+        // STEP-05: Assert the result of named.GetProperty.
+        named.GetProperty("status").GetString().Should().Be("ready");
+    }
+
+    /// <summary>A two-day trip with breakfast 1, lunch 2 (a main dish) and dinner 3 on day 1; dish 5 is a drink, dish 6 a main dish serving lunch and dinner.
+    /// With <paramref name="farCandidates"/> the restaurants of dishes 1 and 6 are about 39 km north of the default one.</summary>
+    private static (AgentToolExecutor Tools, AgentContext Context) Setup(bool withPlan = true, AgentItem? extra = null, IAgentDishPicker? picker = null, bool farCandidates = false)
+    {
+        var drink = AgentTestData.Dish(5); drink.Name = "Trà đá"; drink.DishTags.Add(new() { TagId = Drink.Id, Tag = Drink });
+        var main = AgentTestData.Dish(6); main.Name = "Cơm thố"; main.DishTags.Add(new() { TagId = Main.Id, Tag = Main });
+        var first = AgentTestData.Dish(1);
+        if (farCandidates) { main.Restaurant.Latitude = 16.40m; first.Restaurant.Latitude = 16.40m; }
+        var lunch = AgentTestData.Dish(2); lunch.DishTags.Add(new() { TagId = Main.Id, Tag = Main });
+        var fixture = AgentTestData.Validator(first, lunch, AgentTestData.Dish(3), drink, main);
+        fixture.Tags.Setup(x => x.GetTagsAsync(null, It.IsAny<CancellationToken>())).ReturnsAsync(new[] { Drink, Main });
+        fixture.Dishes.Setup(x => x.GetCandidateIdsAsync(It.IsAny<DishCandidateFilter>(), It.IsAny<int>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((DishCandidateFilter filter, int _, CancellationToken _) =>
+                filter.DishIds.Count > 0 ? filter.CompatibleMealTimeCode is null or "lunch" or "dinner" ? filter.DishIds.ToArray() : []
+                : filter.TagIds.Contains(Drink.Id) ? new[] { 5 } : new[] { 1, 6 });
+        AgentItem[] items = [AgentTestData.Item(1, "b", 1, "breakfast"), AgentTestData.Item(2, "l", 1, "lunch"), AgentTestData.Item(3, "d", 1, "dinner"), .. extra is null ? Array.Empty<AgentItem>() : [extra]];
+        var context = AgentTestData.Context(withPlan ? AgentTestData.Snapshot(items) : null);
+        context.State = context.State with { MealSlots = ["breakfast", "lunch", "dinner"] };
+        var tools = new AgentToolExecutor(fixture.Dishes.Object, fixture.Tags.Object, Mock.Of<IRecommendationService>(), new(),
+            new(fixture.Routes.Object), new(), Mock.Of<IAgentTelemetry>(), catalogSearch: new Mock<ANGI.Application.Common.Interfaces.Repositories.Agent.IAgentCatalogRepository>().Object, picker: picker);
+        return (tools, context);
+    }
+
+    /// <summary>Serializes the strict edit_plan call: every op field present, kindTagIds an empty array when unused.</summary>
+    private static AgentToolCall Call(params AgentEditOp[] ops) => new("e", "edit_plan", JsonSerializer.SerializeToElement(new
+    {
+        ops = ops.Select(op => new { op = op.Op, targetItemKey = op.TargetItemKey, dayNumber = op.DayNumber, mealSlot = op.MealSlot, dishId = op.DishId, dishName = op.DishName, kindTagIds = op.KindTagIds ?? [], wish = op.Wish, whole = op.Whole })
+    }));
+
+    private static readonly AgentOfferedDish[] Shown = Enumerable.Range(1, 10).Select(id => new AgentOfferedDish(id, $"Món {id}", id, $"Quán {id}", "community")).ToArray();
+
+    private static AgentState Known => new() { NumDays = 3, MealSlots = ["breakfast", "lunch", "dinner"], OfferedDishes = Shown, OfferedLists = [new(4, null, Shown)] };
+
+    /// <summary>A ranking whose state pins the first shown dishes as requests, plus an optional extra request.</summary>
+    private static AgentRecommendationInput Copy(int count, AgentMealRequest? extra = null) => new(State: new AgentState
+    {
+        NumDays = 3,
+        MealRequests = [.. Shown.Take(count).Select(dish => new AgentMealRequest(null, null, null, null, [], DishId: dish.DishId)), .. extra is null ? [] : new[] { extra }]
+    });
+
+    // TEST-134: Ten shown dishes for nine meals become fromOffered on the list holding them, with no pinned requests.
+    /// <summary>A shown list longer than the meals becomes a plan from that list.</summary>
+    [Fact]
+    public void WholeListForFewerMeals_BecomesPlanFromList()
+    {
+        // STEP-01: Prepare pooled.
+        var pooled = AgentToolExecutor.OfferedListAsPool(Copy(10), Known);
+
+        // STEP-02: Assert pooled, pooled!.FromOffered and pooled.OfferedListIds.
+        pooled.Should().NotBeNull();
+        pooled!.FromOffered.Should().BeTrue();
+        pooled.OfferedListIds.Should().Equal(4);
+        pooled.State!.MealRequests.Should().BeEmpty();
+    }
+
+    // TEST-135: offeredQuote must be the user's own words (accents and case aside), in this message or the waiting plan request; a quote the user never
+    // wrote, or none, does not count.
+    /// <summary>offeredQuote counts only when the user wrote it.</summary>
+    [Fact]
+    public void OfferedQuoted_OnlyUserWords()
+    {
+        // STEP-01: Prepare context.
+        var context = new AgentContext
+        {
+            ConversationId = 1, UserId = 1,
+            State =new AgentState { PendingPlanningRequest = new(["Lập lịch cho tôi các món mà cộng đồng thích"]) },
+            Request = new ANGI.Application.DTOs.Agent.SendAgentMessageRequestDto { ClientMessageId = 1, ExpectedConversationVersion = 1, Content = "3 ngày" }
+        };
+
+        // STEP-02: Assert the result of AgentToolExecutor.OfferedQuoted.
+        AgentToolExecutor.OfferedQuoted(context, "các món mà cộng đồng thích").Should().BeTrue();
+        AgentToolExecutor.OfferedQuoted(context, "cac mon ma cong dong thich").Should().BeTrue();
+        AgentToolExecutor.OfferedQuoted(context, "mấy món trên").Should().BeFalse();
+        AgentToolExecutor.OfferedQuoted(context, null).Should().BeFalse();
+    }
+
+    // TEST-136: Two shown dishes ("lập lịch có 2 món trên"), a request placed on a day, or a dish the chat never showed stay as the model sent them.
+    /// <summary>Requests that are not the whole shown list stay as the model sent them.</summary>
+    [Fact]
+    public void PinnedRequests_AreLeftAlone()
+    {
+        // STEP-01: Assert the result of AgentToolExecutor.OfferedListAsPool.
+        AgentToolExecutor.OfferedListAsPool(Copy(2), Known).Should().BeNull();
+        AgentToolExecutor.OfferedListAsPool(Copy(9, new AgentMealRequest(2, "lunch", null, null, [], DishId: 10)), Known).Should().BeNull();
+        AgentToolExecutor.OfferedListAsPool(Copy(9, new AgentMealRequest(null, null, null, null, [], DishId: 99)), Known).Should().BeNull();
+    }
+
+    // TEST-137: Pointing words are not catalog names; covers "cái này", "món đó", a real dish and empty text.
+    /// <summary>Stops a lookup that could only report a false "not found".</summary>
+    [Theory]
+    [InlineData("cái này", true)]
+    [InlineData("món đó", true)]
+    [InlineData("Phở Gà", false)]
+    [InlineData("  ", false)]
+    public void IsPointingOnly_ReadsWords(string name, bool expected)
+    {
+        // STEP-01: Assert AgentToolExecutor.IsPointingOnly() is expected.
+        AgentToolExecutor.IsPointingOnly(name).Should().Be(expected);
+    }
+
+    // TEST-138: A meal left empty because nothing was close enough is open again once a later ranking arranges a close dish for it (eval c194-fix-x2: two
+    // breakfasts emptied by a pricey plan stayed empty in the 600k plan that followed).
+    /// <summary>The far meal is skipped after the first ranking and open again after the second, when a close dish exists.</summary>
+    [Fact]
+    public async Task ExecuteAsync_DistanceSkippedMeal_IsOpenAgainWhenACloseDishIsArranged()
+    {
+        // STEP-01: Prepare two dishes 33 km apart for a one-day lunch and dinner, and a third one next to the first that the catalog adds later.
+        ANGI.Domain.Entities.Dish Make(int id, decimal latitude) { var dish = AgentTestData.Dish(id); dish.Restaurant!.Latitude = latitude; return dish; }
+        var fixture = AgentTestData.Validator(Make(1, 16.05m), Make(2, 16.35m), Make(3, 16.051m));
+        int[] ids = [1, 2];
+        fixture.Dishes.Setup(x => x.GetCandidateIdsAsync(It.IsAny<DishCandidateFilter>(), It.IsAny<int>(), It.IsAny<CancellationToken>())).ReturnsAsync(() => ids);
+        var context = AgentTestData.Context();
+        context.State = context.State with { NumDays = 1, MealSlots = ["lunch", "dinner"] };
+        var tools = new AgentToolExecutor(fixture.Dishes.Object, fixture.Tags.Object, Mock.Of<IRecommendationService>(), new(), new(fixture.Routes.Object), new(), Mock.Of<IAgentTelemetry>());
+
+        // STEP-02: Rank once and assert one meal is skipped for distance.
+        await tools.ExecuteAsync(context, Call(Input()), CancellationToken.None);
+        context.State.DistanceSkippedMeals.Should().ContainSingle();
+        context.State.SkippedMeals.Should().Equal(context.State.DistanceSkippedMeals);
+
+        // STEP-03: Rank again once the close dish exists and assert the meal is open again.
+        ids = [1, 2, 3];
+        context.FirstRecommendation = null;
+        context.ArrangedPicks.Clear();
+        context.FarMeals.Clear();
+        await tools.ExecuteAsync(context, Call(Input()), CancellationToken.None);
+        context.State.DistanceSkippedMeals.Should().BeNull();
+        context.State.SkippedMeals.Should().BeNull();
     }
 }
