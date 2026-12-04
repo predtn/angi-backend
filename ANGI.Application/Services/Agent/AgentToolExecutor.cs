@@ -1474,10 +1474,10 @@ public sealed class AgentToolExecutor(IDishRepository dishes, ITagRepository tag
                 !ranked.RequestId.HasValue && ranked.Scores is not null)
                 throw Invalid("Dịch vụ gợi ý trả kết quả không hợp lệ.");
             // STEP-27: A plan with no taste to follow takes what the ANGI community likes most (user decision 2026-12-04), as one that asks for it does.
-            // Personalized only when there is a taste to follow (a profile or tastes said in the chat, user decision 2026-12-04): reco also ranks a new user's
+            // Personalized only when there is a taste to follow (a profile or tastes said in the chat for the whole trip or for this day or meal, user decision 2026-12-04): reco also ranks a new user's
             // empty vector and answers with a request id, which tagged a new user's plan "personalized" (measured 2026-12-03). The candidates are ordered by
             // likes before the top is taken, every branch kept so a closer one can still be picked; they came ordered by the restaurant's rating. Dishes reco left out stay out.
-            var tasted = state.Preferences?.BaselineVector?.Any(value => value != 0) == true || state.TasteTargets.Any();
+            var tasted = state.Preferences?.BaselineVector?.Any(value => value != 0) == true || AgentScopedPlanning.Targets(state, vectorSlot.Day, vectorSlot.Meal).Length > 0;
             var personal = ranked.RequestId.HasValue && tasted;
             var byLikes = input.SortBy == "likes" || !personal;
             if (byLikes && !personal)

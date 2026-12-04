@@ -652,12 +652,15 @@ public sealed class AgentToolExecutorTests
 
     // TEST-25: A reco ranking is "personalized" only with a taste to follow, from the survey or said in the chat (user decision 2026-12-04): reco also
     // ranks a new user's empty vector and answers with a request id. With neither, the plan takes the most liked dishes, not reco's or the rating's order.
+    // A taste said for one day counts for that day only; covers no taste, a profile, a taste for the whole trip, for day 1 and for day 2 (the search is day 1).
     /// <summary>A reco ranking counts as personalized only with a taste to follow; otherwise the most liked dish comes first and the grant says "community".</summary>
     [Theory]
-    [InlineData(false, false, AgentPlanBasis.Community, 2)]
-    [InlineData(true, false, AgentPlanBasis.Personalized, 1)]
-    [InlineData(false, true, AgentPlanBasis.Personalized, 1)]
-    public async Task ExecuteAsync_PersonalizedBasisNeedsATaste(bool hasProfile, bool saidTaste, string expected, int first)
+    [InlineData(false, null, AgentPlanBasis.Community, 2)]
+    [InlineData(true, null, AgentPlanBasis.Personalized, 1)]
+    [InlineData(false, "trip", AgentPlanBasis.Personalized, 1)]
+    [InlineData(false, "day 1", AgentPlanBasis.Personalized, 1)]
+    [InlineData(false, "day 2", AgentPlanBasis.Community, 2)]
+    public async Task ExecuteAsync_PersonalizedBasisNeedsATaste(bool hasProfile, string? saidFor, string expected, int first)
     {
         // STEP-01: Prepare two dishes, the second more liked, that reco and the rating order both put second, and stub GetCandidateIdsAsync and RecommendConversationAsync.
         var liked = AgentTestData.Dish(2);
@@ -671,7 +674,8 @@ public sealed class AgentToolExecutorTests
         context.State = context.State with
         {
             Preferences = new() { Initialized = true, BaselineVector = hasProfile ? [0, 0, 0, 0, 0, 0.8, 0, 0, 0, 0, 0, 0] : null },
-            TasteTargets = saidTaste ? [new("sour", 0.8)] : []
+            TasteTargets = saidFor == "trip" ? [new("sour", 0.8)] : [],
+            TasteOverrides = saidFor is "day 1" or "day 2" ? [new((short)(saidFor == "day 1" ? 1 : 2), null, [new("sour", 0.8)])] : []
         };
         var tools = new AgentToolExecutor(fixture.Dishes.Object, fixture.Tags.Object, reco.Object, new(), new(fixture.Routes.Object), new(), Mock.Of<IAgentTelemetry>());
 
