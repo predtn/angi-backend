@@ -1473,17 +1473,27 @@ public sealed class AgentToolExecutor(IDishRepository dishes, ITagRepository tag
                 ranked.RequestId.HasValue && (ranked.Scores is null || ranked.Scores.Count != ranked.DishIds.Count || ranked.Scores.Any(x => !double.IsFinite(x))) ||
                 !ranked.RequestId.HasValue && ranked.Scores is not null)
                 throw Invalid("Dịch vụ gợi ý trả kết quả không hợp lệ.");
-            // STEP-27: Add ranked.RequestId to requestIds.
+            // STEP-27: A plan with no taste to follow takes what the ANGI community likes most (user decision 2026-12-04), as one that asks for it does.
+            // Personalized only when there is a taste to follow (a profile or tastes said in the chat, user decision 2026-12-04): reco also ranks a new user's
+            // empty vector and answers with a request id, which tagged a new user's plan "personalized" (measured 2026-12-03). The candidates are ordered by
+            // likes before the top is taken, every branch kept so a closer one can still be picked; they came ordered by the restaurant's rating. Dishes reco left out stay out.
+            var tasted = state.Preferences?.BaselineVector?.Any(value => value != 0) == true || state.TasteTargets.Any();
+            var personal = ranked.RequestId.HasValue && tasted;
+            var byLikes = input.SortBy == "likes" || !personal;
+            if (byLikes && !personal)
+                ranked = new RecommendationResult(null, eligible.Where(dish => allowed.Contains(dish.Id) && !ranked.IgnoredDishIds.Contains(dish.Id))
+                    .OrderByDescending(dish => dish.LikeCount - dish.DislikeCount).ThenByDescending(dish => dish.LikeCount).Select(dish => dish.Id).Take(topK).ToArray(), ranked.IgnoredDishIds);
+            // STEP-28: Add ranked.RequestId to requestIds.
             requestIds.Add(ranked.RequestId);
-            // STEP-28: Set ignoredTotal.
+            // STEP-29: Set ignoredTotal.
             ignoredTotal += ranked.IgnoredDishIds.Count;
-            // STEP-29: Prepare rankedIds through ranked.DishIds.Distinct().ToArray and catalog from dishes.GetCardDishesAsync.
+            // STEP-30: Prepare rankedIds through ranked.DishIds.Distinct().ToArray and catalog from dishes.GetCardDishesAsync.
             // Loại ID trùng nhưng giữ thứ tự ranking; lấy metadata từ catalog backend thay vì để LLM tự bịa.
             var rankedIds = ranked.DishIds.Distinct().ToArray();
             var catalog = known?.Catalog ?? (await dishes.GetCardDishesAsync(rankedIds, ct)).ToDictionary(x => x.Id);
-            // STEP-30: When mealKey exists, set _rankedMeals[mealKey].
+            // STEP-31: When mealKey exists, set _rankedMeals[mealKey].
             if (mealKey is not null) _rankedMeals[mealKey] = new(eligible, ranked, catalog);
-            // STEP-31: Prepare actual through Select(filtered).Where(filtered).ToArray and distinct from actual.DistinctBy.
+            // STEP-32: Prepare actual through Select(filtered).Where(filtered).ToArray and distinct from actual.DistinctBy.
             var actual = rankedIds.Where(catalog.ContainsKey).Select(id => catalog[id])
                 .Where(d => ProvinceSearch.Same(d.Restaurant.ProvinceName, state.Province) &&
                     (namedDishIds.Length > 0 || FitsMeal(d, mealSlot)) && (!restaurantId.HasValue || d.RestaurantId == restaurantId) &&
@@ -1491,7 +1501,7 @@ public sealed class AgentToolExecutor(IDishRepository dishes, ITagRepository tag
             // Catalog có cùng một món ở nhiều quán với cùng vector nên điểm gần như bằng nhau: chỉ giữ bản xếp hạng cao nhất
             // của mỗi tên. Khi chia theo bữa, ưu tiên tên chưa dùng ở bữa trước (OrderBy ổn định nên vẫn giữ thứ tự ranking).
             var distinct = distinctNames ? actual.DistinctBy(d => AgentScopedPlanning.Normalize(d.Name)).ToArray() : actual;
-            // STEP-32: When namedCenter exists, distinctNames is true and ranked.Scores exists, prepare scoreById as Dictionary<int, double>, repeat the inner loop and 1 more action(s).
+            // STEP-33: When namedCenter exists, distinctNames is true and ranked.Scores exists, prepare scoreById as Dictionary<int, double>, repeat the inner loop and 1 more action(s).
             // Danh sách theo điểm đánh giá (không có score) không có căn cứ về khẩu vị để so "gần bằng nhau" nên giữ nguyên thứ tự.
             if (namedCenter is not null && distinctNames && ranked.Scores is { } rankedScores)
             {
@@ -1508,48 +1518,45 @@ public sealed class AgentToolExecutor(IDishRepository dishes, ITagRepository tag
             // A plan of what the ANGI community likes most ("cộng đồng đánh giá cao", "mọi người đánh giá cao", conversation 191): the same filtered candidates,
             // ordered by likes as a mixed suggestion's community group is. Sent as a wish, the pick step had no likes to go by and found nothing for lunch and dinner.
             if (input.SortBy == "likes") distinct = SortedTop(distinct, "likes").ToArray();
-            // STEP-33: Prepare chosen.
+            // STEP-34: Prepare chosen.
             var chosen = distinct;
-            // STEP-34: When diversify is true, set chosen.
+            // STEP-35: When diversify is true, set chosen.
             if (diversify)
                 chosen = chosen.OrderBy(d => usedNames.Contains(AgentScopedPlanning.Normalize(d.Name)!) ? 1 : 0)
                     .Take(perMealSearch ? mealQuota : SplitPartQuota(requested, scope, input.TopK)).ToArray();
-            // STEP-35: Prepare likelyPicks, then call usedNames.UnionWith.
+            // STEP-36: Prepare likelyPicks, then call usedNames.UnionWith.
             // Chỉ ghi nhận các món đầu, mỗi vị trí (ngày) của bữa một món, vì đó là món gần như chắc được chọn;
             // ghi cả danh sách thì phần sau bị đẩy xuống món xếp hạng thấp hoặc hết món mới.
             var likelyPicks = mealSlot is null ? chosen : chosen.Take(slots.Count(x => x.Meal == mealSlot));
             usedNames.UnionWith(likelyPicks.Select(d => AgentScopedPlanning.Normalize(d.Name)!));
-            // STEP-36: When mealSlot exists, set chosenByMeal[mealSlot].
+            // STEP-37: When mealSlot exists, set chosenByMeal[mealSlot].
             if (mealSlot is not null) chosenByMeal[mealSlot] = chosen;
             if (mealSlot is not null) pools[mealSlot] = distinct;
-            // STEP-37: Add the built entries to picked.
+            // STEP-38: Add the built entries to picked.
             picked.AddRange(chosen.Where(d => picked.All(x => x.Id != d.Id)));
-            // STEP-38: Prepare constraints.
+            // STEP-39: Prepare constraints.
             // Grant là bằng chứng backend đã cấp các món này cho đúng ngày/bữa và điều kiện lọc.
             // Validator dựa vào grant để chặn model thêm/thay bằng ID chưa được cấp hoặc sai scope.
             var constraints = state with { TagIds = mealTags, ExcludeTagIds = excludeTags, MaxPricePerMeal = maxPrice, RadiusKm = place is null ? radius : state.RadiusKm };
-            // STEP-39: Queue the built entry through context.Grants.Add.
+            // STEP-40: Queue the built entry through context.Grants.Add.
             // The basis tells the preview how its dishes were chosen (user request 2026-12-03: show whether a plan follows the user's taste or the community).
-            // Personalized only when there is a taste to follow (a profile or tastes said in the chat): reco also ranks a new user's empty vector and
-            // answers with a request id, which tagged a new user's plan "personalized" (measured 2026-12-03).
-            var tasted = state.Preferences?.BaselineVector?.Any(value => value != 0) == true || state.TasteTargets.Any();
-            var basis = input.SortBy == "likes" ? AgentPlanBasis.Community : ranked.RequestId.HasValue && tasted ? AgentPlanBasis.Personalized : AgentPlanBasis.Rating;
+            var basis = byLikes ? AgentPlanBasis.Community : personal ? AgentPlanBasis.Personalized : AgentPlanBasis.Rating;
             context.Grants.Add(new(scope.DayNumber, mealSlot, chosen.Select(x => x.Id).ToArray(), ranked.RequestId, constraints, basis));
-            // STEP-40: Prepare reserve through Where(filtered).Select(filtered).ToArray.
+            // STEP-41: Prepare reserve through Where(filtered).Select(filtered).ToArray.
             // Phần còn lại của cùng danh sách reco (cùng request, cùng vector) không gửi cho model. Khi một ngày chỉ được cấp vài món
             // và model chọn trùng món đã dùng, backend lấy món chưa dùng xếp hạng cao nhất ở đây để thay, không tốn thêm lần gọi LLM.
             var reserve = distinct.Where(d => !chosen.Contains(d)).Select(x => x.Id).ToArray();
-            // STEP-41: When reserve.Length > 0, call context.ReserveGrants.Add.
+            // STEP-42: When reserve.Length > 0, call context.ReserveGrants.Add.
             if (reserve.Length > 0) context.ReserveGrants.Add(new(scope.DayNumber, mealSlot, reserve, ranked.RequestId, constraints, basis));
-            // STEP-42: Call telemetry.Record.
+            // STEP-43: Call telemetry.Record.
             telemetry.Record("ranking", context.ConversationId, context.TurnId, context.AttemptId, new { mode = ranked.RequestId.HasValue ? "personalized" : "rating_fallback",
                 candidateCount = candidates.Count, ranked.RequestId, mealSlot, returnedCount = chosen.Length });
         }
-        // STEP-43: Prepare coverage through RecordCoverage.
+        // STEP-44: Prepare coverage through RecordCoverage.
         // Bữa không có món vẫn được ghi mealCoverage = 0 để model/reply dựa trên bằng chứng thay vì đoán thiếu món.
         var coverage = RecordCoverage(context, state, scope, slot => perMealSearch
             ? chosenByMeal.GetValueOrDefault(slot)?.Length ?? 0 : picked.Count(dish => namedDishIds.Length > 0 || FitsMeal(dish, slot)), requiredTags);
-        // STEP-44: Return the new result.
+        // STEP-45: Return the new result.
         return new(scope, perMealSearch, chosenByMeal, picked, requestIds, candidateTotal, ignoredTotal, coverage,
             slots.Count(x => state.MealSlots.Contains(x.Meal)), Pools: pools, Wider: wider);
     }

@@ -180,7 +180,7 @@ public sealed record AgentItem(string ItemKey, long? SourceItemId, short DayNumb
 
 /// <summary>Backend-issued candidate provenance restricted to a day and meal.</summary>
 /// <param name="Basis">How these dishes were ranked: "personalized" (reco ranked them by the user's taste), "community" (most liked first,
-/// sortBy='likes'), "rating" (no taste ranking: the user has no profile or reco did not answer). Null in previews made before 2026-12-03.</param>
+/// sortBy='likes', and every plan with no taste to follow), "rating" (no taste ranking, only in previews made before 2026-12-04). Null in previews made before 2026-12-03.</param>
 public sealed record AgentCandidateGrant(short? DayNumber, string? MealSlot, int[] DishIds, Guid? RequestId,
     AgentState Constraints, string? Basis = null);
 
@@ -401,8 +401,8 @@ public static class AgentSuggestionBasis
 }
 
 /// <summary>
-/// How a preview's dishes were chosen, shown with the plan (user request 2026-12-03): by the user's taste, by community likes, or by rating when there is no
-/// taste ranking. A preview whose meals came from different bases is "mixed"; dishes the user named themselves carry no basis.
+/// How a preview's dishes were chosen, shown with the plan (user request 2026-12-03): by the user's taste, by community likes when there is no taste to follow
+/// (user decision 2026-12-04; earlier previews said "rating" there). A preview whose meals came from different bases is "mixed"; dishes the user named themselves carry no basis.
 /// </summary>
 public static class AgentPlanBasis
 {

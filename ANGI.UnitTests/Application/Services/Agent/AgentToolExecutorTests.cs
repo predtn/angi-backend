@@ -620,11 +620,11 @@ public sealed class AgentToolExecutorTests
         context.Grants.Single().MealSlot.Should().Be(mealSlot);
     }
 
-    // TEST-24: Each grant records how its dishes were chosen (user request 2026-12-03): most liked first is "community", no taste ranking is "rating";
-    // the preview's basis is the one its dishes share, "mixed" when they differ.
+    // TEST-24: Each grant records how its dishes were chosen (user request 2026-12-03): with no taste to follow, the default and "likes" are both "community"
+    // (user decision 2026-12-04); the preview's basis is the one its dishes share, "mixed" when they differ.
     /// <summary>Each grant and the preview say how the dishes were chosen.</summary>
     [Theory]
-    [InlineData(null, AgentPlanBasis.Rating)]
+    [InlineData(null, AgentPlanBasis.Community)]
     [InlineData("likes", AgentPlanBasis.Community)]
     public async Task ExecuteAsync_GrantRecordsPlanBasis(string? sortBy, string expected)
     {
@@ -650,28 +650,37 @@ public sealed class AgentToolExecutorTests
         AgentPlanBasis.Of([item with { DishId = 9 }], context.Grants).Should().BeNull();
     }
 
-    // TEST-25: A reco ranking is "personalized" only with a taste to follow: reco also ranks a new user's empty vector and answers with a request id.
-    /// <summary>A reco ranking counts as personalized only when there is a taste to follow.</summary>
+    // TEST-25: A reco ranking is "personalized" only with a taste to follow, from the survey or said in the chat (user decision 2026-12-04): reco also
+    // ranks a new user's empty vector and answers with a request id. With neither, the plan takes the most liked dishes, not reco's or the rating's order.
+    /// <summary>A reco ranking counts as personalized only with a taste to follow; otherwise the most liked dish comes first and the grant says "community".</summary>
     [Theory]
-    [InlineData(false, AgentPlanBasis.Rating)]
-    [InlineData(true, AgentPlanBasis.Personalized)]
-    public async Task ExecuteAsync_PersonalizedBasisNeedsATasteProfile(bool hasProfile, string expected)
+    [InlineData(false, false, AgentPlanBasis.Community, 2)]
+    [InlineData(true, false, AgentPlanBasis.Personalized, 1)]
+    [InlineData(false, true, AgentPlanBasis.Personalized, 1)]
+    public async Task ExecuteAsync_PersonalizedBasisNeedsATaste(bool hasProfile, bool saidTaste, string expected, int first)
     {
-        // STEP-01: Prepare fixture, reco and context and stub GetCandidateIdsAsync and RecommendConversationAsync.
-        var fixture = AgentTestData.Validator(AgentTestData.Dish());
-        fixture.Dishes.Setup(x => x.GetCandidateIdsAsync(It.IsAny<DishCandidateFilter>(), 2000, It.IsAny<CancellationToken>())).ReturnsAsync(new[] { 1 });
+        // STEP-01: Prepare two dishes, the second more liked, that reco and the rating order both put second, and stub GetCandidateIdsAsync and RecommendConversationAsync.
+        var liked = AgentTestData.Dish(2);
+        liked.LikeCount = 5;
+        var fixture = AgentTestData.Validator(AgentTestData.Dish(), liked);
+        fixture.Dishes.Setup(x => x.GetCandidateIdsAsync(It.IsAny<DishCandidateFilter>(), 2000, It.IsAny<CancellationToken>())).ReturnsAsync(new[] { 1, 2 });
         var reco = new Mock<IRecommendationService>();
         reco.Setup(x => x.RecommendConversationAsync(It.IsAny<int>(), It.IsAny<IReadOnlyList<int>>(), It.IsAny<int>(), It.IsAny<RecommendationVector>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new RecommendationResult(Guid.NewGuid(), [1], [], [0.5], "conversation"));
+            .ReturnsAsync(new RecommendationResult(Guid.NewGuid(), [1, 2], [], [0.5, 0.4], "conversation"));
         var context = AgentTestData.Context();
-        context.State = context.State with { Preferences = new() { Initialized = true, BaselineVector = hasProfile ? [0, 0, 0, 0, 0, 0.8, 0, 0, 0, 0, 0, 0] : null } };
+        context.State = context.State with
+        {
+            Preferences = new() { Initialized = true, BaselineVector = hasProfile ? [0, 0, 0, 0, 0, 0.8, 0, 0, 0, 0, 0, 0] : null },
+            TasteTargets = saidTaste ? [new("sour", 0.8)] : []
+        };
         var tools = new AgentToolExecutor(fixture.Dishes.Object, fixture.Tags.Object, reco.Object, new(), new(fixture.Routes.Object), new(), Mock.Of<IAgentTelemetry>());
 
         // STEP-02: Run ExecuteAsync.
         await tools.ExecuteAsync(context, Call(Input() with { Scope = "slot", DayNumber = 1, MealSlot = "breakfast" }), default);
 
-        // STEP-03: Assert the result of context.Grants.Single.
+        // STEP-03: Assert the grant's basis and which dish it lists first.
         context.Grants.Single().Basis.Should().Be(expected);
+        context.Grants.Single().DishIds[0].Should().Be(first);
     }
 
     // TEST-26: A meal the 10 km leg leaves empty under priceTier=low takes the cheapest dish within 10 km from every dish the meal could take, and the day
@@ -1940,7 +1949,8 @@ public sealed class AgentToolExecutorTests
         reco.Setup(x => x.RecommendConversationAsync(3, It.IsAny<IReadOnlyList<int>>(), It.IsAny<int>(), It.IsAny<RecommendationVector>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(new RecommendationResult(Guid.NewGuid(), [1, 2, 3], [], [.9, .87, .6], "conversation"));
         var context = AgentTestData.Context();
-        context.State = context.State with { Preferences = new() { Initialized = true } };
+        // A taste profile, so the plan follows the taste ranking and its scores (a plan with no taste takes the most liked dishes instead).
+        context.State = context.State with { Preferences = new() { Initialized = true, BaselineVector = [0, 0, 0, 0, 0, 0.8, 0, 0, 0, 0, 0, 0] } };
         var tools = new AgentToolExecutor(fixture.Dishes.Object, fixture.Tags.Object, reco.Object, new(), new(fixture.Routes.Object), new(), Mock.Of<IAgentTelemetry>());
         return (tools, reco, context);
     }
