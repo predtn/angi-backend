@@ -52,4 +52,12 @@ internal static class AgentTestData
                 new RouteCalculationResult(Enumerable.Range(0, Math.Max(0, destinations.Count + (origin is null ? 0 : 1) - 1)).Select(_ => new RouteMetric(100, 20)).ToArray(), false));
         return (new(dishes.Object, tags.Object, new(routes.Object)), dishes, tags, routes);
     }
+    /// <summary>A whole-trip zone of Hoàn Kiếm and Cầu Giấy, as locate_places stores it.</summary>
+    public static readonly AgentZoneCircle[] Zone = [new("Hoàn Kiếm", 21.0287m, 105.8524m, 3m), new("Cầu Giấy", 21.03m, 105.79m, 3m)];
+    /// <summary>A trip searching the zone of Hoàn Kiếm and Cầu Giấy, as locate_places stores it.</summary>
+    public static AgentState ZoneState() => State() with
+    {
+        Province = "Hà Nội", OriginMode = "pinned", OriginLatitude = 21.0287m, OriginLongitude = 105.8524m, OriginLabel = "Nội Đô Hà Nội", RadiusKm = 3m,
+        NamedAreaLabel = "Nội Đô Hà Nội", OriginZone = Zone
+    };
 }

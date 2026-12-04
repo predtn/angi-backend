@@ -4,6 +4,12 @@ using ANGI.Application.Common.Models.Roadmap;
 using ANGI.Application.Services.Agent.Proposals;
 using FluentAssertions;
 using Moq;
+using ANGI.Application.Common.Interfaces.Repositories.Agent;
+using ANGI.Application.Common.Interfaces.Repositories.Roadmap;
+using ANGI.Application.Services.Agent;
+using ANGI.Application.Services.Agent.Constraints;
+using ANGI.Domain.Entities;
+using ANGI.Domain.Enums;
 
 namespace ANGI.UnitTests.Application.Services.Agent.Proposals;
 
@@ -62,5 +68,24 @@ public sealed class AgentRouteEstimatorTests
             [AgentTestData.Item() with { Latitude = 16, Longitude = 108 }], RouteProfile.Driving, CancellationToken.None);
         // STEP-04: Assert act throws ServiceUnavailableException.
         await act.Should().ThrowAsync<ServiceUnavailableException>();
+    }
+
+    // TEST-04: A route of a zone trip starts at its first dish, not at the first place of the zone.
+    /// <summary>The route estimate would otherwise add a leg from Hoàn Kiếm to a dish in Cầu Giấy.</summary>
+    [Fact]
+    public async Task EstimateAsync_Zone_HasNoOrigin()
+    {
+        // STEP-01: Run CalculateRouteAsync and keep fixture.
+        var fixture = AgentTestData.Validator();
+        fixture.Routes.Setup(x => x.CalculateRouteAsync(null, It.IsAny<IReadOnlyList<RouteCoordinate>>(), RouteProfile.Driving, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new RouteCalculationResult([], true));
+
+        // STEP-02: Run EstimateAsync and keep result.
+        var result = await new AgentRouteEstimator(fixture.Routes.Object).EstimateAsync(AgentTestData.ZoneState(), 1,
+            [AgentTestData.Item() with { Latitude = 21.03m, Longitude = 105.79m }], RouteProfile.Driving, CancellationToken.None);
+
+        // STEP-03: Assert result.OriginSkipped and verify CalculateRouteAsync calls.
+        result.OriginSkipped.Should().BeFalse();
+        fixture.Routes.Verify(x => x.CalculateRouteAsync(null, It.IsAny<IReadOnlyList<RouteCoordinate>>(), RouteProfile.Driving, It.IsAny<CancellationToken>()), Times.Once);
     }
 }

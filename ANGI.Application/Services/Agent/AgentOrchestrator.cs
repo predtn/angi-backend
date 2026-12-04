@@ -46,6 +46,7 @@ public sealed class AgentOrchestrator(IAgentLlmService llm, AgentToolExecutor to
         // Đề xuất rỗng có lượt sửa riêng để không tiêu mất lượt sửa lỗi validation của lịch đủ món sau đó.
         var emptyRepaired = false;
         var tripRepaired = false;
+        var noDataRepaired = false;
         var transientRetries = 0;
         var executedTools = new Dictionary<string, System.Text.Json.JsonElement>(StringComparer.Ordinal);
         // A call is the same request when the tool, its arguments and the trip state match. The state is read after the call ran: the call's own
@@ -117,7 +118,7 @@ public sealed class AgentOrchestrator(IAgentLlmService llm, AgentToolExecutor to
                 telemetry.Record("llm", context.ConversationId, context.TurnId, context.AttemptId, new
                 {
                     elapsedMs = Stopwatch.GetElapsedTime(started).TotalMilliseconds, step.Tokens, step.CachedTokens, callNumber = calls + 1,
-                    repair = repaired, limits.MaxOutputTokens, limits.ReasoningEffort,
+                    repair = repaired, limits.MaxOutputTokens, ReasoningEffort = limits.EffortFor(phase),
                     schemaRepaired, proposalRepaired, emptyRepaired,
                     failureKind = step.Failure?.Kind.ToString(), step.Failure?.HttpStatus, step.Failure?.RetryAfterSeconds,
                     step.Failure?.ProviderCode, step.Failure?.Reason
@@ -181,6 +182,7 @@ public sealed class AgentOrchestrator(IAgentLlmService llm, AgentToolExecutor to
                         step.Tools.Any(x => x is null || string.IsNullOrWhiteSpace(x.Id)) || step.Tools.Select(x => x.Id).Distinct().Count() != step.Tools.Length)
                         throw Unavailable();
                     var results = new System.Text.Json.JsonElement[step.Tools.Length];
+                    var repeatedRanking = false;
                     for (var index = 0; index < step.Tools.Length; index++)
                     {
                         // Cùng tool + cùng tham số trong một lượt không chạy lại; tools đóng để lần gọi LLM kế tiếp là lần cuối. Kết quả cũ được
@@ -191,6 +193,7 @@ public sealed class AgentOrchestrator(IAgentLlmService llm, AgentToolExecutor to
                         {
                             context.ToolsClosed = true;
                             telemetry.Record("duplicate_tool", context.ConversationId, context.TurnId, context.AttemptId, new { step.Tools[index].Name });
+                            repeatedRanking |= step.Tools[index].Name == "get_recommendation";
                             results[index] = earlier;
                             continue;
                         }
@@ -201,6 +204,8 @@ public sealed class AgentOrchestrator(IAgentLlmService llm, AgentToolExecutor to
                     context.Exchanges.Add(new(step.Tools, results));
                     phase = AgentTurnPhase.Act;
                     context.ForcedTool = null;
+                    // The duration and province the read heard stay known for the rest of the turn (TripKnown), though the read state itself is gone.
+                    if (context.ReadState is { } heard) context.ReadTrip = (heard.Province ?? context.ReadTrip.Province, heard.NumDays ?? context.ReadTrip.NumDays);
                     context.ReadState = null;
                     // Model viết câu trả lời từ kết quả gợi ý ở lần gọi kế tiếp; tools đóng lại nên đây là lần gọi cuối của lượt.
                     if (context.DishSuggestion is { } found)
@@ -217,18 +222,39 @@ public sealed class AgentOrchestrator(IAgentLlmService llm, AgentToolExecutor to
                     // Một tool call hợp lệ chứng tỏ output trước đã được sửa; không gửi lại thông báo "output không hợp lệ"
                     // ở các lần gọi sau, vì thông báo cũ khiến model lặp lại đúng tool call vừa chạy.
                     repaired = false;
-                    // Lịch dài: model sẽ phải viết hàng trăm món và vượt giới hạn một lần trả lời, nên backend tự ghép từ các món vừa được cấp và không gọi LLM thêm.
-                    if (!AgentProposalBuilder.AssemblesWholeTrip(context) || AgentProposalBuilder.Assemble(context, longTrip: true) is not { } longPlan) continue;
-                    context.Grants.AddRange(context.ReserveGrants);
-                    context.ReserveGrants.Clear();
-                    telemetry.Record("long_trip_assembled", context.ConversationId, context.TurnId, context.AttemptId, new { days = context.State.NumDays, items = longPlan.Items.Length });
-                    // No model call writes this turn's words, so it gets the prompt's own new-plan template; the backend fills its slots as for any draft.
-                    step = new([], longPlan with { Reply = LongTripReply }, step.Tokens);
-                    assembled = true;
+                    // The model asked again for the same ranking instead of drafting from it: the next call, with tools closed, used to answer "chưa thể cập nhật"
+                    // over a plan that fit (conversation 194, "3 củ, tiêu xả láng"; 3 of 8 runs on 2026-12-03). The backend drafts the whole plan from the
+                    // arrangement it already made, when every meal has one and no meal was left empty for distance; the draft is checked like any other.
+                    if (repeatedRanking && !AgentScopedPlanning.IsLongTrip(context.State) && AgentProposalBuilder.FromArranged(context) is { } arrangedPlan)
+                    {
+                        telemetry.Record("arranged_draft", context.ConversationId, context.TurnId, context.AttemptId, new { days = context.State.NumDays, items = arrangedPlan.Items.Length });
+                        step = new([], arrangedPlan with { Reply = context.Source is { Items.Length: > 0 } ? ArrangedUpdateReply : LongTripReply }, step.Tokens);
+                        assembled = true;
+                    }
+                    else
+                    {
+                        // Lịch dài: model sẽ phải viết hàng trăm món và vượt giới hạn một lần trả lời, nên backend tự ghép từ các món vừa được cấp và không gọi LLM thêm.
+                        if (!AgentProposalBuilder.AssemblesWholeTrip(context) || AgentProposalBuilder.Assemble(context, longTrip: true) is not { } longPlan) continue;
+                        context.Grants.AddRange(context.ReserveGrants);
+                        context.ReserveGrants.Clear();
+                        telemetry.Record("long_trip_assembled", context.ConversationId, context.TurnId, context.AttemptId, new { days = context.State.NumDays, items = longPlan.Items.Length });
+                        // No model call writes this turn's words, so it gets the prompt's own new-plan template; the backend fills its slots as for any draft.
+                        step = new([], longPlan with { Reply = LongTripReply }, step.Tokens);
+                        assembled = true;
+                    }
                 }
                 // STEP-21: Prepare output.
                 var output = step.Output!;
                 lastReply = output.Reply;
+                // The read step heard an explicit ask to search the web ("tìm trên mạng…"): the turn is the web search alone, with no tool call, plan or
+                // suggestion and no further model call; the use case writes the web result as the reply (user decision 2026-12-03). Nothing the read
+                // heard is kept, so the trip and the draft stay as they were.
+                if (phase == AgentTurnPhase.Read && output.WebSearch == true && context.WebStarter is not null)
+                {
+                    context.StartWeb();
+                    telemetry.Record("web_only", context.ConversationId, context.TurnId, context.AttemptId, new { output.Action });
+                    return new("", turnState, null, null, WebOnly);
+                }
                 // STEP-22: When output.Reply is missing, output.Reply.Length > limits.MaxMessageLength, (output.Clarification exists and more.
                 // Action do LLM chọn theo Instructions trong adapter; hợp đồng chỉ cho phép các action
                 // được khai báo ở AgentLlmSchema.Output, đồng thời kiểm tra lại allowlist tại đây.
@@ -274,16 +300,29 @@ public sealed class AgentOrchestrator(IAgentLlmService llm, AgentToolExecutor to
                 }
                 // Place and duration are known and no plan exists, yet the model asks for trip details again, mostly the start date or the budget
                 // (AI-D04, AI-D05: about a third of V3.x runs in the 2026-11-19 and 2026-11-22 evaluations stopped at such a question; conversation 32 asked
-                // the budget three times). The start date is asked when saving and a missing budget plans with none, so the question is dropped:
-                // after reading, the turn plans; after a tool result, the model is asked once for the plan.
-                if (output is { Action: "clarify", Clarification: "trip_details" or "budget" } && !AgentIntakePolicy.HasPlan(context) && TripKnown(context, output.State))
+                // the budget three times). A plan is saved without a start date and a missing budget plans with none, so the question is dropped:
+                // after reading, the turn plans; after a tool result, the model is asked once for the plan. An area question over a province alone is dropped
+                // too (place_scope; the prompt already says a province alone is the whole province): c187 asked "khu nào ở Hà Nội?" after "lập lịch 3 ngày … ở Hà Nội".
+                if (output is { Action: "clarify", Clarification: "trip_details" or "budget" or "place_scope" } && !AgentIntakePolicy.HasPlan(context) && TripKnown(context, output.State))
                 {
-                    telemetry.Record("trip_details_known", context.ConversationId, context.TurnId, context.AttemptId, new { phase = phase.ToString() });
+                    telemetry.Record("trip_details_known", context.ConversationId, context.TurnId, context.AttemptId, new { phase = phase.ToString(), output.Clarification });
                     if (phase == AgentTurnPhase.Read)
                     {
                         phase = AgentTurnPhase.Forced;
                         context.ForcedTool = "get_recommendation";
-                        context.ReadState = output.State;
+                        context.ReadState = WithKnownProvince(context, output.State);
+                        repaired = false;
+                        continue;
+                    }
+                    // Only places were located so far ("1 ngày ở Sơn Tây": locate_places, then "mấy ngày?"): there are no candidates to plan from, so the ranking is forced
+                    // with what the read heard, as after reading.
+                    if (phase == AgentTurnPhase.Act && !context.Exchanges.Any(exchange => exchange.Calls.Any(call => call.Name == "get_recommendation")) && !tripRepaired && calls + 1 < limits.MaxLlmCalls)
+                    {
+                        var heard = WithKnownProvince(context, output.State) ?? context.State;
+                        phase = AgentTurnPhase.Forced;
+                        context.ForcedTool = "get_recommendation";
+                        context.ReadState = heard with { Province = heard.Province ?? context.ReadTrip.Province, NumDays = heard.NumDays ?? context.ReadTrip.NumDays };
+                        tripRepaired = true;
                         repaired = false;
                         continue;
                     }
@@ -292,10 +331,25 @@ public sealed class AgentOrchestrator(IAgentLlmService llm, AgentToolExecutor to
                         context.RejectedOutput = output;
                         context.RepairFeedback = "Place and duration are already known, so do not ask about them, the budget, the start date or the meals: " +
                             "with no budget the plan has none and the reply says they can give one. " +
-                            "Return create_proposal from the candidates above now; the start date is asked when the user saves.";
+                            "Return create_proposal from the candidates above now; the plan is saved without a start date.";
                         tripRepaired = repaired = sameRead = true;
                         continue;
                     }
+                }
+                // The only places named this turn are provinces ANGI has no restaurant in: a plan drafted now would be in another province (conversation 191 redrew the
+                // Hà Nội plan for "food tour Hưng Yên"). The model is told once to answer instead; a second draft is dropped and only its reply is kept.
+                if (context.NoDataPlaces.Count > 0 && output.Action is "create_proposal" or "patch_proposal")
+                {
+                    telemetry.Record("no_data_plan", context.ConversationId, context.TurnId, context.AttemptId, new { places = context.NoDataPlaces, repaired = noDataRepaired });
+                    if (!noDataRepaired && calls + 1 < limits.MaxLlmCalls)
+                    {
+                        context.RejectedOutput = output;
+                        context.RepairFeedback = $"ANGI chưa có quán ở {string.Join(", ", context.NoDataPlaces)}: không tạo hay sửa lịch ở tỉnh khác trong lượt này. " +
+                            "Trả action=answer, state=null, items=[], changes=[]: một câu nói ANGI chưa có dữ liệu ở đó" + (AgentIntakePolicy.HasPlan(context) ? " và lịch hiện có giữ nguyên" : "") + ".";
+                        noDataRepaired = repaired = true;
+                        continue;
+                    }
+                    output = output with { Action = "answer", State = null, Items = [], Changes = [], EditMeals = [], Scope = new AgentScope() };
                 }
                 // Model đọc xong và cần một tool: lần gọi sau chỉ có đúng tool đó, nên không thể chọn nhầm. Các kiểm tra của từng tool vẫn chạy như cũ.
                 if (output.Action == "use_tool")
@@ -320,6 +374,11 @@ public sealed class AgentOrchestrator(IAgentLlmService llm, AgentToolExecutor to
                     context.ForcedTool = output.Tool;
                     // Lần gọi sau đọc lại cùng tin nhắn từ đầu; không có kết quả đọc này thì nó có thể đọc khác (hội thoại 558 mất 10 món người dùng chỉ "các món trên").
                     context.ReadState = output.State;
+                    // The place this message names goes to the tool step beside the trip state, which cannot hold a province ANGI has no data for (conversation 194).
+                    context.ReadPlace = string.IsNullOrWhiteSpace(output.Place) ? null : output.Place.Trim();
+                    // The days and meals the read step said the message is about narrow a long plan's prompt for the tool step (2026-12-04 audit).
+                    context.ReadScopes = [.. new[] { output.Scope }.OfType<AgentScope>().Where(scope => scope.DayNumber.HasValue || scope.MealSlot is not null).Concat(output.EditMeals ?? []).Distinct()];
+                    context.PromptSource = AgentProposalBuilder.PromptSource(context);
                     repaired = false;
                     continue;
                 }
@@ -445,13 +504,24 @@ public sealed class AgentOrchestrator(IAgentLlmService llm, AgentToolExecutor to
                 // Builder kiểm tra nguồn, scope và baseProposalVersion; Validator kiểm tra catalog,
                 // nguồn candidate, giá, ngân sách và tuyến. Action hợp lệ chưa có nghĩa proposal hợp lệ.
                 context.State = context.State with { PendingQuestion = null, PendingPlanningRequest = null };
-                // STEP-27: Call telemetry.Record.
+                // STEP-27: The meals the backend arranged this turn keep their arranged dish: the model's copy of suggestedDays put day 1's dishes on day 3
+                // (conversation 194). Only those meals change; the count is recorded to see how often the model's copy differs.
+                if (output.Action == "create_proposal")
+                {
+                    var (aligned, changedRows) = AgentProposalBuilder.AlignToArranged(context, output);
+                    if (changedRows > 0)
+                    {
+                        telemetry.Record("arranged_alignment", context.ConversationId, context.TurnId, context.AttemptId, new { changed = changedRows, items = aligned.Length });
+                        output = output with { Items = aligned };
+                    }
+                }
+                // STEP-28: Call telemetry.Record.
                 telemetry.Record("proposal_output", context.ConversationId, context.TurnId, context.AttemptId,
                     new { output.Action, output.Scope, output.BaseProposalVersion, itemCount = output.Items.Length,
                         changeCount = output.Changes.Length, sourceItemCount = context.Source?.Items.Length });
-                // STEP-28: Prepare snapshot.
+                // STEP-29: Prepare snapshot.
                 AgentSnapshot snapshot;
-                // STEP-29: Set snapshot.
+                // STEP-30: Set snapshot.
                 try { snapshot = builder.Build(context, output); }
                 catch (ConflictException error) when (error.ErrorCode == "PROPOSAL_NOT_COMMITTABLE")
                 {
@@ -466,20 +536,37 @@ public sealed class AgentOrchestrator(IAgentLlmService llm, AgentToolExecutor to
                         proposalRepaired = repaired = true;
                         continue;
                     }
+                    // Twice a draft with no dish and a plain reply (no slot to fill): the model is saying it cannot make this plan ("lập lịch các nhà hàng
+                    // michelin", where the wish fit no dish; replay of conversation 192). The reply is shown and the turn keeps its starting state and plan,
+                    // instead of failing with AGENT_UNAVAILABLE.
+                    if (output.Items.Length == 0 && output.Changes.Length == 0 && !string.IsNullOrWhiteSpace(output.Reply) && !output.Reply.Contains('{'))
+                    {
+                        telemetry.Record("empty_proposal_answered", context.ConversationId, context.TurnId, context.AttemptId);
+                        return new(Raw(output.Reply), turnState, null, null);
+                    }
                     throw Unavailable();
                 }
                 if (context.RestoredMeals.Length > 0)
                     telemetry.Record("out_of_edit_meals_restored", context.ConversationId, context.TurnId, context.AttemptId, new { output.EditMeals, restored = context.RestoredMeals });
-                // STEP-30: When context.Source exists and output.Changes.Any matches the filter, set context.State and set snapshot.
+                // STEP-31: When context.Source exists and output.Changes.Any matches the filter, set context.State and set snapshot.
                 // Model xóa một bữa theo yêu cầu người dùng: bữa đó được phép trống, nếu không luật đủ bữa sẽ từ chối đúng điều người dùng vừa yêu cầu.
                 if (context.Source is { } removalSource && output.Changes.Any(change => change.Type == "remove"))
                 {
                     context.State = AgentConstraintGuard.WithSkippedMeals(context.State, removalSource, snapshot.Items);
                     snapshot = snapshot with { State = snapshot.State with { SkippedMeals = context.State.SkippedMeals } };
                 }
-                // STEP-31: Run validator.ValidateAsync and keep validated.
+                // STEP-32: A meal taken out of the plan's meals this turn leaves no row from the old plan on the days arranged again: conversation 175 dropped
+                // breakfast (mealSlots lunch+dinner), the backend placed lunch and dinner near Sơn Tây, and the draft still copied the old breakfast 26 km away.
+                // Only rows kept from the source, only meals the source had and the new state no longer has; data only, never the user's words.
+                var leftover = context.Source is { } before ? LeftoverRows(before, snapshot.State, snapshot.Items, context.ClusteredMaxLegKm.Keys) : [];
+                if (leftover.Length > 0)
+                {
+                    telemetry.Record("removed_meal_rows_dropped", context.ConversationId, context.TurnId, context.AttemptId, new { rows = leftover.Select(item => item.ItemKey) });
+                    snapshot = snapshot with { Items = [.. snapshot.Items.Except(leftover)] };
+                }
+                // STEP-33: Run validator.ValidateAsync and keep validated.
                 var validated = await validator.ValidateAsync(snapshot, context.Source, false, Routes(context), timeout.Token, context.Grants, context.ReserveGrants, context.PreparedChanges?.Select(change => change.Item).OfType<AgentItem>().ToArray());
-                // STEP-32: Call telemetry.Record.
+                // STEP-34: Call telemetry.Record.
                 telemetry.Record("validation", context.ConversationId, context.TurnId, context.AttemptId, new { validated.Validation.Errors, validated.Validation.Warnings });
                 // A broken plan shape (conversation 593: ten meals sent as day 0) is never shown as a draft, because it could not be saved: the model fixes it once
                 // from the named items, and a second broken draft ends with the controlled error while the previous draft stays.
@@ -558,18 +645,37 @@ public sealed class AgentOrchestrator(IAgentLlmService llm, AgentToolExecutor to
                         ? validated.Validation.Warnings.Append(AgentProposalValidator.BudgetExceeded).Distinct().ToArray() : validated.Validation.Warnings;
                     validated = (filled, validated.Validation with { Errors = [], Warnings = shown, TotalCost = validated.Validation.TotalCost > 0 ? validated.Validation.TotalCost : total });
                 }
-                // STEP-33: Update context: PreviewOutput.
+                // STEP-35: A day the backend arranged must not come back with a long ride or a far start the backend did not choose (conversation 168: the model
+                // swapped one meal for a dish 25 km away and the plan zigzagged; conversation 173: it kept the old far meals over a closer refetch). The model gets the leg once, to keep suggestedDays or ask the user; a draft
+                // still that long is shown with the leg on the card. A day whose arrangement itself had no closer dish is left to the model's reply (longLegs).
+                var longLegs = LongLegs(validated.Snapshot.Items, context.ClusteredMaxLegKm)
+                    .Concat(FarStarts(validated.Snapshot.Items, context.ClusteredStartKm, day => AgentScopedPlanning.StartPoint(context.State, day))).ToArray();
+                if (longLegs.Length > 0)
+                {
+                    telemetry.Record("long_leg", context.ConversationId, context.TurnId, context.AttemptId, new { legs = longLegs, repaired = proposalRepaired });
+                    if (!proposalRepaired && calls + 1 < limits.MaxLlmCalls)
+                    {
+                        context.RejectedOutput = output;
+                        context.RepairFeedback = string.Join(" ", longLegs) + " suggestedDays của ngày đó gần nơi người dùng chọn và giữ các bữa gần nhau hơn. Dùng lại đúng suggestedDays cho ngày đó; " +
+                            "nếu người dùng đã tự chọn món xa đó thì giữ nguyên và nói rõ khoảng cách trong reply. Giữ nguyên các món khác.";
+                        proposalRepaired = repaired = true;
+                        continue;
+                    }
+                    validated = (validated.Snapshot, validated.Validation with { Warnings = [.. validated.Validation.Warnings, .. longLegs] });
+                }
+                // STEP-36: Update context: PreviewOutput.
                 // Mới là kết quả chuẩn bị. SendAgentMessageUseCase còn kiểm tra lease rồi mới lưu proposal;
                 // chỉ writer chung của confirm/chat-save mới áp dụng proposal sau xác nhận rõ ràng.
                 context.PreviewOutput = output;
-                // STEP-34: Prepare reviewedState from AgentConstraintGuard.Uncovered.
+                // STEP-37: Prepare reviewedState from AgentConstraintGuard.Uncovered.
                 // The total of an over-budget draft is the budget the reply offers; a "có" may set exactly this amount without quoting it.
                 var draftTotal = validated.Snapshot.Items.Sum(item => item.Price);
                 var reviewedState = context.State with { FocusDay = null, FocusMeal = null, PlanningIntake = null,
                     BudgetOffer = context.State.BudgetAmount is { } limit && draftTotal > limit ? draftTotal : null,
                     ReplacedDishNames = AgentScopedPlanning.Replaced(context.State, context.Source, validated.Snapshot),
-                    SkippedMeals = AgentConstraintGuard.Uncovered(context.State.SkippedMeals ?? [], validated.Snapshot.Items) };
-                // STEP-35: Return the new result.
+                    SkippedMeals = AgentConstraintGuard.Uncovered(context.State.SkippedMeals ?? [], validated.Snapshot.Items),
+                    DistanceSkippedMeals = AgentConstraintGuard.Uncovered(context.State.DistanceSkippedMeals ?? [], validated.Snapshot.Items) };
+                // STEP-38: Return the new result.
                 // Chỉ điền các ô model viết ({total}, {numDays}, {place}, {changes}); không kiểm câu, không viết nối dữ kiện.
                 var reviewed = validated.Snapshot with { State = reviewedState };
                 // An over-budget plan is shown by the card's budget warning; no sentence is glued onto the model's reply any more (user decision 2026-11-28:
@@ -577,30 +683,30 @@ public sealed class AgentOrchestrator(IAgentLlmService llm, AgentToolExecutor to
                 return new(Raw(AgentReplyBuilder.FillSlots(output.Reply, validated.Snapshot, context.Source)), reviewedState,
                     reviewed with { Notes = AgentReplyBuilder.PlanNotes(reviewed) }, validated.Validation);
             }
-            // STEP-36: Throw the error from Unavailable.
+            // STEP-39: Throw the error from Unavailable.
             // Đã dùng hết số lần gọi cho phép mà chưa có kết quả cuối hợp lệ.
             throw Unavailable();
         }
         catch (AgentStateChangeRequiredException change)
-        // STEP-37: On AgentStateChangeRequiredException, return the result of AgentConfirmationPolicy.StageChange.
+        // STEP-40: On AgentStateChangeRequiredException, return the result of AgentConfirmationPolicy.StageChange.
         // Lưới an toàn: hai chỗ gọi AgentConstraintGuard.Accept (AcceptRaw và get_recommendation) tự bắt exception này và áp luôn thay đổi,
         // nên luồng hiện tại không tới được đây.
         { return AgentConfirmationPolicy.StageChange(confirmedState, change.Proposed, context.Source is not null || context.Roadmap is not null); }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested && context.DishSuggestion is not null)
-        // STEP-38: On OperationCanceledException when ct.IsCancellationRequested is false and context.DishSuggestion exists, return the result of SuggestionTurnAsync.
+        // STEP-41: On OperationCanceledException when ct.IsCancellationRequested is false and context.DishSuggestion exists, return the result of SuggestionTurnAsync.
         { return await SuggestionTurnAsync(context, context.DishSuggestion, null, turnState, ct); }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested)
-        // STEP-39: On OperationCanceledException when ct.IsCancellationRequested is false, throw AgentProviderException.
+        // STEP-42: On OperationCanceledException when ct.IsCancellationRequested is false, throw AgentProviderException.
         { throw new AgentProviderException(new(AgentLlmFailureKind.TurnTimeout)); }
         // State do model đề xuất sai luật: lỗi của model, không phải của người dùng. Giữ state đầu lượt và hiện câu model đã viết.
-        // STEP-40: On FluentValidation.ValidationException for a new trip, record it and return the model's last reply.
+        // STEP-43: On FluentValidation.ValidationException for a new trip, record it and return the model's last reply.
         // Người dùng vừa nêu một giá trị không hợp lệ ("145 ngày"): model đã đọc giá trị đó và tự nói giới hạn trong câu của nó.
         catch (FluentValidation.ValidationException error) when (context.CatalogProvinces is not null && AgentIntakePolicy.Eligible(context))
         {
             StateRejected(context, error, "intake_last_reply", lastReply);
             return new(Raw(lastReply), turnState, null, null);
         }
-        // STEP-41: On any other FluentValidation.ValidationException, return the result of Misunderstood.
+        // STEP-44: On any other FluentValidation.ValidationException, return the result of Misunderstood.
         catch (FluentValidation.ValidationException error)
         {
             StateRejected(context, error, "misunderstood", lastReply);
@@ -627,7 +733,7 @@ public sealed class AgentOrchestrator(IAgentLlmService llm, AgentToolExecutor to
     private static bool Routes(AgentContext context) => !AgentScopedPlanning.IsLongTrip(context.State);
 
     /// <summary>Characters of the turn data the model reads, the measure MaxContextCharacters limits.</summary>
-    private static int ContextSize(AgentContext context) => AgentJson.Write(new { context.State, Source = context.PromptSource ?? context.Source,
+    private static int ContextSize(AgentContext context) => AgentJson.Write(new { context.State, Source = AgentProposalBuilder.ForPrompt(context),
         History = context.PromptHistory, context.Request, context.Exchanges, context.RejectedOutput }).Length;
 
     // Số tin nhắn gần nhất luôn giữ cho model khi phải bỏ bớt lịch sử: đủ cho câu hỏi vừa hỏi và câu trả lời của người dùng.
@@ -715,17 +821,25 @@ public sealed class AgentOrchestrator(IAgentLlmService llm, AgentToolExecutor to
             if (await catalog.NearestProvinceAsync(state.OriginLatitude!.Value, state.OriginLongitude!.Value, AgentIntakePolicy.MaxNearbyKm, ct) is { } nearby)
                 context.State = state with { Province = nearby, RadiusKm = AgentIntakePolicy.DefaultRadiusKm };
         }
-        // STEP-03b: A roadmap with no dishes keeps its province only in the title the create form wrote ("Khám phá ẩm thực Hà Nội"):
+        // STEP-04: A roadmap with no dishes keeps its province only in the title the create form wrote ("Khám phá ẩm thực Hà Nội"):
         // take it when the title names exactly one catalog province, so the chat does not ask what the roadmap already says.
         if (string.IsNullOrWhiteSpace(context.State.Province) && context.Roadmap is not null &&
             AgentIntakePolicy.ProvinceInTitle(context.State.Title, provinces) is { } titled)
             context.State = context.State with { Province = titled };
-        // STEP-04: Update context: IntakeComplete.
+        // STEP-05: Update context: IntakeComplete.
         context.IntakeComplete = context.State.PlanningIntake == AgentIntakePolicy.Preferences;
     }
 
     /// <summary>Same wording as the new-plan template in the system prompt; slots are filled after validation.</summary>
+    /// <summary>The words of a plan the backend drafted over an existing plan from its own arrangement; the backend fills the total.</summary>
+    internal const string ArrangedUpdateReply = "Mình làm lại lịch nhé, tổng giờ khoảng {total}. Bạn xem lại, ổn thì mình chốt luôn nhé.";
     internal const string LongTripReply = "Lịch {numDays} ngày ở {place} xong rồi nè, tổng khoảng {total}. Bạn xem thử, ưng thì bảo mình chốt nhé!";
+
+    /// <summary>Reply slots only a draft fills; a dish suggestion has none of them.</summary>
+    private static readonly string[] PlanSlots = ["{changes}", "{total}", "{numDays}", "{place}"];
+
+    /// <summary>The action of a turn answered by the web search alone; nothing else in the conversation changes.</summary>
+    public const string WebOnly = "web_only";
 
     /// <summary>The action of a turn that left an open save question unanswered; the use case keeps that question for the next turn.</summary>
     public const string SaveUnclear = "save_unclear";
@@ -745,7 +859,21 @@ public sealed class AgentOrchestrator(IAgentLlmService llm, AgentToolExecutor to
     {
         var state = AgentContextBuilder.KeepKnown(read, context.State) ?? context.State;
         // A missing budget no longer holds the plan back: the plan is made with none and the reply invites one (user decision 2026-11-27, "vừa làm vừa hỏi").
-        return !string.IsNullOrWhiteSpace(state.Province) && state.NumDays.HasValue;
+        return (KnownProvince(context, state) ?? context.ReadTrip.Province) is not null && (state.NumDays ?? context.ReadTrip.NumDays).HasValue;
+    }
+
+    /// <summary>
+    /// The trip's province: the one in state, else the province of the dish suggestion just shown, which the user named ("các món cộng đồng thấy ngon ở Hà Nội",
+    /// then "lập lịch 3 ngày cho tôi các món mà cộng đồng thích": c182 wrote no province and asked "Bạn muốn đi ở Hà Nội chứ?").
+    /// </summary>
+    private static string? KnownProvince(AgentContext context, AgentState state) =>
+        !string.IsNullOrWhiteSpace(state.Province) ? state.Province : context.State.LastSuggestion?.Province is { Length: > 0 } shown ? shown : null;
+
+    /// <summary>The model's read with the known province filled in when it left it out, so the forced ranking plans in that province.</summary>
+    private static AgentState? WithKnownProvince(AgentContext context, AgentState? read)
+    {
+        if (read is null || !string.IsNullOrWhiteSpace(read.Province)) return read;
+        return KnownProvince(context, AgentContextBuilder.KeepKnown(read, context.State) ?? context.State) is { } province ? read with { Province = province } : read;
     }
 
     /// <summary>
@@ -776,16 +904,26 @@ public sealed class AgentOrchestrator(IAgentLlmService llm, AgentToolExecutor to
         // STEP-01: Prepare reply, then call telemetry.Record.
         // Chỉ điền các ô {name1}…; không kiểm câu. Không có câu model (provider lỗi, hết giờ hay hết lượt gọi đúng lúc viết câu, hoặc câu rỗng) thì dùng
         // câu cố định dựng từ cùng các món: trước đây lượt đó chỉ còn danh sách món trơn, hoặc tin nhắn rỗng khi có 0 hay 1 món.
-        var fixedReply = suggestion.ByMeal || string.IsNullOrWhiteSpace(output?.Reply);
+        // A reply written for a plan edit ("Mình thêm {changes} nhé, tổng giờ khoảng {total}", replay c192-1203c-x2: edit_plan was refused and the model
+        // suggested a dish instead) has slots only a draft fills, so the fixed reply is shown.
+        var fixedReply = suggestion.ByMeal || string.IsNullOrWhiteSpace(output?.Reply) || PlanSlots.Any(slot => output.Reply.Contains(slot, StringComparison.Ordinal));
+        // A broad suggestion may carry dishes the model named from common knowledge: the backend looks them up and shows them as their own group.
+        if (suggestion.Mixed)
+        {
+            suggestion = await tools.WithAiDishesAsync(context, suggestion, output?.AiDishes, ct);
+            suggestion = suggestion with { FixedReply = AgentDishSuggestionPolicy.MixedReply(suggestion) };
+        }
         var reply = fixedReply ? suggestion.FixedReply : Raw(AgentDishSuggestionPolicy.FillSlots(output!.Reply, suggestion));
-        telemetry.Record("dish_suggestion", context.ConversationId, context.TurnId, context.AttemptId, new { provider = true, suggestion.Personalized, fixedReply });
+        telemetry.Record("dish_suggestion", context.ConversationId, context.TurnId, context.AttemptId, new { provider = true, suggestion.Personalized, fixedReply, suggestion.Mixed });
         // STEP-02: Return the new result. The user moved on, so an earlier question no longer waits; the plan being built stays in the state and the question in the history.
         // The shown dishes are remembered past this turn, so a later "thêm món đó vào bữa tối ngày 2" or "3 món này vào bữa sáng" knows which dishes are meant.
-        var offered = suggestion.Dishes.Where(dish => dish.DishId > 0).Select(dish => new AgentOfferedDish(dish.DishId, dish.Name, dish.RestaurantId, dish.Restaurant)).ToArray();
+        var offered = suggestion.Dishes.Where(dish => dish.DishId > 0).Select(dish => new AgentOfferedDish(dish.DishId, dish.Name, dish.RestaurantId, dish.Restaurant, dish.Basis)).ToArray();
         // Each list shown is kept with its conditions (at most five), so a later "dựa vào các món like nhiều nhất" can name that list (conversation 597).
+        // The model's dishes ANGI does not hold are kept beside it, so "lập lịch theo đề xuất của bạn" can say which of them cannot be planned.
         var lists = turnState.OfferedLists ?? [];
+        var aiOnly = suggestion.AiOnly.Where(dish => !dish.OnAngi).ToArray();
         if (offered.Length > 0)
-            lists = [.. lists, new AgentOfferedList(lists.Length == 0 ? 1 : lists.Max(list => list.Id) + 1, context.Suggested, offered)];
+            lists = [.. lists, new AgentOfferedList(lists.Length == 0 ? 1 : lists.Max(list => list.Id) + 1, context.Suggested, offered, aiOnly.Length > 0 ? aiOnly : null)];
         // A trip with no province yet takes the catalog province the suggestion was located in: the user already said where they are eating.
         var province = string.IsNullOrWhiteSpace(turnState.Province) && !AgentIntakePolicy.HasPlan(context) ? context.SuggestionProvince ?? turnState.Province : turnState.Province;
         return new(reply, turnState with { Province = province, DishOffered = true, PendingQuestion = null, OfferedDishes = offered.Length > 0 ? offered : turnState.OfferedDishes,
@@ -804,6 +942,50 @@ public sealed class AgentOrchestrator(IAgentLlmService llm, AgentToolExecutor to
     // nên không mời "thử lại"; lỗi provider tạm thời đi qua AgentProviderException với thông báo riêng.
     private static ServiceUnavailableException Unavailable() => new("AGENT_UNAVAILABLE",
         "Mình chưa xử lý xong yêu cầu này. Bạn thử nói rõ hơn hoặc điều chỉnh ngày, bữa, món, ngân sách hay khẩu vị giúp mình nhé.");
+
+    /// <summary>
+    /// Rows kept from the source plan for a meal the source had and the new state no longer lists, on days the backend arranged again this turn.
+    /// </summary>
+    public static AgentItem[] LeftoverRows(AgentSnapshot source, AgentState state, IReadOnlyList<AgentItem> items, IReadOnlyCollection<short> arrangedDays)
+    {
+        if (state.MealSlots.Length == 0 || arrangedDays.Count == 0) return [];
+        var removed = source.State.MealSlots.Where(meal => !state.MealSlots.Contains(meal)).ToHashSet();
+        return items.Where(item => removed.Contains(item.MealSlot) && arrangedDays.Contains(item.DayNumber) &&
+            source.Items.Any(old => old.ItemKey == item.ItemKey && old.DishId == item.DishId)).ToArray();
+    }
+
+    /// <summary>
+    /// Days the backend arranged this turn near the place named for them whose draft starts far from it (conversation 173: the refetch put lunch 8 km from
+    /// Sơn Tây, the draft kept the old one 25 km away). Far means beyond <see cref="AgentPlaceResolver.WideRadiusKm"/> and farther than the arrangement.
+    /// </summary>
+    public static string[] FarStarts(IReadOnlyList<AgentItem> items, IReadOnlyDictionary<short, double> arranged, Func<short, (double Latitude, double Longitude)?> start) =>
+        items.Where(item => arranged.ContainsKey(item.DayNumber) && item.Latitude.HasValue && item.Longitude.HasValue).GroupBy(item => item.DayNumber).OrderBy(day => day.Key)
+            .SelectMany(day =>
+            {
+                if (start(day.Key) is not { } place) return [];
+                var first = day.OrderBy(item => Array.IndexOf(ANGI.Application.UseCases.Validators.Agent.AgentStateValidator.Meals, item.MealSlot)).ThenBy(item => item.SortOrder).First();
+                var km = AgentDayClustering.Km(place.Latitude, place.Longitude, (double)first.Latitude!.Value, (double)first.Longitude!.Value);
+                return km > Math.Max((double)AgentPlaceResolver.WideRadiusKm, arranged[day.Key] + 1)
+                    ? [$"Ngày {day.Key}: {AgentReplyBuilder.Meal(first.MealSlot)} ({first.DishName ?? $"món {first.DishId}"}) cách nơi người dùng chọn khoảng {km:0} km, trong khi suggestedDays bắt đầu cách {arranged[day.Key]:0} km."]
+                    : Array.Empty<string>();
+            }).ToArray();
+
+    /// <summary>
+    /// Legs longer than <see cref="AgentDayClustering.LongLegKm"/> on days the backend arranged this turn whose own arrangement was shorter, one sentence each.
+    /// Reads catalog coordinates only.
+    /// </summary>
+    public static string[] LongLegs(IReadOnlyList<AgentItem> items, IReadOnlyDictionary<short, double> arranged) =>
+        items.Where(item => arranged.ContainsKey(item.DayNumber) && item.Latitude.HasValue && item.Longitude.HasValue).GroupBy(item => item.DayNumber).OrderBy(day => day.Key)
+            .SelectMany(day =>
+            {
+                var ordered = day.OrderBy(item => Array.IndexOf(ANGI.Application.UseCases.Validators.Agent.AgentStateValidator.Meals, item.MealSlot)).ThenBy(item => item.SortOrder).ToArray();
+                var limit = Math.Max(AgentDayClustering.LongLegKm, arranged[day.Key]);
+                return ordered.Zip(ordered.Skip(1)).Select(pair => (pair.First, pair.Second, Km: AgentDayClustering.Km((double)pair.First.Latitude!.Value, (double)pair.First.Longitude!.Value,
+                        (double)pair.Second.Latitude!.Value, (double)pair.Second.Longitude!.Value)))
+                    .Where(leg => leg.Km > limit)
+                    .Select(leg => $"Ngày {day.Key}: từ {AgentReplyBuilder.Meal(leg.First.MealSlot)} ({leg.First.DishName ?? $"món {leg.First.DishId}"}) tới " +
+                        $"{AgentReplyBuilder.Meal(leg.Second.MealSlot)} ({leg.Second.DishName ?? $"món {leg.Second.DishId}"}) cách khoảng {leg.Km:0} km.");
+            }).ToArray();
 }
 
 /// <summary>Prepared turn data that must pass lease fencing before persistence.</summary>

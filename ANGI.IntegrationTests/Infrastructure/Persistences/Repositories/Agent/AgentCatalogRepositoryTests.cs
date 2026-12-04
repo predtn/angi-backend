@@ -40,7 +40,7 @@ public sealed class AgentCatalogRepositoryTests(PostgresApiFactory factory) : IC
         });
     }
 
-    // TEST-01b: The province filter matches the short and full spelling alike and still excludes another province.
+    // TEST-02: The province filter matches the short and full spelling alike and still excludes another province.
     /// <summary>Fixes every suggested dish being "outside_province" when the model named "Thành phố Hà Nội" for a catalog that says "Hà Nội" (conversation 530).</summary>
     [PostgresEndToEndFact]
     public async Task Lookup_ProvinceFullSpelling_MatchesShortName()
@@ -63,7 +63,7 @@ public sealed class AgentCatalogRepositoryTests(PostgresApiFactory factory) : IC
         });
     }
 
-    // TEST-02: The candidate limit is applied after requiring all agent tags and meal compatibility.
+    // TEST-03: The candidate limit is applied after requiring all agent tags and meal compatibility.
     /// <summary>Ensures the candidate limit never cuts off dishes that match every requested tag.</summary>
     [PostgresEndToEndFact]
     public async Task CandidateLimit_ComesAfterAllAgentTagsAndMealCompatibility()
@@ -93,7 +93,7 @@ public sealed class AgentCatalogRepositoryTests(PostgresApiFactory factory) : IC
         });
     }
 
-    // TEST-03: Provinces and the nearest province come only from public restaurants; covers inside and outside the radius, the nearer of two and a hidden restaurant.
+    // TEST-04: Provinces and the nearest province come only from public restaurants; covers inside and outside the radius, the nearer of two and a hidden restaurant.
     /// <summary>Verifies current-location planning resolves a place from real catalog coordinates without any map provider.</summary>
     [PostgresEndToEndFact]
     public async Task Provinces_ComeFromPublicRestaurantsAndNearestWins()
@@ -119,7 +119,7 @@ public sealed class AgentCatalogRepositoryTests(PostgresApiFactory factory) : IC
         });
     }
 
-    // TEST-04: Dish names come only from public restaurants and leave out hidden and removed dishes; an unavailable dish stays, because its name is still a dish.
+    // TEST-05: Dish names come only from public restaurants and leave out hidden and removed dishes; an unavailable dish stays, because its name is still a dish.
     /// <summary>Verifies the word list a reply is checked against holds only what the catalog publicly calls a dish.</summary>
     [PostgresEndToEndFact]
     public async Task DishNames_LeaveOutHiddenRemovedAndNonPublic()

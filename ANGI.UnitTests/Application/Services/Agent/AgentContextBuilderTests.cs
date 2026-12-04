@@ -8,6 +8,9 @@ using ANGI.Domain.Entities;
 using ANGI.Domain.Enums;
 using FluentAssertions;
 using Moq;
+using ANGI.Application.Common.Models.Roadmap;
+using ANGI.Application.Services.Agent.Constraints;
+using ANGI.Application.Services.Agent.Proposals;
 
 namespace ANGI.UnitTests.Application.Services.Agent;
 
@@ -115,7 +118,7 @@ public sealed class AgentContextBuilderTests
         AgentContextBuilder.StateFromRoadmap(roadmap).Province.Should().BeNull();
     }
 
-    // TEST-05b: A saved destination is the conversation's province, even when the dishes span several.
+    // TEST-06: A saved destination is the conversation's province, even when the dishes span several.
     /// <summary>Verifies the roadmap's own destination comes before what its dishes suggest.</summary>
     [Fact]
     public void StateFromRoadmap_SavedDestination_IsTheProvince()
@@ -128,7 +131,7 @@ public sealed class AgentContextBuilderTests
         AgentContextBuilder.StateFromRoadmap(roadmap).Province.Should().Be("Thành phố Hà Nội");
     }
 
-    // TEST-06: A client's confirmed state can neither invent the mark of an offered dish nor keep one the stored state holds.
+    // TEST-07: A client's confirmed state can neither invent the mark of an offered dish nor keep one the stored state holds.
     /// <summary>That mark changes how "ok" is read, so only the backend may set it.</summary>
     [Fact]
     public async Task BuildAsync_ConfirmedState_DropsOfferedDishMark()
@@ -144,5 +147,33 @@ public sealed class AgentContextBuilderTests
 
         // STEP-04: Assert result.State.DishOffered is null.
         result.State.DishOffered.Should().BeNull();
+    }
+
+    // TEST-08: A roadmap edited outside the chat, saved with no origin because it cannot hold a zone, keeps the conversation's zone; a pin set on the roadmap replaces it.
+    /// <summary>After a zone plan was saved, any edit on the roadmap page used to wipe the zone on the next message.</summary>
+    [Theory]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    public async Task BuildAsync_RoadmapEditedOutside_KeepsZoneUnlessPinned(bool roadmapPinned, bool zoneKept)
+    {
+        // STEP-01: A roadmap changed after the state's snapshot, with no origin or with a pin of its own.
+        var roadmaps = new Mock<IRoadmapRepository>();
+        roadmaps.Setup(repo => repo.GetOwnedDetailAsync(88, 3, It.IsAny<CancellationToken>())).ReturnsAsync(new ANGI.Domain.Entities.Roadmap
+        {
+            Id = 88, UpdatedAt = DateTime.UnixEpoch.AddSeconds(9), Title = "Official", NumDays = 2, DestinationProvince = "Hà Nội",
+            OriginMode = roadmapPinned ? RoadmapOriginMode.Pinned : RoadmapOriginMode.None,
+            OriginLatitude = roadmapPinned ? 21.05m : null, OriginLongitude = roadmapPinned ? 105.80m : null, OriginLabel = roadmapPinned ? "Nhà" : null
+        });
+        var repository = new Mock<IAgentRepository>();
+        repository.Setup(repo => repo.GetCompletedHistoryAsync(7, 20, It.IsAny<CancellationToken>())).ReturnsAsync([]);
+        var conversation = new AgentConversation { Id = 7, UserId = 3, RoadmapId = 88, State = AgentJson.Write(AgentTestData.ZoneState() with { SourceRoadmapUpdatedAt = DateTime.UnixEpoch.AddSeconds(4) }) };
+
+        // STEP-02: Build the context of the next message.
+        var result = await new AgentContextBuilder(repository.Object, roadmaps.Object, new(), TimeProvider.System, AgentTestData.Validator().Tags.Object)
+            .BuildAsync(conversation, new(), CancellationToken.None);
+
+        // STEP-03: Assert the zone is kept only when the roadmap has no pin of its own.
+        AgentScopedPlanning.HasZoneOrigin(result.State).Should().Be(zoneKept);
+        result.State.OriginLatitude.Should().Be(roadmapPinned ? 21.05m : 21.0287m);
     }
 }

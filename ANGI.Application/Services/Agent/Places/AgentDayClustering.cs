@@ -3,8 +3,9 @@ namespace ANGI.Application.Services.Agent.Places;
 /// <summary>
 /// Keeps the meals of one day close together. Reco ranks every meal on its own, so the top dish of breakfast, lunch and dinner can sit
 /// at opposite ends of a province. For each day this picks one dish per meal, walking from meal to meal: the next meal takes its
-/// best-ranked dish within <c>legKm</c> of the previous one, or the nearest dish when none is that close. Only catalog coordinates
-/// and rank order are read, never the user's words.
+/// best-ranked dish within <c>legKm</c> of the previous one, else its nearest dish within <see cref="HardLegKm"/>; a meal with no dish that
+/// close stays empty (user decision 2026-12-02: nobody rides 20 km between breakfast and lunch). Only catalog coordinates and rank order
+/// are read, never the user's words.
 /// </summary>
 public static class AgentDayClustering
 {
@@ -12,6 +13,12 @@ public static class AgentDayClustering
     public const double DefaultLegKm = 5;
     public const double MinLegKm = 0.5;
     public const double MaxLegKm = 30;
+    /// <summary>The farthest a meal may sit from the previous meal of its day; a meal with nothing nearer is left empty and reported.</summary>
+    public const double HardLegKm = 10;
+    /// <summary>A leg longer than this is a long ride: suggestedDays flags it (longLegs) and a draft that adds one is sent back once. Equal to <see cref="HardLegKm"/>.</summary>
+    public const double LongLegKm = HardLegKm;
+    // Một bữa bị bỏ trống tính đắt hơn mọi cách xếp đủ bữa, nên điểm neo luôn ưu tiên chuỗi giữ được nhiều bữa nhất.
+    private const double SkipCost = 1000;
     // Thử vài món đầu của bữa đầu tiên làm điểm neo: món hạng 1 có thể nằm xa mọi món hợp khẩu vị của bữa sau.
     private const int AnchorTries = 5;
     // Chỉ xét phần đầu danh sách reco: sâu hơn là món kém hợp khẩu vị, gần mấy cũng không nên lấy.
@@ -23,8 +30,11 @@ public static class AgentDayClustering
 
     public sealed record MealPick(string MealSlot, Option Dish);
 
+    /// <summary>A meal left empty: no dish within <see cref="HardLegKm"/> of the day's meals; NearestKm is its nearest dish from the closest of them.</summary>
+    public sealed record SkippedMeal(string MealSlot, double NearestKm);
+
     /// <summary>One day's picks; StartKm is the distance from the day's starting point to the first meal, when there is one.</summary>
-    public sealed record DayPlan(short DayNumber, MealPick[] Meals, double[] LegsKm, double? StartKm = null);
+    public sealed record DayPlan(short DayNumber, MealPick[] Meals, double[] LegsKm, double? StartKm = null, SkippedMeal[]? Skipped = null);
 
     /// <summary>
     /// One dish per meal for each day, in meal order; names already used on another day are avoided while others remain. When a day has a
@@ -42,18 +52,25 @@ public static class AgentDayClustering
             if (dayMeals.Length == 0) continue;
             (MealPick[] Picks, double Cost)? best = null;
             var from = start?.Invoke(day);
-            // Có điểm xuất phát thì xét sâu hơn ở bữa đầu: món gần người dùng có thể đứng dưới vài món đầu bảng.
-            foreach (var anchor in Usable(candidates(day, dayMeals[0]), usedNames, new HashSet<string>()).Take(from is null ? AnchorTries : Depth))
-            {
-                var chain = Chain(day, dayMeals, anchor, candidates, legKm, usedNames);
-                var cost = chain.Cost + (from is { } point ? Math.Max(0, Km(point.Latitude, point.Longitude, anchor.Latitude, anchor.Longitude) - legKm) * KmPenalty : 0);
-                if (best is null || cost < best.Value.Cost) best = (chain.Picks, cost);
-            }
+            // The walk may also start at the second meal, leaving the first empty: a breakfast far from every lunch and dinner then no longer drags the day.
+            for (var startAt = 0; startAt < Math.Min(2, dayMeals.Length); startAt++)
+                // Có điểm xuất phát thì xét sâu hơn ở bữa đầu: món gần người dùng có thể đứng dưới vài món đầu bảng.
+                foreach (var anchor in Usable(candidates(day, dayMeals[startAt]), usedNames, new HashSet<string>()).Take(from is null ? AnchorTries : Depth))
+                {
+                    var chain = Chain(day, dayMeals[startAt..], anchor, candidates, legKm, usedNames);
+                    var cost = chain.Cost + startAt * SkipCost +
+                        (from is { } point ? Math.Max(0, Km(point.Latitude, point.Longitude, anchor.Latitude, anchor.Longitude) - legKm) * KmPenalty : 0);
+                    if (best is null || cost < best.Value.Cost) best = (chain.Picks, cost);
+                }
             if (best is not { } chosen) continue;
             usedNames.UnionWith(chosen.Picks.Select(pick => pick.Dish.Name));
             var first = chosen.Picks[0].Dish;
+            // Each meal of the day without a pick, with its nearest dish measured from the closest picked meal.
+            var skipped = dayMeals.Where(meal => chosen.Picks.All(pick => pick.MealSlot != meal)).Select(meal => new SkippedMeal(meal,
+                Math.Round(candidates(day, meal).Min(option => chosen.Picks.Min(pick => Distance(pick.Dish, option))), 1))).ToArray();
             plans.Add(new(day, chosen.Picks, Legs(chosen.Picks.Select(pick => pick.Dish).ToArray()),
-                from is { } origin ? Math.Round(Km(origin.Latitude, origin.Longitude, first.Latitude, first.Longitude), 1) : null));
+                from is { } origin ? Math.Round(Km(origin.Latitude, origin.Longitude, first.Latitude, first.Longitude), 1) : null,
+                skipped.Length > 0 ? skipped : null));
         }
         return [.. plans];
     }
@@ -70,6 +87,35 @@ public static class AgentDayClustering
         var near = ranked.Where(item => Farthest(item) <= legKm);
         var far = ranked.Where(item => Farthest(item) > legKm).OrderBy(Farthest);
         return [.. near, .. far];
+    }
+
+    /// <summary>
+    /// The meals next to <paramref name="meal"/> on its day: every dish of the nearest earlier meal and of the nearest later meal, plus the meal's own
+    /// other dishes (a drink added to lunch goes near lunch). These are the legs a dish for that meal makes.
+    /// </summary>
+    public static (double Latitude, double Longitude)[] Adjacent(string meal, IReadOnlyList<(string MealSlot, double Latitude, double Longitude)> others)
+    {
+        static int Index(string slot) => Array.IndexOf(ANGI.Application.UseCases.Validators.Agent.AgentStateValidator.Meals, slot);
+        var at = Index(meal);
+        var before = others.Where(other => Index(other.MealSlot) < at).Select(other => Index(other.MealSlot)).DefaultIfEmpty(-1).Max();
+        var after = others.Where(other => Index(other.MealSlot) > at).Select(other => Index(other.MealSlot)).DefaultIfEmpty(-1).Min();
+        return [.. others.Where(other => Index(other.MealSlot) is var index && (index == at || index == before && before >= 0 || index == after && after >= 0))
+            .Select(other => (other.Latitude, other.Longitude))];
+    }
+
+    /// <summary>
+    /// Keeps the dishes within <see cref="HardLegKm"/> of every adjacent point, in their order (user decision 2026-12-02: nobody rides more than 10 km
+    /// between meals). <paramref name="nearestKm"/> is the shortest such worst leg among all dishes, for telling the user how far the nearest one is.
+    /// </summary>
+    public static T[] WithinHardLeg<T>(IReadOnlyList<T> ranked, Func<T, (double Latitude, double Longitude)?> position,
+        IReadOnlyList<(double Latitude, double Longitude)> adjacent, out double? nearestKm)
+    {
+        nearestKm = null;
+        if (adjacent.Count == 0) return [.. ranked];
+        double Worst(T item) => position(item) is { } at ? adjacent.Max(other => Km(at.Latitude, at.Longitude, other.Latitude, other.Longitude)) : double.MaxValue;
+        var legs = ranked.Select(item => (Item: item, Km: Worst(item))).ToArray();
+        nearestKm = legs.Where(leg => leg.Km < double.MaxValue).Select(leg => (double?)Math.Round(leg.Km, 1)).Min();
+        return [.. legs.Where(leg => leg.Km <= HardLegKm).Select(leg => leg.Item)];
     }
 
     /// <summary>
@@ -106,6 +152,8 @@ public static class AgentDayClustering
                     {
                         var option = options[rank];
                         if (price(option.DishId) >= current || option.Name != pick.Dish.Name && names.Contains(option.Name)) continue;
+                        // A cheaper dish beyond HardLegKm of the day's other meals is never swapped in.
+                        if (others.Any(other => Distance(other, option) > HardLegKm)) continue;
                         var far = others.Any(other => Distance(other, option) > legKm);
                         swaps.Add((p, m, option, current - price(option.DishId), far, rank));
                     }
@@ -139,10 +187,14 @@ public static class AgentDayClustering
         foreach (var meal in meals.Skip(1))
         {
             var previous = picks[^1].Dish;
-            var options = Usable(candidates(day, meal), usedNames, picks.Select(pick => pick.Dish.Name).ToHashSet()).Take(Depth).ToArray();
+            var usable = Usable(candidates(day, meal), usedNames, picks.Select(pick => pick.Dish.Name).ToHashSet()).ToArray();
+            var options = usable.Take(Depth).ToArray();
             if (options.Length == 0) continue;
             var close = options.FirstOrDefault(option => Distance(previous, option) <= legKm);
-            var next = close ?? options.MinBy(option => Distance(previous, option))!;
+            // Beyond legKm: the nearest of the top dishes, else the best-ranked dish deeper in the list, still within HardLegKm; none means the meal stays empty.
+            var next = close ?? options.Where(option => Distance(previous, option) <= HardLegKm).MinBy(option => Distance(previous, option))
+                ?? usable.Skip(Depth).FirstOrDefault(option => Distance(previous, option) <= HardLegKm);
+            if (next is null) { cost += SkipCost; continue; }
             cost += IndexOf(candidates(day, meal), next) + Math.Max(0, Distance(previous, next) - legKm) * KmPenalty;
             picks.Add(new(meal, next));
         }

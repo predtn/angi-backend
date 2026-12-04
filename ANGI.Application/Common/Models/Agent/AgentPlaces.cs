@@ -34,5 +34,6 @@ public sealed record AgentZoneReport(string Label, short[] Days, string[] Locate
 /// <param name="Zones">Zones read as several places, with what was located; the model tells the user, so they are not in the backend note.</param>
 /// <param name="MissedDays">Days whose named place (or zone) was not found: they use the whole province, so an earlier place of theirs is dropped.</param>
 /// <param name="TripAreaMissed">The area named for the whole trip was not found: the trip uses the whole province instead of an earlier named area.</param>
+/// <param name="ViaParts">Places the map could not confirm, placed by the ward or district the model gave for them, as "place → area".</param>
 public sealed record AgentTripPlaces(string? Province, AgentDayArea[] DayAreas, AgentPlaceMatch? TripArea, short[] WholeProvinceDays,
-    string[] Unresolved, short LastDay, AgentZoneReport[]? Zones = null, short[]? MissedDays = null, bool TripAreaMissed = false);
+    string[] Unresolved, short LastDay, AgentZoneReport[]? Zones = null, short[]? MissedDays = null, bool TripAreaMissed = false, string[]? ViaParts = null);

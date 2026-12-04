@@ -22,6 +22,7 @@ public sealed class OpenAiAgentDishPickerTests
     [Fact]
     public async Task PickAsync_ReadsPicksAndReusesRepeatedRequest()
     {
+        // STEP-01: Run ReadAsStringAsync and keep prompt, handler and picker.
         string? prompt = null;
         var handler = new Handler(async request =>
         {
@@ -33,9 +34,11 @@ public sealed class OpenAiAgentDishPickerTests
         var picker = Picker(handler);
         var request = new AgentDishPickRequest("món đặc trưng Hà Nội", Candidates, 5);
 
+        // STEP-02: Run PickAsync and keep first and again.
         var first = await picker.PickAsync(request, CancellationToken.None);
         var again = await picker.PickAsync(request, CancellationToken.None);
 
+        // STEP-03: Assert first!.Best, first.Good and again!.Best.
         first!.Best.Should().Equal(1, 99);
         first.Good.Should().Equal(3);
         again!.Best.Should().Equal(1, 99);
@@ -52,20 +55,24 @@ public sealed class OpenAiAgentDishPickerTests
     [InlineData(200, "stop", "not json")]
     public async Task PickAsync_Failure_ReturnsNull(int status, string finish, string content)
     {
+        // STEP-01: Prepare handler and picker.
         var handler = new Handler(_ => Task.FromResult(new HttpResponseMessage((HttpStatusCode)status)
         {
             Content = new StringContent(JsonSerializer.Serialize(new { choices = new[] { new { finish_reason = finish, message = new { content } } } }), Encoding.UTF8, "application/json")
         }));
         var picker = Picker(handler);
 
+        // STEP-02: Assert the result of picker.PickAsync and handler.Calls.
         (await picker.PickAsync(new("món lạ", Candidates, 3), CancellationToken.None)).Should().BeNull();
         (await picker.PickAsync(new("món lạ", Candidates, 3), CancellationToken.None)).Should().BeNull();
         handler.Calls.Should().Be(2);
     }
 
+    /// <summary>A dish picker over the given HTTP handler and a test model.</summary>
     private static OpenAiAgentDishPicker Picker(Handler handler) => new(new HttpClient(handler) { BaseAddress = new("https://api.example.test/v1/") },
         Options.Create(new AiSettings { ApiKey = "test-key", Model = "gpt-6-luna" }), new MemoryCache(new MemoryCacheOptions()));
 
+    /// <summary>A provider answer with the given finish reason and picks.</summary>
     private static HttpResponseMessage Response(string finish, object picks) => new(HttpStatusCode.OK)
     {
         Content = new StringContent(JsonSerializer.Serialize(new

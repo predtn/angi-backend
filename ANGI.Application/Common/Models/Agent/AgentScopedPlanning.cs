@@ -233,6 +233,18 @@ public static class AgentScopedPlanning
     private static string Words(string text) => " " + string.Join(' ', System.Text.RegularExpressions.Regex.Split(text.ToLowerInvariant(), @"[^\p{L}\p{N}]+")
         .Where(word => word.Length > 0)) + " ";
 
+    /// <summary>
+    /// True when two spellings name the same place, ignoring accents, case and the administrative prefix: one holds the other's words in order
+    /// ("Hồ Gươm" and "hồ gươm", "Hưng Yên" and "Tỉnh Hưng Yên", "HÀ Nội" and "Thành phố Hà Nội").
+    /// </summary>
+    public static bool SamePlace(string? left, string? right)
+    {
+        if (string.IsNullOrWhiteSpace(left) || string.IsNullOrWhiteSpace(right)) return false;
+        if (Discovery.ProvinceSearch.Same(left, right)) return true;
+        var a = Words(WithoutAccents(left)); var b = Words(WithoutAccents(right));
+        return a.Trim().Length > 0 && b.Trim().Length > 0 && (a.Contains(b, StringComparison.Ordinal) || b.Contains(a, StringComparison.Ordinal));
+    }
+
     private static string WithoutAccents(string text) => new string(text.Normalize(System.Text.NormalizationForm.FormD)
         .Where(character => System.Globalization.CharUnicodeInfo.GetUnicodeCategory(character) != System.Globalization.UnicodeCategory.NonSpacingMark).ToArray())
         .Normalize(System.Text.NormalizationForm.FormC).ToLowerInvariant().Replace('đ', 'd');
