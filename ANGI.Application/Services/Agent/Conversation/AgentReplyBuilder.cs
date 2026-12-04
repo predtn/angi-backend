@@ -145,16 +145,16 @@ public static class AgentReplyBuilder
         if (source is not null && sourceItems.Length == 0 && changed.Length > 0)
             return string.Join("; ", changed.Take(MaxNamedChanges).Select(item => $"{Safe(item.DishName)} vào {Meal(item.MealSlot)} ngày {item.DayNumber}")) +
                 (changed.Length > MaxNamedChanges ? $"; {changed.Length - MaxNamedChanges} món khác" : "");
-        // STEP-02b: Return null early when nothing is kept and nothing removed, or there was no plan before.
+        // STEP-03: Return null early when nothing is kept and nothing removed, or there was no plan before.
         if (snapshot.Items.Length == changed.Length && removed.Length == 0 || sourceItems.Length == 0) return null;
-        // STEP-03: Prepare parts from the changed and removed items.
+        // STEP-04: Prepare parts from the changed and removed items.
         // A dish put next to a meal's kept dish reads "X vào bữa tối ngày 1", not "bữa tối ngày 1 sang X", which says the old dish was replaced (conversation 556).
         var parts = changed.Take(MaxNamedChanges).Select(item => Added(item, sourceItems, removed)
             ? $"{Safe(item.DishName)} vào {Meal(item.MealSlot)} ngày {item.DayNumber}"
             : $"{Meal(item.MealSlot)} ngày {item.DayNumber} sang {Safe(item.DishName)}").ToList();
         if (changed.Length > MaxNamedChanges) parts.Add($"{changed.Length - MaxNamedChanges} món khác");
         if (removed.Length > 0) parts.Add($"bỏ {string.Join(", ", removed.Select(item => Safe(item.DishName)).Distinct())}");
-        // STEP-04: Return the parts joined, or a plain sentence when the edit changed no dish.
+        // STEP-05: Return the parts joined, or a plain sentence when the edit changed no dish.
         return parts.Count > 0 ? string.Join("; ", parts) : "giữ nguyên các món";
     }
 

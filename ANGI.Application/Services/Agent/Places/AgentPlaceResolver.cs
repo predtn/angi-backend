@@ -141,7 +141,7 @@ public sealed class AgentPlaceResolver(IAgentCatalogRepository catalog, IPlaceSe
                 wholeProvince.AddRange(stop.Days);
                 continue;
             }
-            // STEP-04a: A zone read as several places: its days search every located place, or the whole province when none was found.
+            // STEP-05: A zone read as several places: its days search every located place, or the whole province when none was found.
             if (IsZone(stop.Kind, stop.Parts))
             {
                 var (zone, report) = await ZoneAsync(stop.Place, stop.Parts!, stop.Days, province, provinces, restaurants, ct);
@@ -151,34 +151,34 @@ public sealed class AgentPlaceResolver(IAgentCatalogRepository catalog, IPlaceSe
                 dayAreas.AddRange(stop.Days.Select(day => new AgentDayArea(day, zone.Label, zone.Latitude, zone.Longitude, zone.RadiusKm, null, zone.Zone)));
                 continue;
             }
-            // STEP-05: Call ResolveAsync and keep match; a place the map cannot confirm is placed by the ward or district the model said it is in.
+            // STEP-06: Call ResolveAsync and keep match; a place the map cannot confirm is placed by the ward or district the model said it is in.
             var match = await ResolveAsync(stop.Place, province, stop.Explicit, restaurants, ct, stop.Kind);
             if (match is null && stop.Explicit && await ByPartsAsync(stop.Place, stop.Parts, province, provinces, restaurants, ct) is { } near)
             {
                 match = near.Match;
                 viaParts.Add($"{stop.Place} → {near.Part}");
             }
-            // STEP-06: Skip this round when match is missing.
+            // STEP-07: Skip this round when match is missing.
             if (match is null)
             {
                 // "ngày 1 cay nhẹ" không có động từ đi lại và không phải địa điểm: để luồng thường đọc, không báo là địa danh lạ.
                 if (stop.Explicit) { unresolved.Add(stop.Place); missed.AddRange(stop.Days); }
                 continue;
             }
-            // STEP-07: Set province.
+            // STEP-08: Set province.
             province ??= match.Province;
-            // STEP-08: Add the built entries to dayAreas.
+            // STEP-09: Add the built entries to dayAreas.
             dayAreas.AddRange(stop.Days.Select(day => new AgentDayArea(day, match.Label, match.Latitude, match.Longitude, match.RadiusKm, match.District)));
         }
-        // STEP-09: Return null early when dayAreas.Count is 0, wholeProvince.Count is 0 and unresolved.Count is 0.
+        // STEP-10: Return null early when dayAreas.Count is 0, wholeProvince.Count is 0 and unresolved.Count is 0.
         if (dayAreas.Count == 0 && wholeProvince.Count == 0 && unresolved.Count == 0 && zones.Count == 0) return null;
-        // STEP-10: Prepare byDay through GroupBy(filtered).Select(filtered).ToArray and lastDay through DefaultIfEmpty().Max.
+        // STEP-11: Prepare byDay through GroupBy(filtered).Select(filtered).ToArray and lastDay through DefaultIfEmpty().Max.
         // Mỗi ngày một nơi: tên nêu sau cùng là tên người dùng chốt.
         var byDay = dayAreas.GroupBy(x => x.DayNumber).Select(group => group.Last()).ToArray();
         // Ngày có nơi đến chưa tìm được vẫn thuộc chuyến đi: người dùng đã nêu ngày đó, chỉ là chọn quán trong toàn tỉnh.
         var lastDay = stops.Where(stop => stop.Explicit || stop.Days.Any(day => byDay.Any(x => x.DayNumber == day) || wholeProvince.Contains(day)))
             .SelectMany(stop => stop.Days).DefaultIfEmpty((short)0).Max();
-        // STEP-11: Return the new result.
+        // STEP-12: Return the new result.
         // A day both named and missed keeps the place found for it (the name given last wins, as for byDay).
         var missedDays = missed.Distinct().Where(day => byDay.All(x => x.DayNumber != day)).ToArray();
         return new(province, byDay, null, wholeProvince.Distinct().ToArray(), unresolved.Distinct().ToArray(), lastDay, zones.Count > 0 ? zones.ToArray() : null,

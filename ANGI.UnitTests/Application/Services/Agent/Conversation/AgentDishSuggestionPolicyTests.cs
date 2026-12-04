@@ -113,28 +113,32 @@ public sealed class AgentDishSuggestionPolicyTests
         return context;
     }
 
-    // TEST-SLOT-SPACE: Slots the model wrote with spaces ("{ name1 }") are filled like the plain ones, so the user never sees an empty slot.
+    // TEST-06: Slots the model wrote with spaces ("{ name1 }") are filled like the plain ones, so the user never sees an empty slot.
     /// <summary>Measured on the real model 2026-11-26: "{ name1 } — { restaurant1 }" reached the user unfilled.</summary>
     [Fact]
     public void FillSlots_SlotsWithSpaces_AreFilled()
     {
+        // STEP-01: Prepare suggestion.
         var suggestion = new AgentDishSuggestion([new("Phở Bò", "Phở Hùng", 65000, "12 Lĩnh Nam")], false, false, "");
 
+        // STEP-02: Assert the result of AgentDishSuggestionPolicy.FillSlots.
         AgentDishSuggestionPolicy.FillSlots("{ name1 } — { restaurant1 }, khoảng { price1 } đồng", suggestion)
             .Should().Be("Phở Bò — Phở Hùng (12 Lĩnh Nam), khoảng 65.000 đồng");
     }
 
-    // TEST-SLOT-CAP: A {perMealCap} the model wrote is filled with the per-meal share of the trip budget the search used.
+    // TEST-07: A {perMealCap} the model wrote is filled with the per-meal share of the trip budget the search used.
     /// <summary>Replay c192-1203b-x2: "mỗi bữa sẽ có khoảng {perMealCap} đồng" reached the user unfilled.</summary>
     [Fact]
     public void FillSlots_PerMealCap_IsFilled()
     {
+        // STEP-01: Prepare suggestion.
         var suggestion = new AgentDishSuggestion([new("Phở Bò", "Phở Hùng", 65000, null)], false, false, "") { PerMealCap = 222000 };
 
+        // STEP-02: Assert the result of AgentDishSuggestionPolicy.FillSlots.
         AgentDishSuggestionPolicy.FillSlots("Mỗi bữa sẽ có khoảng {perMealCap} đồng.", suggestion).Should().Be("Mỗi bữa sẽ có khoảng 222.000 đồng.");
     }
 
-    // TEST-ADDR: A reply that leaves out {addressN} gets the address after that dish's restaurant; a dish without an address and a reply that has the slot stay as written.
+    // TEST-08: A reply that leaves out {addressN} gets the address after that dish's restaurant; a dish without an address and a reply that has the slot stay as written.
     /// <summary>Keeps the prompt's promise that the user always learns where to go (Round 3, AG-62).</summary>
     [Fact]
     public void FillSlots_MissingAddress_IsAddedAfterRestaurant()
@@ -150,35 +154,41 @@ public sealed class AgentDishSuggestionPolicyTests
         AgentDishSuggestionPolicy.FillSlots("Bạn thử {name1} ở {restaurant1}, khoảng {price1} nhé.", one).Should().Be("Bạn thử Phở Bò ở Phở Hùng (12 Lĩnh Nam), khoảng 65.000 đồng nhé.");
     }
 
-    // TEST-LIST: Several dishes are one line each starting with "- ", from the {dishes} slot or from the dishes' own slots joined on one line, so the chat shows a
+    // TEST-09: Several dishes are one line each starting with "- ", from the {dishes} slot or from the dishes' own slots joined on one line, so the chat shows a
     // list; the model's opening and closing words stay. Conversations 11 and 12 showed one block joined by ";" though the prompt asked for lines.
     /// <summary>The list is laid out from the facts; no word of the model is replaced.</summary>
     [Fact]
     public void FillSlots_SeveralDishes_AreOneLineEach()
     {
+        // STEP-01: Prepare suggestion.
         var suggestion = new AgentDishSuggestion([new("Phở Bò", "Phở Hùng", 65000, "12 Lĩnh Nam"), new("Bún Chả", "Quán B", 45000, null)], false, false, "");
 
+        // STEP-02: Assert the result of AgentDishSuggestionPolicy.FillSlots.
         AgentDishSuggestionPolicy.FillSlots("Mình tìm được vài quán quanh đó nè: {dishes} Muốn món khác cứ nhắn mình nhé.", suggestion)
             .Should().Be("Mình tìm được vài quán quanh đó nè:\n- Phở Bò ở Phở Hùng (12 Lĩnh Nam), khoảng 65.000 đồng\n- Bún Chả ở Quán B, khoảng 45.000 đồng\nMuốn món khác cứ nhắn mình nhé.");
         AgentDishSuggestionPolicy.FillSlots("Quanh Bạch Mai nhé. Bạn thử {name1} ở {restaurant1}, khoảng {price1} ({address1}); {name2} ở {restaurant2}, khoảng {price2}. Muốn đổi cứ nhắn.", suggestion)
             .Should().Be("Quanh Bạch Mai nhé. Bạn thử:\n- Phở Bò ở Phở Hùng (12 Lĩnh Nam), khoảng 65.000 đồng\n- Bún Chả ở Quán B, khoảng 45.000 đồng\nMuốn đổi cứ nhắn.");
     }
 
-    // TEST-B1: A broad suggestion is shown by basis under labels the backend writes (committee review 2026-12-01): the user's taste, the community's likes,
+    // TEST-10: A broad suggestion is shown by basis under labels the backend writes (committee review 2026-12-01): the user's taste, the community's likes,
     // then the dishes the model named from common knowledge, those on ANGI with their catalog facts and the others for reference only.
     /// <summary>The model writes only the opening, {dishes} and the closing; every label, fact and note comes from the backend.</summary>
     [Fact]
     public void FillSlots_MixedSuggestion_GroupsDishesByBasis()
     {
+        // STEP-01: Prepare suggestion.
         var suggestion = new AgentDishSuggestion([
             new("Bún Chả", "Quán A", 45000, null, DishId: 1, Basis: AgentSuggestionBasis.Personalized),
             new("Phở Gà", "Quán B", 50000, null, DishId: 2, Basis: AgentSuggestionBasis.Community),
             new("Chả Cá", "Quán C", 120000, null, DishId: 3, Basis: AgentSuggestionBasis.AiKnowledge, Note: "cá nướng nghệ nổi tiếng")], true, false, "")
         { Mixed = true, AiOnly = [new("Bún thang", "món cầu kỳ của Hà Nội xưa"), new("Phở gà", "món sáng quen thuộc", OnAngi: true)] };
 
+        // STEP-02: Run FillSlots and keep reply.
         var reply = AgentDishSuggestionPolicy.FillSlots("Hà Nội có nhiều món ngon nè: {dishes} Bạn muốn lập lịch từ các món này không?", suggestion);
 
+        // STEP-03: Prepare NL.
         const string NL = "\n";
+        // STEP-04: Assert reply and the result of AgentDishSuggestionPolicy.FillSlots.
         reply.Should().Be("Hà Nội có nhiều món ngon nè:" + NL +
             AgentDishSuggestionPolicy.PersonalizedLabel + NL + "- Bún Chả ở Quán A, khoảng 45.000 đồng" + NL + NL +
             AgentDishSuggestionPolicy.CommunityLabel + NL + "- Phở Gà ở Quán B, khoảng 50.000 đồng" + NL + NL +
@@ -193,13 +203,16 @@ public sealed class AgentDishSuggestionPolicyTests
             .Should().Be(AgentDishSuggestionPolicy.CommunityLabel + NL + "- Phở Gà ở Quán B, khoảng 50.000 đồng");
     }
 
-    // TEST-B4: A province ANGI has no restaurant in (user decision 2026-12-01) shows only the AI group, marked as not on ANGI, with no empty group or taste note.
+    // TEST-11: A province ANGI has no restaurant in (user decision 2026-12-01) shows only the AI group, marked as not on ANGI, with no empty group or taste note.
+    /// <summary>A province without data shows only the AI group, marked as not on ANGI.</summary>
     [Fact]
     public void FillSlots_NoDataProvince_ShowsOnlyAiGroup()
     {
+        // STEP-01: Prepare suggestion.
         var suggestion = new AgentDishSuggestion([], false, false, "", AreaNotFound: "Hưng Yên")
             { Mixed = true, AiWanted = true, Province = "Hưng Yên", AiOnly = [new("Nhãn lồng", "đặc sản nổi tiếng của Hưng Yên"), new("Chả gà Tiểu Quan", "chả gà giã tay")] };
 
+        // STEP-02: Assert the result of AgentDishSuggestionPolicy.FillSlots.
         AgentDishSuggestionPolicy.FillSlots("ANGI chưa có quán ở Hưng Yên, nhưng nơi này nổi tiếng với: {dishes} Bạn muốn tìm ở Hà Nội không?", suggestion)
             .Should().Be("ANGI chưa có quán ở Hưng Yên, nhưng nơi này nổi tiếng với:\n" + AgentDishSuggestionPolicy.AiLabel +
                 "\n- Nhãn lồng: đặc sản nổi tiếng của Hưng Yên (chưa có trên ANGI, chỉ để tham khảo)\n- Chả gà Tiểu Quan: chả gà giã tay (chưa có trên ANGI, chỉ để tham khảo)\nBạn muốn tìm ở Hà Nội không?");

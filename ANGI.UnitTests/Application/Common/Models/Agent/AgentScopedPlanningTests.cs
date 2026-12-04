@@ -12,6 +12,11 @@ using ANGI.UnitTests.Application.Services.Agent;
 using ANGI.UnitTests.Application.UseCases.Agent;
 using FluentAssertions;
 using Moq;
+using ANGI.Application.Common.Interfaces.Repositories.Roadmap;
+using ANGI.Application.Common.Models.Roadmap;
+using ANGI.Application.Services.Agent.Constraints;
+using ANGI.Domain.Entities;
+using ANGI.Domain.Enums;
 
 namespace ANGI.UnitTests.Application.Common.Models.Agent;
 
@@ -522,5 +527,53 @@ public sealed class AgentScopedPlanningTests
         var many = AgentTestData.State() with { ReplacedDishNames = Enumerable.Range(0, 60).Select(index => $"Món {index}").ToArray() };
         // STEP-04: Assert AgentScopedPlanning.Replaced() has 40 item(s).
         AgentScopedPlanning.Replaced(many, null, source).Should().HaveCount(40).And.EndWith("Món 59");
+    }
+
+    // TEST-22: A place the read step heard is the same place as a tool argument written as the catalog province, with or without accents, or as a part of it;
+    // two different provinces sharing a word ("Hà Nam", "Hà Nội") are not (conversation 194).
+    /// <summary>Covers province forms, accents and containment, and rejects a different province or a blank.</summary>
+    [Theory]
+    [InlineData("Thành phố Hà Nội", "Hà Nội", true)]
+    [InlineData("Tỉnh Hưng Yên", "hung yen", true)]
+    [InlineData("Hồ Tây", "quanh Hồ Tây", true)]
+    [InlineData("Hà Nam", "Hà Nội", false)]
+    [InlineData("Thành phố Hà Nội", "Hưng Yên", false)]
+    [InlineData(null, "Hưng Yên", false)]
+    public void SamePlace_ComparesProvinceFormsAndAccents(string? left, string right, bool same)
+    {
+        // STEP-01: Assert SamePlace gives the expected answer both ways round.
+        AgentScopedPlanning.SamePlace(left, right).Should().Be(same);
+        AgentScopedPlanning.SamePlace(right, left).Should().Be(same);
+    }
+
+    // TEST-23: A day in a zone, or a trip in one, has no start point, so its meals are not pulled to the first place; one place and GPS keep theirs.
+    /// <summary>"Nội đô" listed as [Hoàn Kiếm, Ba Đình, …] used to gather every meal around Hoàn Kiếm.</summary>
+    [Fact]
+    public void StartPoint_Zone_IsNone()
+    {
+        // STEP-01: Prepare zoneDay.
+        var zoneDay = new AgentState { DayAreas = [new AgentDayArea(1, "Trung Tâm", 21.0287m, 105.8524m, 3m, null, AgentTestData.Zone), new AgentDayArea(2, "Cầu Giấy", 21.03m, 105.79m, 3m)] };
+
+        // STEP-02: Assert the result of AgentScopedPlanning.StartPoint.
+        AgentScopedPlanning.StartPoint(zoneDay, 1).Should().BeNull();
+        AgentScopedPlanning.StartPoint(zoneDay, 2).Should().Be((21.03, 105.79));
+        AgentScopedPlanning.StartPoint(AgentTestData.ZoneState(), 1).Should().BeNull();
+        AgentScopedPlanning.StartPoint(new AgentState { OriginMode = "gps", OriginLatitude = 21m, OriginLongitude = 105m }, 1).Should().Be((21.0, 105.0));
+    }
+
+    // TEST-24: A radius the user narrows applies to every place of the zone, which stays a zone; a later point on the map replaces it.
+    /// <summary>Before, any radius other than the first place's own dropped the zone to one circle.</summary>
+    [Fact]
+    public void Area_ZoneWithNarrowedRadiusOrNewPin()
+    {
+        // STEP-01: Prepare narrowed and moved.
+        var narrowed = AgentScopedPlanning.Area(AgentTestData.ZoneState() with { RadiusKm = 2m }, 1)!;
+        var moved = AgentTestData.ZoneState() with { OriginLatitude = 21.05m, OriginLongitude = 105.80m };
+
+        // STEP-02: Assert the result of narrowed.Circles, the result of AgentScopedPlanning.HasZoneOrigin and the result of AgentScopedPlanning.Area.
+        narrowed.Circles().Select(circle => circle.RadiusKm).Should().Equal(2m, 2m);
+        AgentScopedPlanning.HasZoneOrigin(AgentTestData.ZoneState()).Should().BeTrue();
+        AgentScopedPlanning.HasZoneOrigin(moved).Should().BeFalse("a point picked later replaces the zone");
+        AgentScopedPlanning.Area(moved, 1)!.Circles().Should().ContainSingle();
     }
 }

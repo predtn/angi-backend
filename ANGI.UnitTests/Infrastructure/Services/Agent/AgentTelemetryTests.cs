@@ -36,7 +36,9 @@ public sealed class AgentTelemetryTests
     [Fact]
     public void Dispose_InDevelopment_WritesTurnTraceOnly()
     {
+        // STEP-01: Prepare root.
         var root = Directory.CreateTempSubdirectory().FullName;
+        // STEP-02: Assert try { var logger = new CapturingLogger.
         try
         {
             var logger = new CapturingLogger();
@@ -52,15 +54,18 @@ public sealed class AgentTelemetryTests
             detail.Should().Contain("conversation=7 turn=3 completed").And.Contain("\"user_message\"");
             logger.Messages.Should().NotContain(line => line.Contains("đổi bữa tối"));
         }
+        // STEP-03: Prepare the input.
         finally { Directory.Delete(root, true); }
     }
 
-    // TEST-05: A failed turn's summary lists the problems first, with the code line that recorded them and the exception's ANGI frames.
+    // TEST-03: A failed turn's summary lists the problems first, with the code line that recorded them and the exception's ANGI frames.
     /// <summary>Checks a reader can see what failed and where without opening the JSON.</summary>
     [Fact]
     public void Dispose_FailedTurn_SummaryPointsAtProblemAndCode()
     {
+        // STEP-01: Prepare root.
         var root = Directory.CreateTempSubdirectory().FullName;
+        // STEP-02: Assert try { using.
         try
         {
             using (var telemetry = new AgentTelemetry(new CapturingLogger(), Writer(root, "Development")))
@@ -84,15 +89,18 @@ public sealed class AgentTelemetryTests
                 .And.Contain("ném ra tại OpenAiAgentLlmService.SendAsync (OpenAiAgentLlmService.cs:335)")
                 .And.Contain("được gọi từ AgentOrchestrator.RunAsync (AgentOrchestrator.cs:86)");
         }
+        // STEP-03: Prepare the input.
         finally { Directory.Delete(root, true); }
     }
 
-    // TEST-03: Outside Development nothing is written even when the setting is on.
+    // TEST-04: Outside Development nothing is written even when the setting is on.
     /// <summary>Checks a server never stores chat content.</summary>
     [Fact]
     public void Dispose_InProduction_WritesNothing()
     {
+        // STEP-01: Prepare root.
         var root = Directory.CreateTempSubdirectory().FullName;
+        // STEP-02: Assert try { using.
         try
         {
             using (var telemetry = new AgentTelemetry(new CapturingLogger(), Writer(root, "Production")))
@@ -102,26 +110,31 @@ public sealed class AgentTelemetryTests
             }
             Directory.Exists(Path.Combine(root, "logs")).Should().BeFalse();
         }
+        // STEP-03: Prepare the input.
         finally { Directory.Delete(root, true); }
     }
 
-    // TEST-03b: A very large event keeps its small fields and cuts only the large ones, so the summary still shows the reply (conversation 556).
+    // TEST-05: A very large event keeps its small fields and cuts only the large ones, so the summary still shows the reply (conversation 556).
     /// <summary>Checks that a long final_reply keeps "reply" readable.</summary>
     [Fact]
     public void ToNode_LargeEvent_KeepsSmallFields()
     {
+        // STEP-01: Prepare node.
         var node = AgentTraceWriter.ToNode(new { reply = "Mình thêm món nhé.", state = new string('x', 50_000) });
 
+        // STEP-02: Assert node!["reply"]!.GetValue<string> and node["state"]!.GetValue<string>.
         node!["reply"]!.GetValue<string>().Should().Be("Mình thêm món nhé.");
         node["state"]!.GetValue<string>().Should().StartWith("[cắt bớt");
     }
 
-    // TEST-04: Files older than the retention window are deleted; recent ones and other files stay.
+    // TEST-06: Files older than the retention window are deleted; recent ones and other files stay.
     /// <summary>Checks the 7-day cleanup.</summary>
     [Fact]
     public void Purge_RemovesOnlyFilesOlderThanRetention()
     {
+        // STEP-01: Prepare root.
         var root = Directory.CreateTempSubdirectory().FullName;
+        // STEP-02: Assert try { var today = new DateTime.
         try
         {
             var today = new DateTime(2026, 11, 11);
@@ -130,9 +143,11 @@ public sealed class AgentTelemetryTests
             ANGI.Infrastructure.Services.Logging.LogFileRetention.Purge(root, "agent-trace", 7, today);
             Directory.GetFiles(root).Select(Path.GetFileName).Should().BeEquivalentTo("agent-trace-20261105.log", "agent-trace-20261111.log", "app-20261101.log");
         }
+        // STEP-03: Prepare the input.
         finally { Directory.Delete(root, true); }
     }
 
+    /// <summary>A trace writer under the given folder and environment.</summary>
     private static AgentTraceWriter Writer(string root, string environment) =>
         new(new FakeEnvironment(environment, root), new Microsoft.Extensions.Configuration.ConfigurationBuilder()
             .AddInMemoryCollection(new Dictionary<string, string?> { ["AgentTrace:Enabled"] = "true" }).Build());

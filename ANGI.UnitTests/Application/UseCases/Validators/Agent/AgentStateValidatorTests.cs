@@ -7,7 +7,7 @@ namespace ANGI.UnitTests.Application.UseCases.Validators.Agent;
 /// <summary>Exercises every structured trip boundary before it can reach tools or the database.</summary>
 public sealed class AgentStateValidatorTests
 {
-    // TEST-00: Several dishes named with no day or meal are one entry each, with or without a picked dishId, which the backend places on meals of their own;
+    // TEST-01: Several dishes named with no day or meal are one entry each, with or without a picked dishId, which the backend places on meals of their own;
     // the same dish twice still competes for one scope (conversations 11 and 12: "lập lịch có 2 món trên", "có cơm rang thập cẩm với cơm bò bát đá").
     /// <summary>Two picked dishes were refused as two requests for one scope, and the plan then left both out.</summary>
     [Theory]
@@ -16,9 +16,11 @@ public sealed class AgentStateValidatorTests
     [InlineData(null, null, true)]
     public void Validate_PickedDishesWithoutMeal_AreOneEntryEach(int? first, int? second, bool valid)
     {
+        // STEP-01: Prepare state.
         var state = new AgentState { NumDays = 3, MealRequests = [new(null, null, "Cơm Rang Thập Cẩm", "Phở Thúy", [], false, 66, first),
             new(null, null, "Cơm Rang Dưa Bò", "Phở Thúy", [], false, 66, second)] };
 
+        // STEP-02: Assert new AgentStateValidator.
         new AgentStateValidator().Validate(state).IsValid.Should().Be(valid);
         // A picked dish with its restaurant id but no restaurant name is valid: the dish names its restaurant.
         new AgentStateValidator().Validate(state with { MealRequests = [new(3, "dinner", "Cơm thố sườn nướng", null, [], false, 149, 990)] }).IsValid.Should().BeTrue();
@@ -27,7 +29,7 @@ public sealed class AgentStateValidatorTests
         new AgentStateValidator().Validate(state with { MealRequests = [new(null, null, "Phở", null, []), new(null, null, null, null, [1])] }).IsValid.Should().BeFalse();
     }
 
-    // TEST-01: Reject invalid trip fields, monetary precision, lists, focus and coordinate combinations.
+    // TEST-02: Reject invalid trip fields, monetary precision, lists, focus and coordinate combinations.
     /// <summary>Verifies all invalid structured-state equivalence classes.</summary>
     [Theory]
     [InlineData("schema")][InlineData("province-empty")][InlineData("province-long")][InlineData("days-zero")][InlineData("days-large")]
@@ -75,7 +77,7 @@ public sealed class AgentStateValidatorTests
         new AgentStateValidator().Validate(state).IsValid.Should().BeFalse(area);
     }
 
-    // TEST-02: Accept inclusive trip, coordinate and monetary limits plus incomplete clarification state.
+    // TEST-03: Accept inclusive trip, coordinate and monetary limits plus incomplete clarification state.
     /// <summary>Verifies legitimate minimum and maximum values remain usable.</summary>
     [Theory]
     [InlineData(1, -90, -180, 1)][InlineData(7, 90, 180, 50)]
@@ -91,7 +93,7 @@ public sealed class AgentStateValidatorTests
         new AgentStateValidator().Validate(new AgentState()).IsValid.Should().BeTrue();
     }
 
-    // TEST-03: Day places must fit the trip and the map; covers a valid one, day 0, a day past the trip, duplicates, blank and long labels, bad coordinates and radius limits.
+    // TEST-04: Day places must fit the trip and the map; covers a valid one, day 0, a day past the trip, duplicates, blank and long labels, bad coordinates and radius limits.
     /// <summary>Ensures a client or stored state can never carry an impossible day place into the search.</summary>
     [Theory]
     [InlineData(1, "Hoàn Kiếm", 21, 105, 3, true)]
@@ -113,7 +115,7 @@ public sealed class AgentStateValidatorTests
         new AgentStateValidator().Validate(state).IsValid.Should().Be(valid);
     }
 
-    // TEST-04: One place per day, and a label longer than the limit is refused.
+    // TEST-05: One place per day, and a label longer than the limit is refused.
     /// <summary>Ensures duplicated days and oversized labels are rejected like every other backend-owned list.</summary>
     [Fact]
     public void Validate_DayAreas_RejectDuplicatesAndLongLabels()
@@ -127,7 +129,7 @@ public sealed class AgentStateValidatorTests
         new AgentStateValidator().Validate(new AgentState { NumDays = 2, DayAreas = [area with { Label = new('x', 200) }] }).IsValid.Should().BeTrue();
     }
 
-    // TEST-05: Two dish requests on one meal are refused with a message that names the cause and points to fromOffered; different dishes with no day or meal are one entry each (the backend places each on its own meal); the same dishes on their own meals pass.
+    // TEST-06: Two dish requests on one meal are refused with a message that names the cause and points to fromOffered; different dishes with no day or meal are one entry each (the backend places each on its own meal); the same dishes on their own meals pass.
     /// <summary>Conversations 558 and 560: ten trip-wide dishes got the general message, and the model guessed the wrong fix three times.</summary>
     [Fact]
     public void Validate_MealRequests_OneEntryPerScope()
@@ -143,7 +145,7 @@ public sealed class AgentStateValidatorTests
         new AgentStateValidator().Validate(placed).IsValid.Should().BeTrue();
     }
 
-    // TEST-LONG-01: New trips stop at 7 days; a roadmap stored longer may keep its length or shrink, never grow.
+    // TEST-07: New trips stop at 7 days; a roadmap stored longer may keep its length or shrink, never grow.
     /// <summary>Roadmaps created under the earlier 100-day limit stay editable without letting any trip get longer.</summary>
     [Theory]
     [InlineData(7, null, true)]

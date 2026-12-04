@@ -69,9 +69,12 @@ public static class AgentContextPolicy
         if (context.DishSuggestion is not null) return new(AgentRuleSet.SuggestionWording, null, null, recent, tags, readState);
         if (context.Phase == AgentTurnPhase.Forced && context.ForcedTool is { } tool && ToolsWithOwnRules.Contains(tool))
             return new(AgentRuleSet.ToolArguments, tool, null, recent, tags, readState);
-        if (context.Phase == AgentTurnPhase.Act)
+        // A suggest_dish call that came back without a suggestion (invalid_arguments, near_names) is called again: that call needs the dish-idea rules,
+        // which the Writer's group leaves out (2026-12-04 audit: the dishNames and place rules were missing on the retry).
+        var suggestRetry = afterTools && context.Exchanges[^1].Calls.All(call => call.Name == "suggest_dish");
+        if (context.Phase == AgentTurnPhase.Act && !suggestRetry)
             return new(repair || context.Exchanges.Count == 0 ? AgentRuleSet.Full : editOnly ? AgentRuleSet.EditWording : AgentRuleSet.AfterTool, null, null, recent, tags, readState);
-        var stage = answering ? AgentRuleStage.AwaitingAnswer : AgentIntakePolicy.HasPlan(context) ? AgentRuleStage.OverPlan
+        var stage = answering && !suggestRetry ? AgentRuleStage.AwaitingAnswer : AgentIntakePolicy.HasPlan(context) ? AgentRuleStage.OverPlan
             : context.IntakeComplete ? AgentRuleStage.IntakeDone : AgentRuleStage.Intake;
         return new(AgentRuleSet.Stage, null, stage, recent, tags, readState);
     }

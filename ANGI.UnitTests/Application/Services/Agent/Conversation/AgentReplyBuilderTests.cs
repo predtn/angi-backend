@@ -126,7 +126,7 @@ public sealed class AgentReplyBuilderTests
         AgentReplyBuilder.PlanNotes(snapshot).Should().Contain(AgentReplyBuilder.RatingFallbackNote);
     }
 
-    // TEST-06b: A dish kept from the saved roadmap was never ranked, so it does not count as a rating fallback.
+    // TEST-07: A dish kept from the saved roadmap was never ranked, so it does not count as a rating fallback.
     /// <summary>Stops every edit of a hand-made roadmap from claiming its dishes were ordered by rating (Round 2, AG-86).</summary>
     [Fact]
     public void KeptRoadmapItem_IsNotRatingFallback()
@@ -137,7 +137,7 @@ public sealed class AgentReplyBuilderTests
         AgentReplyBuilder.PlanNotes(snapshot).Should().NotContain(AgentReplyBuilder.RatingFallbackNote);
     }
 
-    // TEST-06c: A new plan says no budget applies when no budget was set, whether or not the user said so; an edit of a saved roadmap only when they did.
+    // TEST-08: A new plan says no budget applies when no budget was set, whether or not the user said so; an edit of a saved roadmap only when they did.
     /// <summary>Covers a budget never discussed (Round 2, AG-10), an explicit "chưa chốt" and an edit of a roadmap that never had a budget.</summary>
     [Theory]
     [InlineData(false, null, true)]
@@ -153,7 +153,7 @@ public sealed class AgentReplyBuilderTests
         AgentReplyBuilder.PlanNotes(snapshot).Contains(AgentReplyBuilder.NoBudgetNote).Should().Be(noted);
     }
 
-    // TEST-06d: A draft made after the old one was dropped for an outside edit says so on the card; a deleted roadmap or a normal turn does not.
+    // TEST-09: A draft made after the old one was dropped for an outside edit says so on the card; a deleted roadmap or a normal turn does not.
     /// <summary>The card states the outside edit even when the model's reply skips it (Round 2, AG-57).</summary>
     [Theory]
     [InlineData(true, false, true)]
@@ -173,7 +173,7 @@ public sealed class AgentReplyBuilderTests
         notes.Should().Contain("x");
     }
 
-    // TEST-06e: A template that already names the meal before {changes} does not say it twice; a plain template is unchanged.
+    // TEST-10: A template that already names the meal before {changes} does not say it twice; a plain template is unchanged.
     /// <summary>Fixes "đổi bữa tối ngày 2 sang bữa tối ngày 2 sang …" (Round 3, AG-35/AG-57).</summary>
     [Theory]
     [InlineData("Mình đổi bữa tối ngày 2 sang {changes} nhé.")]
@@ -190,19 +190,21 @@ public sealed class AgentReplyBuilderTests
         AgentReplyBuilder.FillSlots(template, snapshot, source).Should().Be("Mình đổi bữa tối ngày 2 sang Bánh Pie Gà Nấm nhé.");
     }
 
-    // TEST-06f: A dish added next to a meal's kept dish reads as added, not as the meal changing to it (conversation 556).
+    // TEST-11: A dish added next to a meal's kept dish reads as added, not as the meal changing to it (conversation 556).
     /// <summary>Names an added dish "X vào bữa tối ngày 2" while the meal keeps its dish.</summary>
     [Fact]
     public void FillSlots_AddedDish_ReadsAsAdded()
     {
+        // STEP-01: Prepare kept, source and snapshot.
         var kept = AgentTestData.Item(2, "b", 2, "dinner") with { DishName = "Bún Chả" };
         var source = AgentTestData.Snapshot(kept);
         var snapshot = AgentTestData.Snapshot(kept, AgentTestData.Item(3, "c", 2, "dinner") with { DishName = "Cháo Đậu Xanh Chay" });
 
+        // STEP-02: Assert the result of AgentReplyBuilder.FillSlots.
         AgentReplyBuilder.FillSlots("Mình thêm {changes} nhé.", snapshot, source).Should().Be("Mình thêm Cháo Đậu Xanh Chay vào bữa tối ngày 2 nhé.");
     }
 
-    // TEST-07: A meal-level taste override also states that taste is a soft, unguaranteed preference.
+    // TEST-12: A meal-level taste override also states that taste is a soft, unguaranteed preference.
     /// <summary>Applies the taste disclaimer to scoped overrides, not only trip targets.</summary>
     [Fact]
     public void MealTasteOverride_AlsoDisclosesThatTasteIsNotGuaranteed()
@@ -214,7 +216,7 @@ public sealed class AgentReplyBuilderTests
         AgentReplyBuilder.PlanNotes(snapshot).Should().Contain(note => note.Contains(AgentReplyBuilder.TasteNote));
     }
 
-    // TEST-08: The planning-incomplete reply asks the user to clarify or adjust instead of resending the same request.
+    // TEST-13: The planning-incomplete reply asks the user to clarify or adjust instead of resending the same request.
     /// <summary>Avoids inviting an identical retry that would spend another paid LLM turn with the same outcome.</summary>
     [Fact]
     public void PlanningIncomplete_AsksForClarificationInsteadOfRetry()
@@ -224,7 +226,7 @@ public sealed class AgentReplyBuilderTests
             .And.Contain("điều chỉnh yêu cầu").And.NotContain("thử lập lại").And.NotContain("thử lại");
     }
 
-    // TEST-09: What to know about a plan goes on the card and the chat reply stays the sentence alone.
+    // TEST-14: What to know about a plan goes on the card and the chat reply stays the sentence alone.
     /// <summary>A chat reply followed by a list of conditions is what read like a report.</summary>
     [Fact]
     public void Proposal_Conditions_StayOutOfTheChatReply()
@@ -238,7 +240,7 @@ public sealed class AgentReplyBuilderTests
         AgentReplyBuilder.PlanNotes(snapshot).Should().Contain(AgentReplyBuilder.NoBudgetNote).And.Contain(note => note.Contains(AgentReplyBuilder.TasteNote));
     }
 
-    // TEST-10: The trip question names exactly the missing required values, asks the place first, and is null when nothing is missing;
+    // TEST-15: The trip question names exactly the missing required values, asks the place first, and is null when nothing is missing;
     // covers nothing known, only the days and budget missing, only the budget missing and an unrestricted budget.
     /// <summary>Verifies the fixed question shared by clarifications and the recommendation tool.</summary>
     [Theory]
@@ -259,7 +261,7 @@ public sealed class AgentReplyBuilderTests
         AgentReplyBuilder.TripDetailsQuestion(state).Should().Be(expected);
     }
 
-    // TEST-11: The proposal reply states each applied taste with its level and scope, ordered trip → day → meal; covers trip, day and meal scopes.
+    // TEST-16: The proposal reply states each applied taste with its level and scope, ordered trip → day → meal; covers trip, day and meal scopes.
     /// <summary>Lets the user see at once whether a taste was applied to the meal they named or widened to another scope.</summary>
     [Fact]
     public void Proposal_AppliedTastes_ListLevelAndScope()
@@ -277,7 +279,7 @@ public sealed class AgentReplyBuilderTests
         reply.Should().Contain($"Mình ưu tiên khẩu vị cay mức nhẹ cho toàn chuyến; chua mức vừa cho bữa trưa ngày 1; ngọt mức nhiều cho ngày 3, {AgentReplyBuilder.TasteNote}.");
     }
 
-    // TEST-12: A preview reply is a short introduction naming the place, days and total; it lists no dish, restaurant or internal wording.
+    // TEST-17: A preview reply is a short introduction naming the place, days and total; it lists no dish, restaurant or internal wording.
     /// <summary>Stops the chat from repeating the proposal card, which caused two copies of the same plan on screen.</summary>
     [Fact]
     public void Proposal_IsShortIntroductionWithoutRepeatingTheCard()
@@ -294,7 +296,7 @@ public sealed class AgentReplyBuilderTests
             "Ưng rồi thì cứ bảo mình chốt, muốn đổi món nào cứ nhắn nhé.");
     }
 
-    // TEST-13: A preview names its empty meals, omits the place when unknown, and caps the list at six plus a remainder; covers 5 and 8 empty meals.
+    // TEST-18: A preview names its empty meals, omits the place when unknown, and caps the list at six plus a remainder; covers 5 and 8 empty meals.
     /// <summary>The card lists only existing dishes, so an empty meal must still be disclosed without turning the reply into a long list.</summary>
     [Theory]
     [InlineData(2, "Còn thiếu món cho bữa sáng ngày 1; bữa tối ngày 1; bữa sáng ngày 2; bữa trưa ngày 2; bữa tối ngày 2.")]
@@ -310,7 +312,7 @@ public sealed class AgentReplyBuilderTests
         AgentReplyBuilder.PlanNotes(snapshot).Should().Contain(expected);
     }
 
-    // TEST-14: Answer never dumps the plan for an unrelated question, and shows it only when the model read a wish to see it; covers another question, a view request over a
+    // TEST-19: Answer never dumps the plan for an unrelated question, and shows it only when the model read a wish to see it; covers another question, a view request over a
     // ready proposal, a view request over a saved plan and a view request with no plan.
     /// <summary>Fixes "xin chào" and any other question receiving the entire itinerary as the reply; the model, not a regex on the user's words, decides what was asked.</summary>
     [Theory]
@@ -337,7 +339,7 @@ public sealed class AgentReplyBuilderTests
         reply.Contains("Mì Quảng").Should().Be(plan == "saved");
     }
 
-    // TEST-15: A tool notice still takes priority over every plan answer.
+    // TEST-20: A tool notice still takes priority over every plan answer.
     /// <summary>Keeps trusted tool outcomes visible rather than replacing them with a generic reply.</summary>
     [Fact]
     public void Answer_ToolNotice_TakesPriority()
@@ -350,7 +352,7 @@ public sealed class AgentReplyBuilderTests
         AgentReplyBuilder.Answer(context).Should().Be("Chưa lấy được gợi ý.");
     }
 
-    // TEST-16: A widened meal is stated with the place, both radii and its days, grouped per meal; a meal not in the plan is not mentioned, and a plan without widening says nothing.
+    // TEST-21: A widened meal is stated with the place, both radii and its days, grouped per meal; a meal not in the plan is not mentioned, and a plan without widening says nothing.
     /// <summary>Ensures the user always learns that a meal was chosen further away, as the chosen behaviour promises.</summary>
     [Fact]
     public void Proposal_WidenedMeal_IsStated()
@@ -368,7 +370,7 @@ public sealed class AgentReplyBuilderTests
         string.Join(' ', AgentReplyBuilder.PlanNotes(plain)).Should().NotContain("chưa có món cho");
     }
 
-    // TEST-17: A preview names each itinerary day in order and how far a thin place reaches; a plan without an itinerary says nothing about it.
+    // TEST-22: A preview names each itinerary day in order and how far a thin place reaches; a plan without an itinerary says nothing about it.
     /// <summary>Lets the user check at a glance that each day follows their itinerary.</summary>
     [Fact]
     public void Proposal_Itinerary_NamesEachDay()
@@ -382,7 +384,7 @@ public sealed class AgentReplyBuilderTests
         string.Join(' ', AgentReplyBuilder.PlanNotes(planned)).Should().Contain("Theo hành trình của bạn: ngày 1 quanh Hoàn Kiếm; ngày 2 quanh Hòa Lạc (quanh đó còn ít quán").And.Contain("30 km");
     }
 
-    // TEST-18: A preview with no budget says so; a preview with a budget does not.
+    // TEST-23: A preview with no budget says so; a preview with a budget does not.
     /// <summary>Stops the user from assuming a plan made without a budget was held to one.</summary>
     [Theory]
     [InlineData(true, null, true)][InlineData(false, 500000d, false)]
@@ -396,7 +398,7 @@ public sealed class AgentReplyBuilderTests
         AgentReplyBuilder.PlanNotes(snapshot).Contains(AgentReplyBuilder.NoBudgetNote).Should().Be(stated);
     }
 
-    // TEST-19: The model's sentence replaces the fixed summary and closing; without it they are both shown.
+    // TEST-24: The model's sentence replaces the fixed summary and closing; without it they are both shown.
     /// <summary>The fixed text is only the fallback for wording that failed its check.</summary>
     [Theory]
     [InlineData("Xong rồi nè, tổng {total}, bạn xem rồi chốt nhé!", false)]

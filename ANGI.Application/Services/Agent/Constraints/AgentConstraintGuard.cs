@@ -19,21 +19,18 @@ namespace ANGI.Application.Services.Agent.Constraints;
 /// </summary>
 public sealed class AgentConstraintGuard
 {
-    // Chỉ khi người dùng tự nhắc tới điểm chấm/bán kính thì model mới được bỏ chúng.
-    private static readonly Regex NamesOrigin = new(@"\b(?:ban kinh|diem xuat phat|diem (?:da )?cham|ban do|vi tri|ghim|toan (?:thanh pho|tinh|tp)|ca (?:thanh pho|tinh|tp))\b", RegexOptions.CultureInvariant);
-
     /// <summary>
     /// A trip value the model left empty is not a request to erase it: conversation 138 turned "chỉ gợi ý một món" into a state with no duration, budget or pin,
-    /// and a following "ok" wiped them. Removing a budget limit goes through budgetUnrestricted; a pin goes only when the user names it.
+    /// and a following "ok" wiped them. Removing a budget limit goes through budgetUnrestricted; a pin goes only through dropOrigin, which the model sets when
+    /// it reads the message as asking for it.
     /// </summary>
-    public static AgentState? WithoutErased(AgentState? proposed, AgentState current, string content)
+    public static AgentState? WithoutErased(AgentState? proposed, AgentState current)
     {
         // STEP-01: Return null early when proposed is missing.
         if (proposed is null) return null;
-        // STEP-02: Prepare plain through Normalize().ToLowerInvariant().Replace, keepsOrigin from NamesOrigin.IsMatch and origin.
-        var plain = new string(content.Normalize(NormalizationForm.FormD).Where(character => CharUnicodeInfo.GetUnicodeCategory(character) != UnicodeCategory.NonSpacingMark).ToArray())
-            .Normalize(NormalizationForm.FormC).ToLowerInvariant().Replace('đ', 'd');
-        var keepsOrigin = !NamesOrigin.IsMatch(plain);
+        // STEP-02: The origin stays unless the model read the message as dropping it (dropOrigin); a regex over the user's words decided this before,
+        // against the design where the backend reads no user wording (2026-12-04 audit).
+        var keepsOrigin = !proposed.DropOrigin;
         var origin = keepsOrigin && proposed.OriginMode == "none" && current.OriginMode != "none"
             ? proposed with { OriginMode = current.OriginMode, OriginLatitude = current.OriginLatitude, OriginLongitude = current.OriginLongitude, OriginLabel = current.OriginLabel } : proposed;
         // STEP-03: Return a copy of origin with updated fields.
@@ -51,9 +48,9 @@ public sealed class AgentConstraintGuard
     {
         // STEP-01: Return current early when proposed is missing and current.PendingPlanningRequest is missing.
         if (proposed is null && current.PendingPlanningRequest is null) return current;
-        // STEP-02: Set proposed, without the quotes the model cited for its taste levels and budget.
+        // STEP-02: Set proposed, without the quotes the model cited for its taste levels and budget and without its one-call dropOrigin signal.
         proposed = WithoutQuotes(proposed ?? current);
-        if (proposed.BudgetQuote is not null) proposed = proposed with { BudgetQuote = null };
+        if (proposed.BudgetQuote is not null || proposed.DropOrigin) proposed = proposed with { BudgetQuote = null, DropOrigin = false };
         // STEP-03: When proposed.PendingPlanningRequest is not current.PendingPlanningRequest and more.
         if (proposed.PendingPlanningRequest != current.PendingPlanningRequest || proposed.PendingSave != current.PendingSave || proposed.PlanningIntake != current.PlanningIntake || proposed.DishOffered != current.DishOffered ||
             proposed.OfferedDishes != current.OfferedDishes || proposed.CatalogChoices != current.CatalogChoices || proposed.BudgetOffer != current.BudgetOffer || proposed.LastSuggestion != current.LastSuggestion || proposed.OfferedLists != current.OfferedLists)
@@ -61,6 +58,8 @@ public sealed class AgentConstraintGuard
                 OfferedDishes = current.OfferedDishes, CatalogChoices = current.CatalogChoices, BudgetOffer = current.BudgetOffer, LastSuggestion = current.LastSuggestion, OfferedLists = current.OfferedLists };
         // The plan wish is set by the backend from get_recommendation's wish argument, never through a state the model writes.
         if (proposed.PlanWish != current.PlanWish) proposed = proposed with { PlanWish = current.PlanWish };
+        // The plan's price wish likewise comes only from get_recommendation's priceTier argument.
+        if (proposed.PlanPriceTier != current.PlanPriceTier) proposed = proposed with { PlanPriceTier = current.PlanPriceTier };
         // STEP-04: When proposed.FocusDay is not current.FocusDay or proposed.FocusMeal is not current.FocusMeal, set proposed.
         // Taste scopes belong to overrides/requests, not navigation focus. A model cannot invent or clear a UI pin.
         if (proposed.FocusDay != current.FocusDay || proposed.FocusMeal != current.FocusMeal)
@@ -71,6 +70,7 @@ public sealed class AgentConstraintGuard
         // STEP-06: When ReferenceEquals(proposed.ReplacedDishNames, current.ReplacedDishNames) does not hold or ReferenceEquals(proposed.SkippedMeals and more.
         if (!ReferenceEquals(proposed.ReplacedDishNames, current.ReplacedDishNames) || !ReferenceEquals(proposed.SkippedMeals, current.SkippedMeals))
             proposed = proposed with { ReplacedDishNames = current.ReplacedDishNames, SkippedMeals = current.SkippedMeals };
+        if (!ReferenceEquals(proposed.DistanceSkippedMeals, current.DistanceSkippedMeals)) proposed = proposed with { DistanceSkippedMeals = current.DistanceSkippedMeals };
         // STEP-07: Prepare movedProvince from Trim, numDays and areas from current.DayAreas ?? [].Where.
         // Nơi đến theo ngày do backend đọc từ lời người dùng, model không được ghi. Đổi tỉnh hoặc rút ngắn chuyến thì bỏ các nơi đến không còn áp dụng.
         var movedProvince = current.Province is not null && !ProvinceSearch.Same(current.Province, proposed.Province);
@@ -85,17 +85,17 @@ public sealed class AgentConstraintGuard
         // STEP-11: When proposed.PendingDayArea is not current.PendingDayArea or proposed.NamedAreaLabel is not current.NamedAreaLabel, set proposed.
         if (proposed.PendingDayArea != current.PendingDayArea || proposed.NamedAreaLabel != current.NamedAreaLabel || !ReferenceEquals(proposed.OriginZone, current.OriginZone))
             proposed = proposed with { PendingDayArea = current.PendingDayArea, NamedAreaLabel = current.NamedAreaLabel, OriginZone = current.OriginZone };
-        // STEP-11b: The point of a zone the backend located is the backend's: a model copying it back rounded (21.0287 → 21.03) would silently drop the
+        // STEP-12: The point of a zone the backend located is the backend's: a model copying it back rounded (21.0287 → 21.03) would silently drop the
         // zone to one circle. Its radius stays the model's to narrow, and leaving the pin (none or gps) stays possible.
         if (AgentScopedPlanning.HasZoneOrigin(current) && proposed.OriginMode == "pinned" &&
             (proposed.OriginLatitude != current.OriginLatitude || proposed.OriginLongitude != current.OriginLongitude || proposed.OriginLabel != current.OriginLabel))
             proposed = proposed with { OriginLatitude = current.OriginLatitude, OriginLongitude = current.OriginLongitude, OriginLabel = current.OriginLabel };
-        // STEP-12: Validate proposed.
+        // STEP-13: Validate proposed.
         new AgentStateValidator(roadmapDays).ValidateAndThrow(proposed);
-        // STEP-13: When proposed.Preferences.Initialized is true, set proposed.
+        // STEP-14: When proposed.Preferences.Initialized is true, set proposed.
         if (proposed.Preferences?.Initialized == true)
             proposed = proposed with { Preferences = AgentTasteOntology.Apply(proposed.Preferences, proposed.TasteTargets) };
-        // STEP-14: Prepare confirmed and relaxed from AgentScopedPlanning.Slots.
+        // STEP-15: Prepare confirmed and relaxed from AgentScopedPlanning.Slots.
         var confirmed = baseline ?? current;
         var relaxed = confirmed.Province is not null && !ProvinceSearch.Same(confirmed.Province, proposed.Province)
             || confirmed.NumDays.HasValue && proposed.NumDays != confirmed.NumDays
@@ -115,12 +115,12 @@ public sealed class AgentConstraintGuard
             })
             || confirmed.RadiusKm.HasValue && (!proposed.RadiusKm.HasValue || proposed.RadiusKm > confirmed.RadiusKm)
             || confirmed.OriginMode != "none" && (proposed.OriginMode != confirmed.OriginMode || proposed.OriginLatitude != confirmed.OriginLatitude || proposed.OriginLongitude != confirmed.OriginLongitude);
-        // STEP-15: Throw AgentStateChangeRequiredException when relaxed is true.
+        // STEP-16: Throw AgentStateChangeRequiredException when relaxed is true.
         if (relaxed) throw new AgentStateChangeRequiredException(proposed);
-        // STEP-16: Return proposed early when proposed.PendingStateChange is current.PendingStateChange and more.
+        // STEP-17: Return proposed early when proposed.PendingStateChange is current.PendingStateChange and more.
         if (proposed.PendingStateChange == current.PendingStateChange && proposed.SourceRoadmapUpdatedAt == current.SourceRoadmapUpdatedAt &&
             proposed.HistoryStartSequence == current.HistoryStartSequence && proposed.TranscriptStartSequence == current.TranscriptStartSequence) return proposed;
-        // STEP-17: Return a copy of proposed with updated fields.
+        // STEP-18: Return a copy of proposed with updated fields.
         return proposed with { PendingStateChange = current.PendingStateChange, SourceRoadmapUpdatedAt = current.SourceRoadmapUpdatedAt,
             HistoryStartSequence = current.HistoryStartSequence, TranscriptStartSequence = current.TranscriptStartSequence };
     }
@@ -145,6 +145,20 @@ public sealed class AgentConstraintGuard
         var known = Scoped(context.State).Select(entry => (entry.Day, entry.Meal, entry.Target.Dimension, entry.Target.Target)).ToHashSet();
         return Scoped(proposed).Where(entry => !known.Contains((entry.Day, entry.Meal, entry.Target.Dimension, entry.Target.Target)) && !Backed(entry.Target, written))
             .Select(entry => entry.Target.Dimension).Distinct().ToArray();
+    }
+
+    /// <summary>
+    /// For a new plan on its own basis (newPlan): keeps only the tastes whose levelQuote this message itself states. A taste carried over from the earlier plan
+    /// has no quote once stored, so it goes, as the prompt already told the model (conversation 194, turn 60: spicy 0.75 stayed with levelQuote null).
+    /// </summary>
+    public static AgentState WithoutCarriedTastes(AgentContext context, AgentState proposed)
+    {
+        // STEP-01: Prepare this message's words; a taste counts only when its levelQuote is written there.
+        var written = Plain(context.Request.Content);
+        // STEP-02: Return the state with the other tastes, and the overrides they leave empty, removed.
+        var overrides = proposed.TasteOverrides.Select(entry => entry with { Targets = entry.Targets.Where(target => Backed(target, written)).ToArray() })
+            .Where(entry => entry.Targets.Length > 0).ToArray();
+        return proposed with { TasteTargets = proposed.TasteTargets.Where(target => Backed(target, written)).ToArray(), TasteOverrides = overrides };
     }
 
     /// <summary>Drops the quotes once checked, so they never reach stored state or a comparison of constraints.</summary>

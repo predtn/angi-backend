@@ -8,6 +8,10 @@ using ANGI.Domain.Enums;
 using ANGI.UnitTests.Application.UseCases.Agent;
 using FluentAssertions;
 using Moq;
+using ANGI.Application.Common.Interfaces.Repositories.Roadmap;
+using ANGI.Application.Common.Models.Roadmap;
+using ANGI.Application.Services.Agent;
+using ANGI.Application.Services.Agent.Constraints;
 
 namespace ANGI.UnitTests.Application.Services.Agent.Proposals;
 
@@ -61,5 +65,17 @@ public sealed class AgentProposalCommitterTests
         // STEP-04: Assert the turn state prepares proposal 9, and no turn state throws PROPOSAL_NOT_COMMITTABLE.
         if (withTurnState) (await act()).ProposalId.Should().Be(9);
         else (await act.Should().ThrowAsync<ConflictException>()).Which.ErrorCode.Should().Be("PROPOSAL_NOT_COMMITTABLE");
+    }
+
+    // TEST-03: A roadmap saved from a zone has no pin, while a real pinned point and GPS save as before.
+    /// <summary>The roadmap page used to show "Nội Đô Hà Nội" pinned at one ward.</summary>
+    [Fact]
+    public void RoadmapOrigin_Zone_SavesNoPin()
+    {
+        // STEP-01: Assert the result of AgentProposalCommitter.RoadmapOrigin.
+        AgentProposalCommitter.RoadmapOrigin(AgentTestData.ZoneState()).Should().Be((RoadmapOriginMode.None, (decimal?)null, (decimal?)null, (string?)null));
+        AgentProposalCommitter.RoadmapOrigin(AgentTestData.ZoneState() with { OriginZone = null })
+            .Should().Be((RoadmapOriginMode.Pinned, (decimal?)21.0287m, (decimal?)105.8524m, (string?)"Nội Đô Hà Nội"));
+        AgentProposalCommitter.RoadmapOrigin(new AgentState { OriginMode = "gps", OriginLatitude = 21m, OriginLongitude = 105m }).Mode.Should().Be(RoadmapOriginMode.Gps);
     }
 }

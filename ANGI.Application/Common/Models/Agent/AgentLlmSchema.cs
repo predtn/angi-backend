@@ -17,7 +17,7 @@ public static class AgentLlmSchema
     {
         ["schemaVersion"] = Scalar("integer"), ["province"] = Nullable(Scalar("string")),
         ["numDays"] = Nullable(Scalar("integer")), ["title"] = Scalar("string"),
-        ["startDate"] = Nullable(Scalar("string")), ["budgetAmount"] = Nullable(Scalar("number")), ["budgetQuote"] = Nullable(Scalar("string")),
+        ["startDate"] = Nullable(Scalar("string")), ["budgetAmount"] = Nullable(Scalar("number")), ["budgetQuote"] = Nullable(Scalar("string")), ["dropOrigin"] = Scalar("boolean"),
         ["budgetUnrestricted"] = Scalar("boolean"), ["maxPricePerMeal"] = Nullable(Scalar("number")),
         ["tagIds"] = ArrayOf(Scalar("integer")), ["excludeTagIds"] = ArrayOf(Scalar("integer")),
         ["originMode"] = Choice("none", "pinned", "gps"), ["originLatitude"] = Nullable(Scalar("number")),
@@ -59,7 +59,7 @@ public static class AgentLlmSchema
         ["tool"] = Nullable(Choice("search_catalog", "get_recommendation", "estimate_day_route", "suggest_dish", "locate_places", "edit_plan")),
         ["pendingAnswer"] = Nullable(Choice("accept", "decline", "defer", "unclear")),
         ["answerStartDate"] = Nullable(Scalar("string")), ["answerEndDate"] = Nullable(Scalar("string")),
-        ["suggestedDish"] = Nullable(Scalar("string")), ["webSearch"] = Nullable(Scalar("boolean")),
+        ["suggestedDish"] = Nullable(Scalar("string")), ["webSearch"] = Nullable(Scalar("boolean")), ["place"] = Nullable(Scalar("string")),
         ["clarification"] = Nullable(Choice("trip_details", "place_scope", "preferences", "taste_scope", "taste_intensity", "edit_scope", "novelty", "catalog_choice", "coverage", "catalog_support", "budget", "general")),
         ["state"] = Nullable(State), ["constraintsChangeConfirmed"] = Scalar("boolean"),
         ["baseProposalVersion"] = Nullable(Scalar("integer")), ["scope"] = Scope, ["editMeals"] = ArrayOf(Scope),
@@ -85,7 +85,7 @@ public static class AgentLlmSchema
             ["tagIds"] = ArrayOf(Scalar("integer")), ["excludeTagIds"] = ArrayOf(Scalar("integer")), ["excludeDishIds"] = ArrayOf(Scalar("integer")),
             ["maxPricePerMeal"] = Nullable(Scalar("number")), ["radiusKm"] = Nullable(Scalar("number")), ["topK"] = Scalar("integer"),
             ["alternative"] = Scalar("boolean"), ["maxLegKm"] = Nullable(Scalar("number")), ["fromOffered"] = Scalar("boolean"), ["offeredQuote"] = Nullable(Scalar("string")),
-            ["priceTier"] = Nullable(Choice("high", "low")), ["offeredListIds"] = Nullable(ArrayOf(Scalar("integer"))), ["offeredMeals"] = Nullable(ArrayOf(Scope)),
+            ["priceTier"] = Nullable(Choice("high", "low", "none")), ["offeredListIds"] = Nullable(ArrayOf(Scalar("integer"))), ["offeredMeals"] = Nullable(ArrayOf(Scope)),
             ["wish"] = Nullable(Scalar("string")), ["sortBy"] = Nullable(Choice("likes")), ["newPlan"] = Scalar("boolean")
         }),
         ["estimate_day_route"] = Obj(new()

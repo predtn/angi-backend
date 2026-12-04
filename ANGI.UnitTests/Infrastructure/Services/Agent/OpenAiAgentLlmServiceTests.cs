@@ -150,12 +150,14 @@ public sealed class OpenAiAgentLlmServiceTests
         handler.Calls.Should().Be(1);
     }
 
-    // TEST-05b: ReadReasoningEffort applies to the read step only, which sends no tools; a tool step of gpt-6-luna still sends none (tried 2026-12-03).
+    // TEST-06: ReadReasoningEffort applies to the read step only, which sends no tools; a tool step of gpt-6-luna still sends none (tried 2026-12-03).
+    /// <summary>The reasoning effort is sent on the read step only.</summary>
     [Theory]
     [InlineData(AgentTurnPhase.Read, "low", false)]
     [InlineData(AgentTurnPhase.Act, "none", true)]
     public async Task RunAsync_ReadReasoningEffort_OnlyForTheReadStep(AgentTurnPhase phase, string expected, bool tools)
     {
+        // STEP-01: Run ReadAsStringAsync and keep handler and context.
         var handler = new Handler(async request =>
         {
             using var body = JsonDocument.Parse(await request.Content!.ReadAsStringAsync());
@@ -166,14 +168,16 @@ public sealed class OpenAiAgentLlmServiceTests
         var context = AgentTestData.Context();
         context.Phase = phase;
 
+        // STEP-02: Run RunAsync.
         await Service(handler, limits: new() { ReadReasoningEffort = "low" }, model: "gpt-6-luna").RunAsync(context, false, CancellationToken.None);
 
+        // STEP-03: Assert handler.Calls, new AgentLimits { ReadReasoningEffort… and new AgentLimits { ReasoningEffort =….
         handler.Calls.Should().Be(1);
         new AgentLimits { ReadReasoningEffort = "low", ReasoningEffort = "none" }.EffortFor(AgentTurnPhase.Read).Should().Be("low");
         new AgentLimits { ReasoningEffort = "none" }.EffortFor(AgentTurnPhase.Read).Should().Be("none");
     }
 
-    // TEST-06: A tool call whose completion was truncated is discarded as Truncated without executing its arguments or retrying.
+    // TEST-07: A tool call whose completion was truncated is discarded as Truncated without executing its arguments or retrying.
     /// <summary>Never executes an apparently complete tool call when the provider reports an incomplete completion.</summary>
     [Fact]
     public async Task RunAsync_TruncatedToolCall_DiscardsArgumentsWithoutRetry()
@@ -194,7 +198,7 @@ public sealed class OpenAiAgentLlmServiceTests
         handler.Calls.Should().Be(1);
     }
 
-    // TEST-07: Reject malformed JSON, missing fields, extra fields, invalid enums, refusal and truncated responses.
+    // TEST-08: Reject malformed JSON, missing fields, extra fields, invalid enums, refusal and truncated responses.
     /// <summary>Validates every provider-output boundary before Application receives an actionable step.</summary>
     [Theory]
     [InlineData("json", AgentLlmFailureKind.InvalidSchema)][InlineData("missing", AgentLlmFailureKind.InvalidSchema)]
@@ -219,7 +223,7 @@ public sealed class OpenAiAgentLlmServiceTests
         handler.Calls.Should().Be(1);
     }
 
-    // TEST-08: Invalid output reports the first mismatching schema path and masks invented field names; covers malformed JSON, missing, unexpected, invented, enum and nested-enum fields.
+    // TEST-09: Invalid output reports the first mismatching schema path and masks invented field names; covers malformed JSON, missing, unexpected, invented, enum and nested-enum fields.
     /// <summary>Names the first mismatching schema path so a repair is targeted, masking invented field names.</summary>
     [Theory]
     [InlineData("json", "output_json")]
@@ -246,7 +250,7 @@ public sealed class OpenAiAgentLlmServiceTests
         result.Failure.Reason.Should().Be(reason);
     }
 
-    // TEST-09: Invalid tool calls report a fixed reason without model text; covers too many calls, a non-function type, an unknown name,
+    // TEST-10: Invalid tool calls report a fixed reason without model text; covers too many calls, a non-function type, an unknown name,
     // malformed argument JSON, an argument schema path and tool calls returned with finish_reason=stop.
     /// <summary>Makes tool-call schema failures diagnosable while keeping unknown tool names out of logs.</summary>
     [Theory]
@@ -273,7 +277,7 @@ public sealed class OpenAiAgentLlmServiceTests
         result.Tools.Should().BeEmpty();
     }
 
-    // TEST-10: A context with tools closed after a duplicate request sends tool_choice=none before the round budget is spent.
+    // TEST-11: A context with tools closed after a duplicate request sends tool_choice=none before the round budget is spent.
     /// <summary>A repeated identical tool request closes tools for the next call even before the round budget is spent.</summary>
     [Fact]
     public async Task RunAsync_ToolsClosed_ForcesFinalOutput()
@@ -295,7 +299,7 @@ public sealed class OpenAiAgentLlmServiceTests
         handler.Calls.Should().Be(1);
     }
 
-    // TEST-11: Preserve provider tool call IDs and parse only allowlisted strictly validated arguments.
+    // TEST-12: Preserve provider tool call IDs and parse only allowlisted strictly validated arguments.
     /// <summary>Verifies tool-call/result correlation needed by subsequent provider rounds.</summary>
     [Fact]
     public async Task RunAsync_ToolCall_PreservesProviderIdentity()
@@ -309,7 +313,7 @@ public sealed class OpenAiAgentLlmServiceTests
         result!.Tools.Single().Id.Should().Be("call-owned"); result.Tools.Single().Name.Should().Be("get_roadmap");
     }
 
-    // TEST-12: Missing provider credentials avoid HTTP calls and caller cancellation is never converted to fallback.
+    // TEST-13: Missing provider credentials avoid HTTP calls and caller cancellation is never converted to fallback.
     /// <summary>Verifies configuration and cancellation boundaries.</summary>
     [Fact]
     public async Task RunAsync_NoCredentialsOrCancellation_RespectsBoundary()
@@ -328,7 +332,7 @@ public sealed class OpenAiAgentLlmServiceTests
         await act.Should().ThrowAsync<OperationCanceledException>();
     }
 
-    // TEST-13: Gemini requires its opaque tool signature on the subsequent assistant message.
+    // TEST-14: Gemini requires its opaque tool signature on the subsequent assistant message.
     /// <summary>Checks a real parse/replay boundary and keeps provider metadata out of stored tool transcripts.</summary>
     [Theory]
     [InlineData(true)]
@@ -376,7 +380,7 @@ public sealed class OpenAiAgentLlmServiceTests
         handler.Calls.Should().Be(2);
     }
 
-    // TEST-14: Escaped Unicode in nested JSON can make a provider return literal escape sequences as province names.
+    // TEST-15: Escaped Unicode in nested JSON can make a provider return literal escape sequences as province names.
     /// <summary>Preserves readable Vietnamese inside both context and tool data messages without changing persisted JSON.</summary>
     [Fact]
     public async Task RunAsync_VietnameseContextAndToolResult_RemainReadable()
@@ -399,7 +403,7 @@ public sealed class OpenAiAgentLlmServiceTests
         (await Service(handler).RunAsync(context, false, CancellationToken.None))!.Output!.Action.Should().Be("answer");
     }
 
-    // TEST-15: Preserve safe HTTP status and Retry-After without reading or exposing a provider error body.
+    // TEST-16: Preserve safe HTTP status and Retry-After without reading or exposing a provider error body.
     /// <summary>Distinguishes quota, authentication, rejected requests and unavailable services with one transport attempt.</summary>
     [Theory]
     [InlineData(429, AgentLlmFailureKind.RateLimited)]
@@ -422,7 +426,7 @@ public sealed class OpenAiAgentLlmServiceTests
         AgentJson.Write(result).Should().NotContain("private-key").And.NotContain("test-key"); handler.Calls.Should().Be(1);
     }
 
-    // TEST-16: A high-demand 503 keeps only the provider code and the high_demand reason, never the raw message.
+    // TEST-17: A high-demand 503 keeps only the provider code and the high_demand reason, never the raw message.
     /// <summary>Classifies provider overload safely without leaking upstream error text.</summary>
     [Fact]
     public async Task RunAsync_GeminiHighDemand_PreservesSafeReasonWithoutRawMessage()
@@ -437,7 +441,7 @@ public sealed class OpenAiAgentLlmServiceTests
         AgentJson.Write(result).Should().NotContain("private-key");
     }
 
-    // TEST-17: OpenAI hard spend limits map to a non-retryable configuration failure with a quota message; covers the project and the organization limit.
+    // TEST-18: OpenAI hard spend limits map to a non-retryable configuration failure with a quota message; covers the project and the organization limit.
     /// <summary>Keeps spending-limit failures distinct from rate limits and provider outages so they are never retried.</summary>
     [Theory]
     [InlineData("project_spend_limit_exceeded")]
@@ -460,7 +464,7 @@ public sealed class OpenAiAgentLlmServiceTests
         handler.Calls.Should().Be(1);
     }
 
-    // TEST-18: Unusual 429 bodies still classify as RateLimited with status 429; covers empty object array, empty array, null and a bare string.
+    // TEST-19: Unusual 429 bodies still classify as RateLimited with status 429; covers empty object array, empty array, null and a bare string.
     /// <summary>Ensures malformed error envelopes cannot hide a rate-limit response.</summary>
     [Theory]
     [InlineData("[{}]")]
@@ -478,7 +482,7 @@ public sealed class OpenAiAgentLlmServiceTests
         result.Failure.HttpStatus.Should().Be(429);
     }
 
-    // TEST-19: A Gemini array-wrapped 429 yields RESOURCE_EXHAUSTED, the rate_limit reason and a rounded-up retry delay.
+    // TEST-20: A Gemini array-wrapped 429 yields RESOURCE_EXHAUSTED, the rate_limit reason and a rounded-up retry delay.
     /// <summary>Reads Gemini's array error envelope so short limits can be retried at the right time.</summary>
     [Fact]
     public async Task RunAsync_GeminiArrayRateLimit_ReadsStatusAndRetryInfo()
@@ -493,7 +497,7 @@ public sealed class OpenAiAgentLlmServiceTests
         result!.Failure.Should().Be(new AgentLlmFailure(AgentLlmFailureKind.RateLimited, 429, 13, "RESOURCE_EXHAUSTED", "rate_limit"));
     }
 
-    // TEST-20: HttpClient timeout and a transport exception remain distinct from received malformed output.
+    // TEST-21: HttpClient timeout and a transport exception remain distinct from received malformed output.
     /// <summary>Exercises cancellation-aware fake transport without making any network request.</summary>
     [Theory]
     [InlineData(true)][InlineData(false)]
@@ -516,7 +520,7 @@ public sealed class OpenAiAgentLlmServiceTests
         AgentJson.Write(result).Should().NotContain("sensitive"); handler.Calls.Should().Be(1);
     }
 
-    // TEST-21: Date-based retry hints use the injected clock and malformed or expired hints are ignored.
+    // TEST-22: Date-based retry hints use the injected clock and malformed or expired hints are ignored.
     /// <summary>Checks deterministic retry guidance without weakening HTTP failure classification.</summary>
     [Theory]
     [InlineData("future", 30)][InlineData("past", null)][InlineData("invalid", null)]
@@ -542,7 +546,7 @@ public sealed class OpenAiAgentLlmServiceTests
         result!.Failure!.Kind.Should().Be(AgentLlmFailureKind.RateLimited); result.Failure.RetryAfterSeconds.Should().Be(expected);
     }
 
-    // TEST-22: An invalid provider envelope retains HTTP 200 but is not misclassified as received model content needing repair.
+    // TEST-23: An invalid provider envelope retains HTTP 200 but is not misclassified as received model content needing repair.
     /// <summary>Distinguishes protocol corruption from malformed JSON produced inside a valid model response.</summary>
     [Fact]
     public async Task RunAsync_InvalidEnvelope_PreservesStatusWithoutSchemaRepair()
@@ -562,7 +566,7 @@ public sealed class OpenAiAgentLlmServiceTests
         public override DateTimeOffset GetUtcNow() => new(2026, 10, 28, 0, 0, 0, TimeSpan.Zero);
     }
 
-    // TEST-23: An OpenAI per-minute rate limit stays a temporary rate limit that keeps its Retry-After, never a spending-limit
+    // TEST-24: An OpenAI per-minute rate limit stays a temporary rate limit that keeps its Retry-After, never a spending-limit
     // failure; covers rate_limit_exceeded with two retry hints.
     /// <summary>Lets the orchestrator wait and retry a per-minute limit instead of telling the user to contact an administrator.</summary>
     [Theory]
@@ -587,7 +591,7 @@ public sealed class OpenAiAgentLlmServiceTests
         new ANGI.Application.Common.Exceptions.AgentProviderException(result.Failure!).Message.Should().NotContain("quản trị viên");
     }
 
-    // TEST-24: Every request tells the model its scope and offers the chat and out_of_scope actions with suggestedDish in the strict schema.
+    // TEST-25: Every request tells the model its scope and offers the chat and out_of_scope actions with suggestedDish in the strict schema.
     /// <summary>Without these the model has no way to decline "hướng dẫn bóc cam" and falls back to answer or clarify.</summary>
     [Fact]
     public async Task RunAsync_Request_DeclaresScopeAndSmallTalkActions()
@@ -608,7 +612,7 @@ public sealed class OpenAiAgentLlmServiceTests
         (await Service(handler).RunAsync(AgentTestData.Context(), false, CancellationToken.None))!.Output.Should().NotBeNull();
     }
 
-    // TEST-25: The model is told whether a plan exists and where ANGI has data, with the steps of a new trip and the rules from conversation 158.
+    // TEST-26: The model is told whether a plan exists and where ANGI has data, with the steps of a new trip and the rules from conversation 158.
     /// <summary>These rules replaced the backend's reading of the questions, so losing one changes the flow.</summary>
     [Fact]
     public async Task RunAsync_NewTrip_IsSentWithItsRules()
@@ -638,7 +642,7 @@ public sealed class OpenAiAgentLlmServiceTests
         (await Service(handler).RunAsync(context, false, CancellationToken.None))!.Output.Should().NotBeNull();
     }
 
-    // TEST-26: Over a plan, the model is told to fetch several moved itinerary days in one full-scope call, so later days are not left on old dishes (conversation 221).
+    // TEST-27: Over a plan, the model is told to fetch several moved itinerary days in one full-scope call, so later days are not left on old dishes (conversation 221).
     /// <summary>With three tool rounds, one call per day never reached days 2 and 3.</summary>
     [Fact]
     public async Task RunAsync_PlanWithMovedDays_AsksForOneFullScopeCall()
@@ -657,7 +661,7 @@ public sealed class OpenAiAgentLlmServiceTests
         (await Service(handler).RunAsync(context, false, CancellationToken.None))!.Output.Should().NotBeNull();
     }
 
-    // TEST-27: A ready plan made for a lower budget than the trip now has is sent with planMatchesTrip=false, and the rules tell the model not to claim a save then; covers matching and changed budgets.
+    // TEST-28: A ready plan made for a lower budget than the trip now has is sent with planMatchesTrip=false, and the rules tell the model not to claim a save then; covers matching and changed budgets.
     /// <summary>Lets the model answer a save wish truthfully when the backend will not save, instead of the user meeting a 409.</summary>
     [Theory]
     [InlineData(500000, true)]
@@ -691,7 +695,7 @@ public sealed class OpenAiAgentLlmServiceTests
         (await Service(handler).RunAsync(context, false, CancellationToken.None))!.Output.Should().NotBeNull();
     }
 
-    // TEST-28: The model is told to word a suggestion from the tool's facts, to claim taste only when ranked by it, and to admit it does not know the user's own favourites.
+    // TEST-29: The model is told to word a suggestion from the tool's facts, to claim taste only when ranked by it, and to admit it does not know the user's own favourites.
     /// <summary>These rules keep the model's natural wording inside what the backend's checks accept.</summary>
     [Fact]
     public async Task RunAsync_Request_DeclaresSuggestionAndFavouriteRules()
@@ -715,7 +719,7 @@ public sealed class OpenAiAgentLlmServiceTests
         (await Service(handler).RunAsync(context, false, CancellationToken.None))!.Output.Should().NotBeNull();
     }
 
-    // TEST-29: The wording call closes tools and asks for the reply, never for a proposal; covers a suggestion found and the ordinary exhausted-tools message.
+    // TEST-30: The wording call closes tools and asks for the reply, never for a proposal; covers a suggestion found and the ordinary exhausted-tools message.
     /// <summary>The "return the final proposal" message would push the model away from wording the suggestion.</summary>
     [Theory]
     [InlineData(true, "The suggestion above is ready")]
@@ -740,7 +744,7 @@ public sealed class OpenAiAgentLlmServiceTests
         (await Service(handler).RunAsync(context, false, CancellationToken.None))!.Output.Should().NotBeNull();
     }
 
-    // TEST-30: The date given to the model is the Vietnam date the backend uses; covers just before and at 17:00 UTC, when the day changes in Vietnam.
+    // TEST-31: The date given to the model is the Vietnam date the backend uses; covers just before and at 17:00 UTC, when the day changes in Vietnam.
     /// <summary>Stops "ngày mai" from meaning a different day to the model and to the backend's save check between midnight and 07:00.</summary>
     [Theory]
     [InlineData(16, 59, "2026-11-04")][InlineData(17, 0, "2026-11-05")]
@@ -769,7 +773,7 @@ public sealed class OpenAiAgentLlmServiceTests
         public override DateTimeOffset GetUtcNow() => now;
     }
 
-    // TEST-31: The read step offers no tools, sends real chat turns with the latest message last, and its own short rules whatever the stage; covers a new trip and a waiting answer.
+    // TEST-32: The read step offers no tools, sends real chat turns with the latest message last, and its own short rules whatever the stage; covers a new trip and a waiting answer.
     /// <summary>The model reads the message without holding a tool it could reach for, and without the rules for choosing candidates or building a plan.</summary>
     [Theory]
     [InlineData(null, "# A question waiting for an answer", "# 8. Building the proposal")]
@@ -807,7 +811,7 @@ public sealed class OpenAiAgentLlmServiceTests
         (await Service(handler).RunAsync(context, false, CancellationToken.None))!.Output.Should().NotBeNull();
     }
 
-    // TEST-32: The forced step offers only the named tool and must call it.
+    // TEST-33: The forced step offers only the named tool and must call it.
     /// <summary>After reading, the model cannot pick a different tool.</summary>
     [Fact]
     public async Task RunAsync_ForcedStep_OffersOnlyTheNamedTool()
@@ -830,12 +834,13 @@ public sealed class OpenAiAgentLlmServiceTests
         (await Service(handler).RunAsync(context, false, CancellationToken.None))!.Output.Should().NotBeNull();
     }
 
-    // TEST-C2: Each call reads only its kind of context (committee review 2026-12-01): a tool's arguments that tool's sections, a Writer after edit_plan only the
+    // TEST-34: Each call reads only its kind of context (committee review 2026-12-01): a tool's arguments that tool's sections, a Writer after edit_plan only the
     // wording sections and no tags, and a Writer after other tools every section but dish ideas.
     /// <summary>The rules and data each step sends, checked on the request body.</summary>
     [Fact]
     public async Task RunAsync_EachStep_ReadsOnlyItsContext()
     {
+        // STEP-01: Run ReadAsStringAsync.
         static async Task<JsonElement[]> Sent(AgentContext context)
         {
             JsonElement[] messages = [];
@@ -856,16 +861,21 @@ public sealed class OpenAiAgentLlmServiceTests
             return context;
         }
 
+        // STEP-02: Run Context and keep forced and forcedRules.
         var forced = AgentTestData.Context();
         forced.Phase = AgentTurnPhase.Forced;
         forced.ForcedTool = "get_recommendation";
         var forcedRules = (await Sent(forced))[0].GetProperty("content").GetString();
+        // STEP-03: Assert forcedRules.
         forcedRules.Should().Contain("# 7. Getting candidates").And.Contain("# 2b.").And.NotContain("# 2. Dish ideas").And.NotContain("# 8. Building");
 
+        // STEP-04: Run the step and keep edited.
         var edited = await Sent(After("edit_plan"));
+        // STEP-05: Assert edited[0].GetProperty and the result of JsonDocument.Parse.
         edited[0].GetProperty("content").GetString().Should().Contain("# 6.").And.NotContain("# 4. A new trip").And.NotContain("# 7. Getting candidates");
         JsonDocument.Parse(edited[1].GetProperty("content").GetString()!).RootElement.GetProperty("catalogTags").GetArrayLength().Should().Be(0);
 
+        // STEP-06: Assert the result of Sent.
         (await Sent(After("get_recommendation")))[0].GetProperty("content").GetString().Should().Contain("# 8. Building").And.NotContain("# 2. Dish ideas");
     }
 
@@ -891,13 +901,44 @@ public sealed class OpenAiAgentLlmServiceTests
         // STEP-02: Call RunAsync.
         await Service(handler).RunAsync(context, false, CancellationToken.None);
 
-        // STEP-03: Assert the reading sits right before the user message, names the tool and carries the dish.
+        // STEP-03: Assert the reading sits right before the user message, carries the dish and sends the call back to the message for this request's own conditions.
         messages[^1].Should().Be(("user", context.Request.Content));
         messages[^2].Role.Should().Be("system");
-        messages[^2].Content.Should().Contain("get_recommendation").And.Contain("Cháo Đậu Xanh Chay");
+        messages[^2].Content.Should().Contain("Cháo Đậu Xanh Chay").And.Contain("from the message itself").And.NotContain("do not read the message again");
     }
 
-    // TEST-33: Requests with the same rules and tools share a prompt cache key whoever sends them; another step gets another key; the stable catalog sits before the turn's data.
+    // TEST-36: The place the read step heard is shown to the forced step right before the message, naming the tool; without one no such line is sent.
+    /// <summary>Conversation 194: the trip state cannot hold "Hưng Yên", so the forced call filled suggest_dish with the earlier Hà Nội.</summary>
+    [Theory]
+    [InlineData("Hưng Yên")]
+    [InlineData(null)]
+    public async Task RunAsync_ForcedStep_ShowsTheReadPlace(string? place)
+    {
+        // STEP-01: Get a forced suggest_dish context with a read state and the read place, and capture the messages sent.
+        var context = AgentTestData.Context();
+        context.Phase = AgentTurnPhase.Forced;
+        context.ForcedTool = "suggest_dish";
+        context.ReadState = AgentTestData.State();
+        context.ReadPlace = place;
+        var messages = new List<(string Role, string Content)>();
+        var handler = new Handler(async request =>
+        {
+            using var body = JsonDocument.Parse(await request.Content!.ReadAsStringAsync());
+            messages.AddRange(body.RootElement.GetProperty("messages").EnumerateArray()
+                .Select(message => (message.GetProperty("role").GetString()!, message.GetProperty("content").ValueKind == JsonValueKind.String ? message.GetProperty("content").GetString()! : "")));
+            return Response(new { choices = new[] { new { finish_reason = "stop", message = new { content = Output() } } } });
+        });
+
+        // STEP-02: Call RunAsync.
+        await Service(handler).RunAsync(context, false, CancellationToken.None);
+
+        // STEP-03: Assert the place line sits right before the user message when a place was heard, and is absent otherwise.
+        messages[^1].Should().Be(("user", context.Request.Content));
+        if (place is null) messages.Should().NotContain(message => message.Content.Contains("This message names the place"));
+        else messages[^2].Content.Should().Contain($"\"{place}\"").And.Contain("suggest_dish").And.Contain("never an earlier province");
+    }
+
+    // TEST-37: Requests with the same rules and tools share a prompt cache key whoever sends them; another step gets another key; the stable catalog sits before the turn's data.
     /// <summary>Prompt caching only reuses an identical prefix, so the key follows the prefix and the catalog is kept out of the per-turn data.</summary>
     [Fact]
     public async Task RunAsync_CacheKey_FollowsThePrefix()
@@ -925,7 +966,7 @@ public sealed class OpenAiAgentLlmServiceTests
         catalogs[0].Should().Contain("catalogTags").And.NotContain("currentDate");
     }
 
-    // TEST-34: The prompt cache hit reported in usage is carried on the step, and a response without it leaves the count empty.
+    // TEST-38: The prompt cache hit reported in usage is carried on the step, and a response without it leaves the count empty.
     /// <summary>Lets the log show how much of each request was billed at the cached rate.</summary>
     [Theory]
     [InlineData(true)][InlineData(false)]
@@ -946,7 +987,7 @@ public sealed class OpenAiAgentLlmServiceTests
 
     /// <summary>Creates the strict response object while keeping every nullable field explicit.</summary>
     private static string Output() => JsonSerializer.Serialize(new { action = "answer", reply = "Explanation", state = (object?)null,
-        suggestedDish = (string?)null, webSearch = (bool?)null, clarification = (string?)null, tool = (string?)null, pendingAnswer = (string?)null, answerStartDate = (string?)null, answerEndDate = (string?)null,
+        suggestedDish = (string?)null, webSearch = (bool?)null, place = (string?)null, clarification = (string?)null, tool = (string?)null, pendingAnswer = (string?)null, answerStartDate = (string?)null, answerEndDate = (string?)null,
         constraintsChangeConfirmed = false, baseProposalVersion = (int?)null, scope = new { dayNumber = (short?)null, mealSlot = (string?)null }, editMeals = Array.Empty<object>(), items = Array.Empty<object>(), changes = Array.Empty<object>(), dishNotes = Array.Empty<object>(), daySummaries = Array.Empty<object>(), aiDishes = Array.Empty<object>() });
     /// <summary>Creates a typed provider client configured with deterministic non-secret credentials.</summary>
     private static OpenAiAgentLlmService Service(HttpMessageHandler handler, string key = "test-key", AgentLimits? limits = null, string model = "configured-model") => new(

@@ -18,6 +18,11 @@ public sealed record AgentState
     public decimal? BudgetAmount { get; init; }
     /// <summary>The user's own words stating a new budget, checked by AgentConstraintGuard and dropped before the state is kept.</summary>
     public string? BudgetQuote { get; init; }
+    /// <summary>
+    /// The model read this message as asking to stop using the pinned point or its radius ("bỏ bán kính", "tìm cả thành phố"). Without it a state that leaves
+    /// the origin out keeps it (conversation 138); it is a one-call signal, cleared before the state is kept.
+    /// </summary>
+    public bool DropOrigin { get; init; }
     public bool BudgetUnrestricted { get; init; }
     public decimal? MaxPricePerMeal { get; init; }
     public short[] TagIds { get; init; } = [];
@@ -50,6 +55,12 @@ public sealed record AgentState
     /// <summary>Backend-owned meals the user removed on purpose; they may stay empty although their meal slot is declared.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public AgentScope[]? SkippedMeals { get; init; }
+    /// <summary>
+    /// Backend-owned: the skipped meals that were left empty only because no restaurant was close enough. A later ranking that arranges a close dish for
+    /// one opens it again; a meal the user removed is never in here (eval c194-fix-x2: two breakfasts emptied by a pricey plan stayed empty in a 600k plan).
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public AgentScope[]? DistanceSkippedMeals { get; init; }
     /// <summary>Backend-owned places from the user's itinerary; a day without one uses the area of the whole trip.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public AgentDayArea[]? DayAreas { get; init; }
@@ -95,6 +106,12 @@ public sealed record AgentState
     /// </summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? PlanWish { get; init; }
+    /// <summary>
+    /// The price wish of the plan ("high" or "low") that the last get_recommendation used; a later ranking that sends none keeps it while the budget stays,
+    /// and "none" or a new budget drops it. "Lập lịch đi" right after "3 củ, tiêu xả láng" lost it and gave back the cheap plan (conversation 194).
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? PlanPriceTier { get; init; }
     /// <summary>
     /// Backend-owned: the latest suggestion lists (at most <see cref="AgentOfferedList.MaxKept"/>), each with the conditions that made it, so "dựa vào các món
     /// like nhiều nhất" can mean an earlier list than the last one (conversation 597). OfferedDishes stays the latest list.
@@ -312,6 +329,15 @@ public sealed class AgentContext
     public AgentState? ReadState { get; set; }
     /// <summary>The province and duration the read step heard this turn, kept after ReadState is cleared so a later trip question can still be dropped.</summary>
     public (string? Province, short? NumDays) ReadTrip { get; set; }
+    /// <summary>The place the read step heard this message name (AgentOutput.Place) for the tool it asked for; null when it named none.</summary>
+    public string? ReadPlace { get; set; }
+    /// <summary>
+    /// The days and meals the read step said this message is about (its scope and editMeals); empty for the whole trip. The backend narrows a long plan's
+    /// prompt and decides whether it assembles the whole trip from this reading, never from the message's words (2026-12-04 audit).
+    /// </summary>
+    public AgentScope[] ReadScopes { get; set; } = [];
+    /// <summary>A tool call that left out ReadPlace was sent back once this turn; the next call is taken as it is.</summary>
+    public bool ReadPlaceChecked { get; set; }
     /// <summary>Meals of this turn's rankings that the suggested dishes could not fill, filled from the whole catalog instead; told to the model as a warning.</summary>
     public List<string> OfferedShortfall { get; } = [];
     /// <summary>Null when this turn's ranking had no plan wish; true when every meal's pick step ran; false when one failed and that meal was ranked without it.</summary>
@@ -322,6 +348,11 @@ public sealed class AgentContext
     public Dictionary<short, double> ClusteredMaxLegKm { get; } = [];
     /// <summary>Where each dish of this turn's suggestedDays is, by day: a single-meal fetch later in the turn, before any draft exists, keeps its dishes near them.</summary>
     public Dictionary<short, List<(string MealSlot, double Latitude, double Longitude)>> ArrangedPoints { get; } = [];
+    /// <summary>
+    /// The dish the backend arranged for each day and meal this turn (suggestedDays), latest arrangement of a day winning. A create_proposal keeps these
+    /// dishes on those meals: conversation 194 copied day 1's dishes into day 3 although suggestedDays held three other dishes for it.
+    /// </summary>
+    public Dictionary<(short DayNumber, string MealSlot), int> ArrangedPicks { get; } = [];
     /// <summary>Meals this turn left empty because no dish was close enough: none within 12 km of the place named for the day, or none within 10 km of the day's other meals.</summary>
     public List<AgentFarMeal> FarMeals { get; } = [];
     /// <summary>Provinces without ANGI data that were the only places located this turn: no plan is drafted in this turn (AgentOrchestrator).</summary>
@@ -513,6 +544,12 @@ public sealed record AgentOutput
     public string? AnswerEndDate { get; init; }
     /// <summary>With action use_tool: the one tool the model asks for, because it has no tools while it reads a message.</summary>
     public string? Tool { get; init; }
+    /// <summary>
+    /// With action use_tool: the place this message itself names for the request (a province as its catalog entry, else a town, district, street or landmark
+    /// as written), null when it names none. The trip state cannot hold a province ANGI has no data for, so without this field "Hưng Yên" was lost between the
+    /// read step and the tool call and the tool ran on the earlier Hà Nội (conversation 194). The tool step must carry it; the backend checks that it did.
+    /// </summary>
+    public string? Place { get; init; }
     /// <summary>Only after a mixed suggest_dish result with aiDishesWanted: up to five dishes the province is known for, named from common knowledge.
     /// The backend looks each up in the catalog; any other output leaves it empty.</summary>
     public AgentAiDish[]? AiDishes { get; init; } = [];

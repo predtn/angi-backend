@@ -244,7 +244,7 @@ public sealed class SendAgentMessageUseCase(IValidator<SendAgentMessageRequestDt
             // turn resolve it to a branch with a longer name (Round 3, AG-22: a branch was picked on the first turn without asking).
             if (context is { AmbiguousNames.Count: > 0 })
                 prepared = prepared with { State = prepared.State with { CatalogChoices = [.. (prepared.State.CatalogChoices ?? []).Concat(context.AmbiguousNames).Distinct().TakeLast(10)] } };
-            // STEP-32b: The web search ends within its own timeout (a failure, timeout or used-up daily limit gives a short notice, not an error); on a web turn
+            // STEP-33: The web search ends within its own timeout (a failure, timeout or used-up daily limit gives a short notice, not an error); on a web turn
             // its block is the whole reply.
             if (context?.WebTask is { } webTask)
             {
@@ -253,13 +253,13 @@ public sealed class SendAgentMessageUseCase(IValidator<SendAgentMessageRequestDt
                     found.Trace?.ProviderStatus, found.Trace?.IncompleteReason, found.Trace?.Actions, found.Trace?.ReasoningTokens, found.Trace?.HasMessage, found.Trace?.HttpStatus, found.Trace?.Error, found.Trace?.Retried, found.Trace?.FirstTry });
                 prepared = prepared with { Reply = AgentWebBlock.Append(prepared.Reply, found) };
             }
-            // STEP-33: Return the result of FinishAsync.
+            // STEP-34: Return the result of FinishAsync.
             // Giai đoạn 3: nhận lại khóa và kiểm tra quyền ghi trước khi lưu trọn kết quả một lượt.
             return await FinishAsync(conversation.Id, userId, message, attemptId, claimedVersion, request, context, prepared, ct);
         }
         catch (Exception error)
         {
-            // STEP-34: On Exception, call telemetry.Record, call FailAsync and 1 more action(s).
+            // STEP-35: On Exception, call telemetry.Record, call FailAsync and 1 more action(s).
             telemetry.Record("turn_failed", id, message.TurnId, attemptId, new
                 { errorCode = (error as AppException)?.ErrorCode, errorType = error.GetType().Name });
             telemetry.Trace("error", id, message.TurnId, attemptId, new { error.Message, detail = error.ToString() });
@@ -395,7 +395,7 @@ public sealed class SendAgentMessageUseCase(IValidator<SendAgentMessageRequestDt
                 ProposalVersion = await repository.NextProposalVersionAsync(id, ct),
                 Operation = prepared.Snapshot.BaseRoadmapId.HasValue ? AgentProposalOperation.Update : AgentProposalOperation.Create,
                 BaseRoadmapId = prepared.Snapshot.BaseRoadmapId, BaseRoadmapUpdatedAt = prepared.Snapshot.BaseRoadmapUpdatedAt,
-                Payload = AgentJson.Write(prepared.Snapshot), ValidationResult = AgentJson.Write(prepared.Validation),
+                Payload = AgentJson.Write(prepared.Snapshot with { Grants = AgentProposalBuilder.StoredGrants(prepared.Snapshot) }), ValidationResult = AgentJson.Write(prepared.Validation),
                 Status = AgentProposalStatus.Ready, ExpiresAt = now.AddDays(limits.ActiveDays),
                 RecoRequestIds = prepared.Snapshot.Items.Where(x => x.RequestId.HasValue).Select(x => x.RequestId!.Value).Distinct().ToArray()
             };
