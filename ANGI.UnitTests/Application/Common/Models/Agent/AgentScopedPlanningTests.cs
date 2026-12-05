@@ -303,7 +303,7 @@ public sealed class AgentScopedPlanningTests
     }
 
     // TEST-15: Snack requests for day-1 lunch and dinner split that day into meal scopes, keep day 2 whole, and the resulting grants validate a complete plan.
-    /// <summary>Reproduces conversation 16: one broad call must cover meals with different catalog requests without a second model round.</summary>
+    /// <summary>One broad call must cover meals with different catalog requests without a second model round.</summary>
     [Fact]
     public async Task BroadRecommendation_HeterogeneousDaySplitsIntoMealScopesThatValidate()
     {
@@ -530,7 +530,7 @@ public sealed class AgentScopedPlanningTests
     }
 
     // TEST-22: A place the read step heard is the same place as a tool argument written as the catalog province, with or without accents, or as a part of it;
-    // two different provinces sharing a word ("Hà Nam", "Hà Nội") are not (conversation 194).
+    // two different provinces sharing a word ("Hà Nam", "Hà Nội") are not.
     /// <summary>Covers province forms, accents and containment, and rejects a different province or a blank.</summary>
     [Theory]
     [InlineData("Thành phố Hà Nội", "Hà Nội", true)]

@@ -7,7 +7,7 @@ namespace ANGI.Application.Services.Agent.Catalog;
 
 /// <summary>
 /// Finds dish names that share words with a name the catalog does not hold ("cà phê sữa đá" when ANGI calls it "Cà Phê Nâu Đá").
-/// It only reads words and orders the list: the model reads the names and picks the ones that mean the same dish (user decision 2026-11-16).
+/// It only reads words and orders the list: the model reads the names and picks the ones that mean the same dish.
 /// </summary>
 public static class AgentNearDishes
 {

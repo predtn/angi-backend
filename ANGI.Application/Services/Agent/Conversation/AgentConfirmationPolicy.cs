@@ -50,8 +50,8 @@ public static class AgentConfirmationPolicy
         state.PendingStateChange is null && state.PendingPlanningRequest is null && AgentConversationRules.SameConstraints(state, proposal.Snapshot.State);
 
     /// <summary>
-    /// Always false since 2026-12-02 (user decision): a save wish saves at once, with the start date when the user gave one and without it otherwise;
-    /// the date can be set later on the roadmap. Asking first cost two extra turns and "để sau" was then read as "not yet" (eval: save-confirm 15/32).
+    /// Always false: a save wish saves at once, with the start date when the user gave one and without it otherwise;
+    /// the date can be set later on the roadmap. Asking first would cost two extra turns, and "để sau" would be read as "not yet".
     /// Kept so the model's input keeps its shape.
     /// </summary>
     public static bool SaveNeedsStartDate(AgentContext context) => false;
@@ -87,7 +87,7 @@ public static class AgentConfirmationPolicy
     public const string StageDate = "date";
     public const string StageConfirm = "confirm";
     // Câu cố định của backend — chặn model nói sai sự thật, chỉ hiện ở một chỗ (AgentOrchestrator, khi model đọc ra "để sau" mà không có câu hỏi lưu nào đang
-    // chờ): chưa có gì được lưu nhưng model có lúc vẫn viết như thể đã lưu (thử nghiệm 2026-11-19). Trong AnswerSave, câu trả lời của quyết định này không được
+    // chờ): chưa có gì được lưu nhưng model có thể viết như thể đã lưu. Trong AnswerSave, câu trả lời của quyết định này không được
     // hiện: SaveTurnAsync luôn hiện câu model viết.
     public const string NotSaved = "Mình chưa lưu nhé. Ưng rồi thì cứ bảo mình chốt.";
 
@@ -117,7 +117,7 @@ public static class AgentConfirmationPolicy
         if (proposal.Status == "committed")
             return AgentConversationRules.SameConstraints(context.State, proposal.Snapshot.State) ? new(null, Commit: true)
                 : new("Yêu cầu chuyến đi đã thay đổi nhưng mình chưa có lịch mới để lưu. Bạn nhờ mình lập lại lịch trước khi chốt nhé.");
-        // STEP-05: Commit, with the start date only when it is known (no date question since 2026-12-02).
+        // STEP-05: Commit, with the start date only when it is known (the date is never asked).
         return new(null, Commit: true);
     }
 

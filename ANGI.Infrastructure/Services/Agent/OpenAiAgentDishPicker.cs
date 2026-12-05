@@ -21,7 +21,7 @@ public sealed class OpenAiAgentDishPicker(HttpClient http, IOptions<AiSettings> 
     /// <summary>How long a pick for the same wish and list is reused.</summary>
     private static readonly TimeSpan CacheFor = TimeSpan.FromHours(6);
 
-    // Measured 2026-11-27 on gpt-6-luna (20 labelled requests, 3 runs): no invented ids, Hà Nội specialties instead of abalone and ramen.
+    // The pick step's rules: only ids from the list, the best fits first, never padded with dishes that do not fit.
     private const string Rules = """
         Bạn là bước chọn món của ANGI. Backend đã lọc sẵn danh sách món theo điều kiện cứng (nơi, bữa, giá, loại món). Việc của bạn: đọc mong muốn của người dùng và chọn những món trong danh sách hợp nhất, kể cả ý mềm như "đặc trưng Hà Nội", "độc lạ", "no", "rẻ mà ngon", "thanh đạm", "mời khách".
         Quy tắc:

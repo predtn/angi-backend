@@ -27,7 +27,7 @@ public enum AgentRuleSet
 public enum AgentRuleStage { AwaitingAnswer, OverPlan, IntakeDone, Intake }
 
 /// <summary>
-/// What one LLM call reads, decided from the step and the state: the context for the intent (committee review 2026-12-01).
+/// What one LLM call reads, decided from the step and the state: the context for the intent.
 /// </summary>
 /// <param name="Rules">The rule group.</param>
 /// <param name="Tool">With ToolArguments, the tool whose arguments are filled.</param>
@@ -69,8 +69,8 @@ public static class AgentContextPolicy
         if (context.DishSuggestion is not null) return new(AgentRuleSet.SuggestionWording, null, null, recent, tags, readState);
         if (context.Phase == AgentTurnPhase.Forced && context.ForcedTool is { } tool && ToolsWithOwnRules.Contains(tool))
             return new(AgentRuleSet.ToolArguments, tool, null, recent, tags, readState);
-        // A suggest_dish call that came back without a suggestion (invalid_arguments, near_names) is called again: that call needs the dish-idea rules,
-        // which the Writer's group leaves out (2026-12-04 audit: the dishNames and place rules were missing on the retry).
+        // A suggest_dish call that came back without a suggestion (invalid_arguments, near_names) is called again: that call needs the dish-idea rules
+        // (dishNames, places), which the Writer's group leaves out.
         var suggestRetry = afterTools && context.Exchanges[^1].Calls.All(call => call.Name == "suggest_dish");
         if (context.Phase == AgentTurnPhase.Act && !suggestRetry)
             return new(repair || context.Exchanges.Count == 0 ? AgentRuleSet.Full : editOnly ? AgentRuleSet.EditWording : AgentRuleSet.AfterTool, null, null, recent, tags, readState);

@@ -16,7 +16,7 @@ public static class MealHours
         public bool CrossesMidnight => End <= Start;
     }
 
-    // User decision 2026-11-16. A restaurant only has to be open for part of the meal, not all of it.
+    // A restaurant only has to be open for part of the meal, not all of it.
     private static readonly IReadOnlyDictionary<string, Window> Windows = new Dictionary<string, Window>(StringComparer.Ordinal)
     {
         ["breakfast"] = new(new(6, 0), new(10, 0)),
@@ -34,7 +34,7 @@ public static class MealHours
     /// <summary>A one-minute window at a moment, so the same rule answers "open right now".</summary>
     public static Window At(TimeOnly time) => new(time, time.AddMinutes(1));
 
-    /// <summary>How long a restaurant must stay open for a "right now" suggestion, so nobody is sent to one about to close (user decision 2026-11-18).</summary>
+    /// <summary>How long a restaurant must stay open for a "right now" suggestion, so nobody is sent to one about to close.</summary>
     public const int MinOpenMinutes = 30;
 
     /// <summary>

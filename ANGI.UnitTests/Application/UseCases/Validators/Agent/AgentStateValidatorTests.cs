@@ -8,7 +8,7 @@ namespace ANGI.UnitTests.Application.UseCases.Validators.Agent;
 public sealed class AgentStateValidatorTests
 {
     // TEST-01: Several dishes named with no day or meal are one entry each, with or without a picked dishId, which the backend places on meals of their own;
-    // the same dish twice still competes for one scope (conversations 11 and 12: "lập lịch có 2 món trên", "có cơm rang thập cẩm với cơm bò bát đá").
+    // the same dish twice still competes for one scope.
     /// <summary>Two picked dishes were refused as two requests for one scope, and the plan then left both out.</summary>
     [Theory]
     [InlineData(126, 127, true)]
@@ -130,7 +130,7 @@ public sealed class AgentStateValidatorTests
     }
 
     // TEST-06: Two dish requests on one meal are refused with a message that names the cause and points to fromOffered; different dishes with no day or meal are one entry each (the backend places each on its own meal); the same dishes on their own meals pass.
-    /// <summary>Conversations 558 and 560: ten trip-wide dishes got the general message, and the model guessed the wrong fix three times.</summary>
+    /// <summary>Trip-wide dishes get the specific message, so the model knows which fix to make.</summary>
     [Fact]
     public void Validate_MealRequests_OneEntryPerScope()
     {

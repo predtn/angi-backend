@@ -7,7 +7,7 @@ using FluentAssertions;
 namespace ANGI.UnitTests.Application.Services.Agent;
 
 /// <summary>
-/// The context for the intent (committee review 2026-12-01): which rules, how many messages, tags and the read step's reading each LLM call gets,
+/// The context for the intent: which rules, how many messages, tags and the read step's reading each LLM call gets,
 /// decided from the step and the state only.
 /// </summary>
 public sealed class AgentContextPolicyTests
@@ -85,7 +85,7 @@ public sealed class AgentContextPolicyTests
     }
 
     // TEST-04: A suggest_dish call sent back without a suggestion is called again with the stage rules, which hold the dish-idea and place rules the Writer's
-    // group leaves out (2026-12-04 audit); an awaited save answer does not narrow that retry to the answer rules.
+    // group leaves out; an awaited save answer does not narrow that retry to the answer rules.
     /// <summary>After suggest_dish the Act call gets the stage rules, never AwaitingAnswer.</summary>
     [Fact]
     public void For_SuggestRetry_GetsTheStageRules()

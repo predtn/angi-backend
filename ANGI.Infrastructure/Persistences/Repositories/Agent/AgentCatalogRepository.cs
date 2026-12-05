@@ -20,7 +20,7 @@ public sealed class AgentCatalogRepository(ANGIContext context) : IAgentCatalogR
             x.VerificationStatus == RestaurantVerificationStatus.Verified && x.ModerationStatus == RestaurantModerationStatus.Visible);
         // STEP-02: When province exists, set restaurants.
         // Same match as ranking and suggestions: "Thành phố Hà Nội" and "Hà Nội" are one province. An exact comparison sent every dish of a
-        // suggestion made with the full spelling to "outside_province", so it could never be added to the plan (conversation 530).
+        // suggestion made with the full spelling to "outside_province", so it could never be added to the plan.
         if (province is not null)
         {
             var provincePattern = ProvinceSearch.Pattern(province);

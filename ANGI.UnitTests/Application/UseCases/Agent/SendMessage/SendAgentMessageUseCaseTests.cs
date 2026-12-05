@@ -385,7 +385,7 @@ public sealed class SendAgentMessageUseCaseTests
         state.DishOffered.Should().Be(suggestion ? true : null);
     }
 
-    // TEST-16: The mark of an offered dish survives a chat aside but ends when the user turns to anything else (conversation 220).
+    // TEST-16: The mark of an offered dish survives a chat aside but ends when the user turns to anything else.
     /// <summary>"sở thích của tôi là gì" between a suggestion and "tôi thích ăn cay" keeps the taste about the suggestion; a planning question ends it.</summary>
     [Theory]
     [InlineData("chat", true)]
@@ -438,7 +438,7 @@ public sealed class SendAgentMessageUseCaseTests
     }
 
     // TEST-18: An unclear reply to the save-date question keeps the question open; "later" with no question open saves nothing and says so.
-    /// <summary>Pilot 2026-11-19: "chốt lịch này", "ok", "để sau" ended with "mình lưu lịch không kèm ngày" while nothing was saved.</summary>
+    /// <summary>"chốt lịch này", "ok", "để sau" never ends with "mình lưu lịch không kèm ngày" while nothing was saved.</summary>
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
@@ -469,7 +469,7 @@ public sealed class SendAgentMessageUseCaseTests
         turn.Reply.Should().Be(questionOpen ? output.Reply : AgentConfirmationPolicy.NotSaved);
     }
 
-    // TEST-19: A web turn answers with the web result alone: no ANGI plan or suggestion, and with the web switch on no model call at all (user decision 2026-12-03).
+    // TEST-19: A web turn answers with the web result alone: no ANGI plan or suggestion, and with the web switch on no model call at all.
     /// <summary>The switch skips the model; words like "tìm trên mạng" cost only the read step. Either way the draft card stays and the state is unchanged.</summary>
     [Theory]
     [InlineData(true)]

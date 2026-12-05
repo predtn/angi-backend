@@ -1,9 +1,9 @@
 namespace ANGI.Application.Common.Models.Agent;
 
 /// <summary>
-/// One web search beside a chat turn (user decision 2026-12-01): a bounded list of places found on the web, shown in the reply as reference only.
-/// It never becomes an ANGI plan, has no catalog ids and is never saved. A message asking for a schedule gets the places by day and meal (user decision
-/// 2026-12-01, "Ngày 1: sáng, trưa, tối" as a chat assistant would answer), at most <see cref="MaxDays"/> days of three meals; any other message gets at most
+/// One web search beside a chat turn: a bounded list of places found on the web, shown in the reply as reference only.
+/// It never becomes an ANGI plan, has no catalog ids and is never saved. A message asking for a schedule gets the places by day and meal ("Ngày 1: sáng,
+/// trưa, tối" as a chat assistant would answer), at most <see cref="MaxDays"/> days of three meals; any other message gets at most
 /// <see cref="MaxPlaces"/> places. Both caps hold whatever the request asks, so time and cost do not grow with the days asked; they still vary with how many
 /// searches the provider runs.
 /// </summary>
@@ -24,7 +24,7 @@ public sealed record AgentWebPlace(string Name, string? Dish, string? Address, s
 /// <summary>What the web search returned and what it cost.</summary>
 /// <param name="Status">ok, limit (the user's daily web searches are used up) or failed.</param>
 /// <param name="Note">One sentence from the provider when the request asked for more than the list holds (for example a five-day trip).</param>
-/// <param name="Trace">What the provider reported about the call, for the logs only (measured before any fix, after a failed search in replay c192-1203d-x2).</param>
+/// <param name="Trace">What the provider reported about the call, for the logs only, so a failed search can be explained.</param>
 public sealed record AgentWebResult(string Status, AgentWebPlace[] Places, string? Note, int Searches, int InputTokens, int CachedTokens, int OutputTokens,
     long ElapsedMs, int UsedToday = 0, int PerDay = 0, AgentWebTrace? Trace = null)
 {

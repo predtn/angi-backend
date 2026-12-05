@@ -150,7 +150,7 @@ public sealed class OpenAiAgentLlmServiceTests
         handler.Calls.Should().Be(1);
     }
 
-    // TEST-06: ReadReasoningEffort applies to the read step only, which sends no tools; a tool step of gpt-6-luna still sends none (tried 2026-12-03).
+    // TEST-06: ReadReasoningEffort applies to the read step only, which sends no tools; a tool step of gpt-6-luna still sends none.
     /// <summary>The reasoning effort is sent on the read step only.</summary>
     [Theory]
     [InlineData(AgentTurnPhase.Read, "low", false)]
@@ -612,7 +612,7 @@ public sealed class OpenAiAgentLlmServiceTests
         (await Service(handler).RunAsync(AgentTestData.Context(), false, CancellationToken.None))!.Output.Should().NotBeNull();
     }
 
-    // TEST-26: The model is told whether a plan exists and where ANGI has data, with the steps of a new trip and the rules from conversation 158.
+    // TEST-26: The model is told whether a plan exists and where ANGI has data, with the steps of a new trip and the rules for its questions.
     /// <summary>These rules replaced the backend's reading of the questions, so losing one changes the flow.</summary>
     [Fact]
     public async Task RunAsync_NewTrip_IsSentWithItsRules()
@@ -642,7 +642,7 @@ public sealed class OpenAiAgentLlmServiceTests
         (await Service(handler).RunAsync(context, false, CancellationToken.None))!.Output.Should().NotBeNull();
     }
 
-    // TEST-27: Over a plan, the model is told to fetch several moved itinerary days in one full-scope call, so later days are not left on old dishes (conversation 221).
+    // TEST-27: Over a plan, the model is told to fetch several moved itinerary days in one full-scope call, so later days are not left on old dishes.
     /// <summary>With three tool rounds, one call per day never reached days 2 and 3.</summary>
     [Fact]
     public async Task RunAsync_PlanWithMovedDays_AsksForOneFullScopeCall()
@@ -834,7 +834,7 @@ public sealed class OpenAiAgentLlmServiceTests
         (await Service(handler).RunAsync(context, false, CancellationToken.None))!.Output.Should().NotBeNull();
     }
 
-    // TEST-34: Each call reads only its kind of context (committee review 2026-12-01): a tool's arguments that tool's sections, a Writer after edit_plan only the
+    // TEST-34: Each call reads only its kind of context: a tool's arguments that tool's sections, a Writer after edit_plan only the
     // wording sections and no tags, and a Writer after other tools every section but dish ideas.
     /// <summary>The rules and data each step sends, checked on the request body.</summary>
     [Fact]
@@ -880,7 +880,7 @@ public sealed class OpenAiAgentLlmServiceTests
     }
 
     // TEST-35: The forced step shows the state the read step gave, right before the message; other steps do not.
-    /// <summary>Conversation 558: without its own reading the forced call read "các món trên" again and dropped the ten suggested dishes.</summary>
+    /// <summary>Without its own reading the forced call would read "các món trên" again and drop the suggested dishes.</summary>
     [Fact]
     public async Task RunAsync_ForcedStep_ShowsTheReadState()
     {
@@ -908,7 +908,7 @@ public sealed class OpenAiAgentLlmServiceTests
     }
 
     // TEST-36: The place the read step heard is shown to the forced step right before the message, naming the tool; without one no such line is sent.
-    /// <summary>Conversation 194: the trip state cannot hold "Hưng Yên", so the forced call filled suggest_dish with the earlier Hà Nội.</summary>
+    /// <summary>The trip state cannot hold "Hưng Yên", so without this line the forced call fills suggest_dish with the earlier Hà Nội.</summary>
     [Theory]
     [InlineData("Hưng Yên")]
     [InlineData(null)]
