@@ -8,6 +8,8 @@ public sealed class AgentProviderException(AgentLlmFailure failure) : ServiceUna
     public AgentLlmFailure Failure { get; } = failure;
 
     /// <summary>Provides user-facing guidance without returning internal provider details or credentials.</summary>
+    // Câu cố định của backend — fallback khi dịch vụ AI lỗi (hết giờ, 429, 5xx, mất mạng, sai cấu hình); lỗi tạm thời đã được thử lại có giới hạn trước đó.
+    // Lúc này không có câu nào của model, nên người dùng thấy thông báo lỗi chứ không thấy một câu trả lời giả.
     private static string MessageFor(AgentLlmFailure failure) => failure.Kind switch
     {
         _ when failure.Reason == "budget_control" => "AI đang tạm dừng theo hạn mức sử dụng. Vui lòng liên hệ quản trị viên.",
