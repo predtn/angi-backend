@@ -41,7 +41,7 @@ public sealed class AgentProposalBuilderTests
     }
 
     // TEST-03: With no plan yet, a first draft of one meal of a longer trip is sent back for the whole trip; a whole-trip first draft builds.
-    /// <summary>Conversation 12 showed a three-day trip as a plan of one lunch.</summary>
+    /// <summary>A three-day trip is never shown as a plan of one lunch.</summary>
     [Fact]
     public void Build_FirstDraftOfOneMeal_IsSentBackForTheWholeTrip()
     {
@@ -57,7 +57,7 @@ public sealed class AgentProposalBuilderTests
     }
 
     // TEST-04: The draft add_dishes prepares (one "add" change per placed dish, with a blank key) keeps every dish of the plan: the new dish joins the meal.
-    /// <summary>"Thêm cơm thố vào ngày 3" replaced the lunch in the replays of conversations 13–15; an add change never takes a kept dish's place.</summary>
+    /// <summary>"Thêm cơm thố vào ngày 3" adds to lunch; an add change never takes a kept dish's place.</summary>
     [Fact]
     public void Build_PreparedAddition_KeepsEveryDishAndAddsTheNewOne()
     {
@@ -75,6 +75,27 @@ public sealed class AgentProposalBuilderTests
         // STEP-03: Assert both kept dishes stay and dish 5 is added at lunch.
         result.Items.Select(item => item.DishId).Should().BeEquivalentTo(new[] { 1, 2, 5 });
         result.Items.Where(item => item.MealSlot == "lunch").Select(item => item.DishId).Should().BeEquivalentTo(new[] { 1, 5 });
+    }
+
+    // A trip made shorter this turn drops the dishes of the days it no longer has instead of keeping them outside the scope ("lập lịch 1 ngày ở Sơn Tây"
+    // over a 3-day plan), so the draft passes the day-number check.
+    [Fact]
+    public void Build_ShorterTripOverSource_DropsTheDaysItNoLongerHas()
+    {
+        // STEP-01: Prepare a 3-day source and a state cut to one day.
+        var context = AgentTestData.Context(AgentTestData.Snapshot(AgentTestData.Item(1, "d1", 1), AgentTestData.Item(2, "d2", 2), AgentTestData.Item(3, "d3", 3)));
+        context.State = context.State with { NumDays = 1 };
+
+        // STEP-02: Build the one-day draft.
+        var result = new AgentProposalBuilder().Build(context, new AgentOutput { Action = "create_proposal", Reply = "Sơn Tây",
+            Scope = new(1), Items = [AgentTestData.Item(4, "new", 1)] });
+        // A whole-trip draft that still carries dishes for the dropped days keeps only the days the trip has.
+        var whole = new AgentProposalBuilder().Build(context, new AgentOutput { Action = "create_proposal", Reply = "Sơn Tây",
+            Items = [AgentTestData.Item(5, "n1", 1), AgentTestData.Item(6, "n2", 2), AgentTestData.Item(7, "n3", 3)] });
+
+        // STEP-03: Assert only day 1 is left, with the new dish.
+        result.Items.Should().ContainSingle().Which.Should().Match<AgentItem>(item => item.DayNumber == 1 && item.DishId == 4);
+        whole.Items.Should().ContainSingle().Which.Should().Match<AgentItem>(item => item.DayNumber == 1 && item.DishId == 5);
     }
 
     // TEST-05: A complete selection over a source roadmap merges into its scope, keeps items outside the scope and retains stable item keys.
@@ -429,8 +450,8 @@ public sealed class AgentProposalBuilderTests
         AgentProposalBuilder.Assemble(context).Should().BeNull();
     }
 
-    // TEST-23: A long plan reaches the model cut to the days the read step said the message is about, never to days or dish names a regex found in the
-    // message (2026-12-04 audit); a scope with no day and no reading keep no day. This keeps each call on a long plan affordable.
+    // TEST-23: A long plan reaches the model cut to the days the read step said the message is about, never to days or dish names read from the
+    // message's words; a scope with no day and no reading keep no day. This keeps each call on a long plan affordable.
     /// <summary>Resending hundreds of items on every call would cost more than the edit itself and exceed the context limit.</summary>
     [Fact]
     public void PromptSource_LongPlan_KeepsOnlyTheDaysTheReadStepNamed()
@@ -467,7 +488,7 @@ public sealed class AgentProposalBuilderTests
     }
 
     // TEST-25: Over a source, a full-scope selection that also changes a meal outside editMeals keeps that meal from the source and records it;
-    // with no editMeals, or an edit staying inside them, nothing is put back (conversation 214).
+    // with no editMeals, or an edit staying inside them, nothing is put back.
     /// <summary>The model reads which meals to change; the backend makes sure no other meal of a saved plan is touched, without rejecting the turn.</summary>
     [Theory]
     [InlineData("stray")]
@@ -495,7 +516,7 @@ public sealed class AgentProposalBuilderTests
     }
 
     // TEST-26: Candidates fetched per named meal (alternative slot scopes) allow a full-scope output whose editMeals stay inside them, and changes sent
-    // under create_proposal with no items are applied as a patch (conversation 236).
+    // under create_proposal with no items are applied as a patch.
     /// <summary>Keeps a correct per-meal edit from failing on its action label or on a scope wider than the candidate search.</summary>
     [Theory]
     [InlineData("create_proposal")]
@@ -517,7 +538,7 @@ public sealed class AgentProposalBuilderTests
         result.Items.Single(item => item.ItemKey == "l2").DishId.Should().Be(9);
     }
 
-    // TEST-27: A draft that copies another day's dishes onto a meal the backend arranged gets the arranged dish back on that meal (conversation 194: day 3 repeated day 1).
+    // TEST-27: A draft that copies another day's dishes onto a meal the backend arranged gets the arranged dish back on that meal.
     // The row keeps its key; a meal the draft left empty gets its arranged dish; a meal already holding it and rows of other days stay as they are.
     /// <summary>Day 3 breakfast is put back to its arranged dish, dinner is added, lunch and day 1 are untouched.</summary>
     [Fact]
@@ -563,7 +584,7 @@ public sealed class AgentProposalBuilderTests
         items.Should().Equal(output.Items);
     }
 
-    // TEST-29: When the model asks for the same ranking again instead of drafting (conversation 194), the backend drafts the plan from its own arrangement:
+    // TEST-29: When the model asks for the same ranking again instead of drafting, the backend drafts the plan from its own arrangement:
     // one arranged dish per meal of every day; no draft when a meal has none or a meal was left empty for distance.
     /// <summary>A full arrangement gives six rows; a missing meal or a far meal gives null.</summary>
     [Fact]
@@ -621,7 +642,7 @@ public sealed class AgentProposalBuilderTests
     }
 
     // TEST-31: Over a long plan the backend assembles the whole trip after a full ranking only when the read step named no day or meal (context.ReadScopes)
-    // and no day moved; the message's words were read by a regex here before (2026-12-04 audit).
+    // and no day moved; the message's words are not read here.
     /// <summary>Whole trip without read scopes, not with one; a short trip never.</summary>
     [Fact]
     public void AssemblesWholeTrip_FollowsTheReadScopes()
@@ -644,8 +665,8 @@ public sealed class AgentProposalBuilderTests
         AgentProposalBuilder.AssemblesWholeTrip(context).Should().BeFalse();
     }
 
-    // TEST-32: The plan the model reads never carries the grants, which only the backend reads; a long conversation's 21 grants, each with a copy of the
-    // trip state, pushed the context past its limit and every message failed with 503 (conversation 195). The stored plan keeps them.
+    // TEST-32: The plan the model reads never carries the grants, which only the backend reads; each holds a copy of the trip state and a long
+    // conversation's grants would push the context past its limit. The stored plan keeps them.
     /// <summary>ForPrompt drops the grants of the plan and of the long-plan cut, and leaves the source untouched.</summary>
     [Fact]
     public void ForPrompt_DropsTheGrants()
@@ -660,8 +681,8 @@ public sealed class AgentProposalBuilderTests
         AgentProposalBuilder.ForPrompt(AgentTestData.Context()).Should().BeNull();
     }
 
-    // TEST-33: A stored proposal keeps, per item, only the grant confirm will match, without the suggestion lists in its state; conversation 195's
-    // proposal had 21 grants and 271,295 characters, 88% of it offeredLists and offeredDishes copied into each grant.
+    // TEST-33: A stored proposal keeps, per item, only the grant confirm will match, without the suggestion lists in its state, so a proposal does not
+    // grow with a copy of offeredLists and offeredDishes in every grant.
     /// <summary>StoredGrants keeps the grant of each item's ranking, drops the rest and the suggestion lists, and the plan still confirms.</summary>
     [Fact]
     public async Task StoredGrants_KeepsEachItemsGrantWithoutSuggestionLists_AndThePlanStillConfirms()

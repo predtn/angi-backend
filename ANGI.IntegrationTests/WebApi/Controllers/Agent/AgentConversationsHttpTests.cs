@@ -49,7 +49,7 @@ public sealed class AgentConversationsHttpTests(PostgresApiFactory factory) : IC
     private static long _nextClientMessageId;
 
     // TEST-01: A trip prompt with an unscoped taste gets the model's question and no ranking, with no target saved; covers 3-day sour and 5-day spicy prompts.
-    /// <summary>Replays conversation 10 prompts through HTTP and persists the question before any planning call.</summary>
+    /// <summary>Sends the prompts through HTTP and checks the question is persisted before any planning call.</summary>
     [PostgresEndToEndFact]
     public async Task UnscopedTaste_Conversation10PromptsAskBeforePlanning()
     {
@@ -341,7 +341,7 @@ public sealed class AgentConversationsHttpTests(PostgresApiFactory factory) : IC
 
         updated.Proposal.Should().NotBeNull();
         updated.Proposal!.Version.Should().Be(first.Proposal.Version + 1);
-        // Only day 1 has a taste (the sweet said for it), so only day 1 is ranked by reco; days 2 and 3 have none and take the most liked dishes (user decision 2026-12-04).
+        // Only day 1 has a taste (the sweet said for it), so only day 1 is ranked by reco; days 2 and 3 have none and take the most liked dishes.
         updated.Proposal.Snapshot.Items.Should().HaveCount(9).And.OnlyContain(item => (item.RequestId != null) == (item.DayNumber == 1));
         // STEP-07: Assert updated.Proposal.Snapshot.Items.Select(filtered) only holds items matching the condition and updated.Proposal.Validation.Errors is empty.
         updated.Proposal.Snapshot.Items.Select(item => item.ItemKey).Should().OnlyContain(key => key.StartsWith("old-"));
@@ -743,7 +743,7 @@ public sealed class AgentConversationsHttpTests(PostgresApiFactory factory) : IC
     }
 
     // TEST-20: A hallucinated dish ID never reaches the draft: after one repair the meal keeps its dish from the current plan and nothing is saved; a provider failure keeps the current proposal.
-    /// <summary>Verifies the chat turn keeps an unknown dish out of the draft (user decision 2026-11-12), and an availability failure stores nothing.</summary>
+    /// <summary>Verifies the chat turn keeps an unknown dish out of the draft, and an availability failure stores nothing.</summary>
     [PostgresEndToEndFact]
     public async Task InvalidOutputAndProviderFailure_NeverReachRoadmap()
     {
@@ -1310,7 +1310,7 @@ public sealed class AgentConversationsHttpTests(PostgresApiFactory factory) : IC
         reset.Proposal.Should().BeNull();
         var restored = await GetAsync(client, conversation.ConversationId);
         // STEP-05: Assert restored.State.Province is "Ho Chi Minh City", restored.State.HistoryStartSequence is greater than 0,
-        // and the chat still shows the pre-reset messages (conversation 232 lost every message after a reset).
+        // and the chat still shows the pre-reset messages.
         restored.State.Province.Should().Be("Ho Chi Minh City"); restored.State.HistoryStartSequence.Should().BeGreaterThan(0);
         restored.Messages.Should().Contain(message => message.Content == "Original old planning text");
         // STEP-06: Assert context.Roadmap is not null, context.Source is not null, context.History holds no matching item and SendChatAsync succeeds.
@@ -1412,7 +1412,7 @@ public sealed class AgentConversationsHttpTests(PostgresApiFactory factory) : IC
         (await factory.ExecuteDbAsync(db => db.Roadmaps.CountAsync())).Should().Be(0);
     }
 
-    // TEST-44: A preview over the trip budget, shown by the chat despite that rule, is saved when the user asks, instead of failing with 409 (conversation 223).
+    // TEST-44: A preview over the trip budget, shown by the chat despite that rule, is saved when the user asks, instead of failing with 409.
     /// <summary>Checks over HTTP and PostgreSQL that plan rules such as the budget no longer block the roadmap writer, while integrity checks still do.</summary>
     [PostgresEndToEndFact]
     public async Task ChatOnly_OverBudgetPreview_IsSavedOnRequest()
@@ -2075,7 +2075,7 @@ public sealed class AgentConversationsHttpTests(PostgresApiFactory factory) : IC
         (await factory.ExecuteDbAsync(db => db.Roadmaps.CountAsync())).Should().Be(1);
     }
 
-    // TEST-61: A save wish over an undated preview saves it at once without a start date (user decision 2026-12-02: no date question; the date is set later on the roadmap).
+    // TEST-61: A save wish over an undated preview saves it at once without a start date (no date question; the date is set later on the roadmap).
     /// <summary>Verifies through HTTP and PostgreSQL that a chat save over an undated plan writes the roadmap with no start date and shows the model's reply.</summary>
     [PostgresEndToEndFact]
     public async Task ChatOnly_SaveWithoutDate_SavesAtOnceWithoutADate()
@@ -2197,7 +2197,7 @@ public sealed class AgentConversationsHttpTests(PostgresApiFactory factory) : IC
     }
 
     // TEST-65: A long conversation comes back whole after a reload while the model still sees its bounded window, and tool rows count against neither.
-    /// <summary>Replays the shape of conversation 158, where tool rows filled the window and a reload showed 12 of 50 messages.</summary>
+    /// <summary>Tool rows that fill the window must not hide messages after a reload.</summary>
     [PostgresEndToEndFact]
     public async Task ChatOnly_LongConversation_ReloadRestoresEveryMessage()
     {

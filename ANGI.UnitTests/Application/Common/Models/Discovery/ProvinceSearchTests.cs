@@ -43,7 +43,7 @@ public sealed class ProvinceSearchTests
     }
 
     // TEST-04: The full and the short spelling name one province; a different province or a missing value never matches.
-    /// <summary>Keeps get_recommendation from rejecting "Thành phố Hà Nội" for a trip stored as "Hà Nội" (conversation 552).</summary>
+    /// <summary>Keeps get_recommendation from rejecting "Thành phố Hà Nội" for a trip stored as "Hà Nội".</summary>
     [Theory]
     [InlineData("Thành phố Hà Nội", "Hà Nội", true)]
     [InlineData("hà nội", " Thành phố Hà Nội ", true)]

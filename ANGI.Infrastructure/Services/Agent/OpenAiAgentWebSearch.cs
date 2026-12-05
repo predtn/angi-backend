@@ -15,12 +15,11 @@ namespace ANGI.Infrastructure.Services.Agent;
 /// max_tool_calls <see cref="AgentLimits.WebSearchMaxToolCalls"/> (the provider may report a few more web_search_call items), at most
 /// <see cref="AgentWebRequest.MaxDays"/> days of three meals for a schedule or <see cref="AgentWebRequest.MaxPlaces"/> places otherwise, a timeout of <see cref="AgentLimits.WebSearchSeconds"/> seconds (a cap, not the usual length), and
 /// <see cref="AgentLimits.WebSearchesPerDay"/> searches per user per day, counted in memory, so a backend restart resets the count.
-/// Measured 2026-12-01 on gpt-6-luna: one unbounded trial took 65 s with 9 searches, most of them chasing prices, so prices are never asked;
-/// with these caps (five places, before the schedule form) three searches took 9, 12 and 24 s with 2–4 reported searches and 20–24k input tokens each.
+/// Prices are never asked: an unbounded search spends most of its calls chasing them, and the caps keep time and cost bounded.
 /// Whether the message asks for a schedule is the provider model's reading; the backend only enforces the caps and writes the day and meal headings.
 /// A call that comes back with nothing to read (no final message, or a provider error 429/5xx) is sent once more when at least
-/// <see cref="RetryMinSecondsLeft"/> seconds of the timeout are left (user decision 2026-12-03): on 2026-12-03 one call in 18 ended with 25 search calls
-/// started and none finished and no message, and the same request worked the other times. Both calls count as one of the user's daily searches.
+/// <see cref="RetryMinSecondsLeft"/> seconds of the timeout are left, since such a call can end with searches started and none finished while the same
+/// request works the next time. Both calls count as one of the user's daily searches.
 /// </summary>
 public sealed class OpenAiAgentWebSearch(HttpClient http, IOptions<AiSettings> settings, IMemoryCache cache, AgentLimits limits) : IAgentWebSearch
 {

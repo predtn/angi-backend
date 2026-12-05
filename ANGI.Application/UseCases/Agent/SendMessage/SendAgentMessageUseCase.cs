@@ -169,8 +169,8 @@ public sealed class SendAgentMessageUseCase(IValidator<SendAgentMessageRequestDt
                 context.TurnId = message.TurnId;
                 context.AttemptId = attemptId;
                 // One bounded web search may answer this turn: asked by the composer web switch, or by the read step when the user asks to search the web
-                // in words. A web turn answers with the web result alone, without an ANGI plan or suggestion (user decision 2026-12-03: the user asked for the
-                // web, and the extra planning cost model calls). Its places are reference only.
+                // in words. A web turn answers with the web result alone, without an ANGI plan or suggestion: the user asked for the web, and extra planning
+                // would cost model calls. Its places are reference only.
                 if (web is not null)
                 {
                     var known = context.State;

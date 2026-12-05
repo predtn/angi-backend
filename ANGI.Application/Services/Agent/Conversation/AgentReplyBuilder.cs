@@ -69,7 +69,7 @@ public static class AgentReplyBuilder
         // STEP-08: When TasteScopes() exists, call notes.Add.
         // Nêu rõ mức và phạm vi đã áp dụng để người dùng thấy ngay nếu hệ thống hiểu sai ngày/bữa.
         if (TasteScopes(snapshot.State) is { } tastes) notes.Add($"Mình ưu tiên khẩu vị {tastes}, {TasteNote}.");
-        // Không còn ghi chú "Theo yêu cầu của bạn: … ở … ngày …": món nằm ngay trong lịch, và một lịch dựng từ danh sách món đã gợi ý thành chín dòng lặp lại (user decision 2026-11-12).
+        // Không còn ghi chú "Theo yêu cầu của bạn: … ở … ngày …": món nằm ngay trong lịch, và một lịch dựng từ danh sách món đã gợi ý thành chín dòng lặp lại.
         // STEP-09: When Where(filtered).GroupBy(filtered).Any matches the filter, call notes.Add.
         // Lặp còn lại sau khi backend đã thay các món lặp tránh được; món người dùng gọi tên không tính.
         if (snapshot.Items.Where(item => AgentScopedPlanning.Request(snapshot.State, item.DayNumber, item.MealSlot) is { DishName: null, RestaurantName: null })
@@ -149,7 +149,7 @@ public static class AgentReplyBuilder
         // STEP-03: Return null early when nothing is kept and nothing removed, or there was no plan before.
         if (snapshot.Items.Length == changed.Length && removed.Length == 0 || sourceItems.Length == 0) return null;
         // STEP-04: Prepare parts from the changed and removed items.
-        // A dish put next to a meal's kept dish reads "X vào bữa tối ngày 1", not "bữa tối ngày 1 sang X", which says the old dish was replaced (conversation 556).
+        // A dish put next to a meal's kept dish reads "X vào bữa tối ngày 1", not "bữa tối ngày 1 sang X", which says the old dish was replaced.
         var parts = changed.Take(MaxNamedChanges).Select(item => Added(item, sourceItems, removed)
             ? $"{Safe(item.DishName)} vào {Meal(item.MealSlot)} ngày {item.DayNumber}"
             : $"{Meal(item.MealSlot)} ngày {item.DayNumber} sang {Safe(item.DishName)}").ToList();

@@ -96,7 +96,7 @@ public sealed class OpenAiAgentWebSearchTests
     }
 
     // TEST-04: A schedule line is the dish, the place and the first two address parts, without plus code, postal code, country or the provider's reason
-    // (conversation 191: full addresses and reasons made a three-day schedule hard to read).
+    //
     /// <summary>A schedule line is short: dish, place and two address parts.</summary>
     [Fact]
     public void Block_ScheduleLine_IsShort()
@@ -155,8 +155,8 @@ public sealed class OpenAiAgentWebSearchTests
         new AgentLimits { WebSearchesPerDay = perDay });
 
     // TEST-07: An answer without a final message is sent once more; when the second has none either the search is failed, and the trace keeps what the
-    // provider said about it: status, incomplete reason, each call by action and status, reasoning tokens (replay c192-1203d-x2: 25 calls and no message,
-    // with nothing in the logs to say why). The usage of both calls is reported.
+    // provider said about it, so the logs can say why: status, incomplete reason, each call by action and status, reasoning tokens.
+    // The usage of both calls is reported.
     /// <summary>An answer without a message is retried once, then failed with the provider's trace and both usages.</summary>
     [Fact]
     public async Task SearchAsync_NoMessage_IsSentOnceMoreThenFailedWithTheProviderTrace()

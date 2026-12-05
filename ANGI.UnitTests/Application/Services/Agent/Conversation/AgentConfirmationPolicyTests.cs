@@ -98,7 +98,7 @@ public sealed class AgentConfirmationPolicyTests
         .Select(day => (day.GetProperty("date").GetString()!, day.GetProperty("weekday").GetString()!, day.GetProperty("week").GetString()!)).ToArray();
 
     // TEST-05: From a Monday the calendar runs to the Sunday of next week, and next Saturday is the one marked "tuần sau".
-    /// <summary>Fixes "thứ 7 tuần sau" said on Monday 2026-11-09 being saved as 2026-11-14 (Round 2, AG-48).</summary>
+    /// <summary>"thứ 7 tuần sau" said on Monday 2026-11-09 is 2026-11-21, not 2026-11-14.</summary>
     [Fact]
     public void Calendar_FromMonday_MarksNextWeek()
     {
@@ -232,7 +232,7 @@ public sealed class AgentConfirmationPolicyTests
         AgentConfirmationPolicy.PlanMatchesTrip(state, proposal).Should().Be(expected);
     }
 
-    // TEST-13: A save wish commits at once with or without a start date (user decision 2026-12-02: no date question before saving); covers both.
+    // TEST-13: A save wish commits at once with or without a start date (no date question before saving); covers both.
     /// <summary>An undated plan is saved without a date, which can be set later on the roadmap.</summary>
     [Theory]
     [InlineData(true)]

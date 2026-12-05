@@ -217,7 +217,7 @@ public static class AgentScopedPlanning
         var wanted = Words(requested);
         if (wanted.Trim().Length == 0) return false;
         // A short word with its accents ("gà", "bò", "cá") is a kind of dish the user means, matched as a whole word: "thêm món gà" was refused as too broad and
-        // sent the user a list of unfiltered catalog dishes to pick from (conversation 15). Without accents a short word is too loose ("ca" is in "cà phê").
+        // sent the user a list of unfiltered catalog dishes to pick from. Without accents a short word is too loose ("ca" is in "cà phê").
         if (Words(dishName).Contains(wanted, StringComparison.Ordinal)) return true;
         if (wanted.Trim().Length < 3) return false;
         return ignoreAccents && Words(WithoutAccents(dishName)).Contains(Words(WithoutAccents(requested)), StringComparison.Ordinal);

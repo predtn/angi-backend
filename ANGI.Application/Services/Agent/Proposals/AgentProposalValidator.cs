@@ -16,7 +16,7 @@ public sealed class AgentProposalValidator(IDishRepository dishes, ITagRepositor
     public const string StructureInvalid = "Cấu trúc lịch không hợp lệ hoặc vượt giới hạn.";
 
     /// <summary>
-    /// Names each broken part of a plan's shape for the model to fix (conversation 593 sent ten meals as day 0): items on a day outside 1..numDays,
+    /// Names each broken part of a plan's shape for the model to fix: items on a day outside 1..numDays,
     /// an unknown meal, a repeated item key or two items on the same day, meal and position.
     /// </summary>
     public static string[] StructureProblems(AgentSnapshot snapshot)
@@ -36,8 +36,8 @@ public sealed class AgentProposalValidator(IDishRepository dishes, ITagRepositor
     }
 
     // The parts of this validator's own messages that mean a dish was made up rather than chosen badly: not in the catalog, not issued by a tool for that
-    // day, meal and condition, or outside the trip's province or area. Budget, repeats and meal fit are soft and stay warnings (user decision 2026-11-12).
-    // A restaurant closed at that meal counts too (user decision 2026-11-16): candidates are filtered by business hours, so such a dish was never issued
+    // day, meal and condition, or outside the trip's province or area. Budget, repeats and meal fit are soft and stay warnings.
+    // A restaurant closed at that meal counts too: candidates are filtered by business hours, so such a dish was never issued
     // for that position, and one kept from the saved plan is swapped for a dish issued for its meal when the turn has one.
     private static readonly string[] FabricationMarkers = ["không còn khả dụng.", "cần nguồn ứng viên mới đúng phạm vi", "không đáp ứng ràng buộc chuyến đi.",
         "được lấy theo khẩu vị khác", "không còn đáp ứng điều kiện lúc lấy ứng viên", ClosedMarker];
@@ -187,8 +187,8 @@ public sealed class AgentProposalValidator(IDishRepository dishes, ITagRepositor
             if (item.SourceItemId.HasValue && (!unchanged || item.SourceItemId != kept?.SourceItemId)) errors.Add("Không được gắn ID item nguồn cho món khác.");
             var tagSet = dish.DishTags.Select(x => x.TagId).ToHashSet();
             var requested = AgentScopedPlanning.Request(state, item.DayNumber, item.MealSlot);
-            // A dish kept in a meal that only gained a dish is not what the meal request names: the request names the added dish ("thêm buffet vào ngày 2",
-            // conversation 13 showed "Món 956 không đáp ứng…" on the card for the lunch that was kept).
+            // A dish kept in a meal that only gained a dish is not what the meal request names: the request names the added dish ("thêm buffet vào ngày 2"),
+            // so the kept dish is not reported as failing it.
             var keptBesideAdded = unchanged && OnlyGained(snapshot, original, item);
             // A dish edit_plan put on this meal was found for that op, not for the meal's earlier request; it sits next to the dish that request named.
             var placedHere = placed?.Any(put => put.DayNumber == item.DayNumber && put.MealSlot == item.MealSlot && put.DishId == item.DishId) == true;
@@ -217,8 +217,8 @@ public sealed class AgentProposalValidator(IDishRepository dishes, ITagRepositor
                     AgentScopedPlanning.MealArea(applied, item.DayNumber, item.MealSlot) is { } issued && !issued.Contains(dish.Restaurant.Latitude, dish.Restaurant.Longitude))
                     errors.Add($"Món {item.DishId} không còn đáp ứng điều kiện lúc lấy ứng viên.");
             }
-            // A dish the user put on this meal goes there even when its tags list another meal (user decision 2026-11-11): only dishes the backend picked are
-            // checked, so "iced tea vào bữa sáng" no longer shows "không phù hợp bữa đã chọn" on the card (conversation 16). A dish edit_plan put where the user said is theirs too.
+            // A dish the user put on this meal goes there even when its tags list another meal: only dishes the backend picked are
+            // checked, so "iced tea vào bữa sáng" no longer shows "không phù hợp bữa đã chọn" on the card. A dish edit_plan put where the user said is theirs too.
             var asked = requested.DishId == item.DishId || requested.DishName is not null && AgentScopedPlanning.FitsName(requested.DishName, dish.Name) ||
                 placedHere;
             if (!asked && !FitsMeal(dish, item.MealSlot)) errors.Add($"Món {item.DishId} không phù hợp bữa đã chọn.");
