@@ -170,7 +170,7 @@ public sealed class AgentToolExecutor(IDishRepository dishes, ITagRepository tag
 
     /// <summary>
     /// Builds the one tool call a starter button means, with every argument fixed by the backend, so the model never guesses the intent:
-    /// plan_trip = the whole trip with breakfast, lunch and dinner; suggest_lunch = lunch dishes within the per-meal budget;
+    /// plan_trip = the whole trip with breakfast, lunch and dinner; suggest_lunch = lunch dishes within the per-meal budget, uncapped when none is known;
     /// suggest_specialty has no fixed call (null): it runs as chat, on the same specialties path as typed text. Null too when the trip lacks what the call
     /// needs; the turn then runs as chat.
     /// </summary>
@@ -187,13 +187,8 @@ public sealed class AgentToolExecutor(IDishRepository dishes, ITagRepository tag
                 if (state.MealSlots.Length == 0) context.State = state with { MealSlots = ["breakfast", "lunch", "dinner"] };
                 return StarterCall("get_recommendation", new AgentRecommendationInput(null, state.Province, "full", null, null, [], [], [], TopK: 30));
             case "suggest_lunch":
-                // "Hợp ngân sách" with no budget known: no tool runs, so the model asks how much one lunch may cost; an open budget suggests freely.
-                // The lunch suggestion is still what the chat is about, so the price the user answers suggests lunch again rather than planning.
-                if (StarterMealBudget(state) is null && !state.BudgetUnrestricted)
-                {
-                    context.State = state with { LastSuggestion = new AgentLastSuggestion("lunch", [], [], Count: StarterSuggestionCount, BudgetShare: true) };
-                    return null;
-                }
+                // Lunch dishes within the budget per meal when one is known; with no budget the button reads "Gợi ý bữa trưa ngon" and suggests with no price
+                // cap, because asking for a price first would cost the user a turn.
                 return StarterCall("suggest_dish", new AgentSuggestionInput(state.Province, "lunch", [], [], StarterMealBudget(state), StarterSuggestionCount, [], null, BudgetShare: true));
             case "suggest_specialty":
                 // Runs as chat, as if the user typed the label: the model names the place's specialties and the backend finds them, with the same path and the

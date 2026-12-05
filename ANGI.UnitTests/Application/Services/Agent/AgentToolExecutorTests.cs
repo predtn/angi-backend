@@ -2914,10 +2914,10 @@ public sealed class AgentToolExecutorTests
         result.GetProperty("hasPlan").GetBoolean().Should().Be(hasPlan);
     }
 
-    // TEST-100: "Bữa trưa hợp ngân sách" with no budget asks first; an open budget suggests with no cap.
-    /// <summary>suggest_lunch runs no tool while the budget is unknown, and runs uncapped once the user left it open.</summary>
+    // TEST-100: The lunch button suggests at once with no price cap whether the budget is unknown or left open, so it never costs the user a turn.
+    /// <summary>suggest_lunch runs suggest_dish uncapped both when no budget is known and when the user left it open.</summary>
     [Fact]
-    public async Task StarterCallAsync_LunchWithoutBudget_AsksFirst_OpenBudgetSuggestsFreely()
+    public async Task StarterCallAsync_LunchWithoutBudget_SuggestsWithoutCap()
     {
         // STEP-01: Prepare fixture, tools and context.
         var fixture = AgentTestData.Validator();
@@ -2931,12 +2931,13 @@ public sealed class AgentToolExecutorTests
         context.State = context.State with { BudgetUnrestricted = true };
         var open = await tools.StarterCallAsync(context, CancellationToken.None);
 
-        // STEP-03: Assert unknown, context.State.LastSuggestion and open!.Name.
-        unknown.Should().BeNull();
-        // The lunch suggestion stays the topic, so the price the user answers suggests lunch again.
-        context.State.LastSuggestion.Should().Match<AgentLastSuggestion>(x => x.MealSlot == "lunch" && x.BudgetShare);
-        open!.Name.Should().Be("suggest_dish");
-        open.Arguments.GetProperty("maxPrice").ValueKind.Should().Be(JsonValueKind.Null);
+        // STEP-03: Assert both calls are suggest_dish for lunch with no maxPrice.
+        foreach (var call in new[] { unknown, open })
+        {
+            call!.Name.Should().Be("suggest_dish");
+            call.Arguments.GetProperty("mealSlot").GetString().Should().Be("lunch");
+            call.Arguments.GetProperty("maxPrice").ValueKind.Should().Be(JsonValueKind.Null);
+        }
     }
 
     // TEST-101: "Tôi muốn phở khô" matches dish names, ignores the category the model guessed, and still skips a dish shown before unless no other matches.
