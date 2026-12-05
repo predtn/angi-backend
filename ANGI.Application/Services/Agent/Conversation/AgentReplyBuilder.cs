@@ -25,6 +25,7 @@ public static class AgentReplyBuilder
     public const string RatingFallbackNote = "Một số món được xếp theo điểm đánh giá, chưa theo khẩu vị của bạn.";
     public const string TasteNote = "nhưng chưa thể bảo đảm từng món đúng mức vị đó";
     public const string NoBudgetNote = "Lịch này chưa áp ngân sách. Khi chốt được mức nào, bạn nhắn mình để lập lại nhé.";
+    // Không hiện cho người dùng: SaveTurnAsync luôn hiện câu model viết. Câu này chỉ đánh dấu quyết định "không lưu vì chưa có lịch sẵn sàng".
     public const string NothingToSave = "Hiện chưa có lịch nào để lưu. Bạn cho mình biết muốn ăn ở đâu, mấy ngày để mình lập lịch nhé.";
     public const string AnswerUnavailable = "Mình chưa trả lời cụ thể được câu này. Bạn nhắn ‘xem lịch’ để xem lại, hoặc cho mình biết muốn đổi ngày, bữa hay món nào nhé.";
     public static readonly string[] Clarifications = ["trip_details", "place_scope", "preferences", "taste_scope", "taste_intensity", "edit_scope",

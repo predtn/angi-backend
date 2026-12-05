@@ -86,6 +86,9 @@ public static class AgentConfirmationPolicy
 
     public const string StageDate = "date";
     public const string StageConfirm = "confirm";
+    // Câu cố định của backend — chặn model nói sai sự thật, chỉ hiện ở một chỗ (AgentOrchestrator, khi model đọc ra "để sau" mà không có câu hỏi lưu nào đang
+    // chờ): chưa có gì được lưu nhưng model có lúc vẫn viết như thể đã lưu (thử nghiệm 2026-11-19). Trong AnswerSave, câu trả lời của quyết định này không được
+    // hiện: SaveTurnAsync luôn hiện câu model viết.
     public const string NotSaved = "Mình chưa lưu nhé. Ưng rồi thì cứ bảo mình chốt.";
 
     /// <summary>Carries out what the model read in a reply to the open save question; the question's proposal version was checked before the model was asked.</summary>
