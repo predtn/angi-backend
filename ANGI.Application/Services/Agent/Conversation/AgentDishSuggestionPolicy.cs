@@ -10,6 +10,8 @@ namespace ANGI.Application.Services.Agent.Conversation;
 /// <summary>Holds the facts of a dish idea, which needs no trip: the model words the reply around slots the backend fills, and a missing reply shows the fixed one.</summary>
 public static class AgentDishSuggestionPolicy
 {
+    // Câu cố định của backend — fallback khi model lỗi: chỉ hiện khi không tìm được món nào và model không trả được câu dùng được; bình thường model đọc
+    // kết quả tìm kiếm rỗng trong tool result và tự viết câu.
     public const string NothingFound = "Mình chưa tìm thấy món nào phù hợp trên ANGI. Bạn thử bỏ bớt điều kiện hoặc chọn nơi khác nhé.";
     // A list asked for with no number shows 10 dishes; a stated number is followed up to this cap.
     public const int MaxCount = 20;

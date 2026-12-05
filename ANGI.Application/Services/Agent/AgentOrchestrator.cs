@@ -273,8 +273,9 @@ public sealed class AgentOrchestrator(IAgentLlmService llm, AgentToolExecutor to
                     schemaRepaired = repaired = sameRead = true;
                     continue;
                 }
-                // Mọi câu người dùng thấy đều do model viết, backend không có câu thay thế. Câu rỗng (hội thoại 239: "chốt lịch này" lưu xong mà không có chữ nào)
-                // được gửi lại cho model sửa một lần; vẫn rỗng thì báo lỗi có kiểm soát thay vì hiện tin nhắn trống.
+                // Câu trả lời bình thường do model viết; backend không tự viết câu thay cho một câu rỗng. Câu rỗng (hội thoại 239: "chốt lịch này" lưu xong mà
+                // không có chữ nào) được gửi lại cho model sửa một lần; vẫn rỗng thì báo lỗi có kiểm soát thay vì hiện tin nhắn trống.
+                // Mỗi câu cố định của backend có ghi lý do ngay tại chỗ khai báo (tìm "Câu cố định của backend").
                 if (string.IsNullOrWhiteSpace(output.Reply) && output.Action != "use_tool" && !assembled)
                 {
                     telemetry.Record("empty_reply", context.ConversationId, context.TurnId, context.AttemptId, new { output.Action, emptyRepaired });
@@ -830,9 +831,13 @@ public sealed class AgentOrchestrator(IAgentLlmService llm, AgentToolExecutor to
         context.IntakeComplete = context.State.PlanningIntake == AgentIntakePolicy.Preferences;
     }
 
-    /// <summary>Same wording as the new-plan template in the system prompt; slots are filled after validation.</summary>
     /// <summary>The words of a plan the backend drafted over an existing plan from its own arrangement; the backend fills the total.</summary>
+    // Câu cố định của backend — fallback khi model đi sai: model gọi lại đúng lần xếp hạng vừa chạy thay vì lập lịch từ kết quả đó (hội thoại 194).
+    // Backend lập lịch từ kết quả đã có nên lượt này không còn câu nào của model; lịch vẫn được kiểm tra như mọi bản nháp khác.
     internal const string ArrangedUpdateReply = "Mình làm lại lịch nhé, tổng giờ khoảng {total}. Bạn xem lại, ổn thì mình chốt luôn nhé.";
+    /// <summary>Same wording as the new-plan template in the system prompt; slots are filled after validation.</summary>
+    // Câu cố định của backend — theo thiết kế, không phải do lỗi: lịch dài bắt model viết hàng trăm món, vượt giới hạn một lần trả lời, nên backend tự ghép
+    // lịch và không gọi model thêm (tiết kiệm chi phí). Câu này giống hệt mẫu câu lịch mới trong system prompt; con số do backend điền sau khi kiểm tra.
     internal const string LongTripReply = "Lịch {numDays} ngày ở {place} xong rồi nè, tổng khoảng {total}. Bạn xem thử, ưng thì bảo mình chốt nhé!";
 
     /// <summary>Reply slots only a draft fills; a dish suggestion has none of them.</summary>
@@ -844,11 +849,14 @@ public sealed class AgentOrchestrator(IAgentLlmService llm, AgentToolExecutor to
     /// <summary>The action of a turn that left an open save question unanswered; the use case keeps that question for the next turn.</summary>
     public const string SaveUnclear = "save_unclear";
 
-    // Người dùng chỉ thấy câu model viết; backend không có câu thay thế.
+    // Đưa nguyên câu model viết tới người dùng, chỉ sửa xuống dòng; không thay nội dung.
     // A model sometimes escapes its line breaks twice, and the chat then shows "\n" as text (conversation 597): those become real line breaks.
     private static string Raw(string? reply) => (reply ?? "").Replace("\\r\\n", "\n", StringComparison.Ordinal).Replace("\\n", "\n", StringComparison.Ordinal).Trim();
 
     /// <summary>The reply of an edit when the model's own reply names no change; the backend fills {changes} and {total} from the draft.</summary>
+    // Câu cố định của backend — chặn model nói sai sự thật: lịch đã được sửa đúng nhưng câu của model không nêu thay đổi nào ("Ừ, mình hiểu rồi nhé") hoặc
+    // nói lịch chưa khớp (hội thoại 128). Câu của model có ô {changes} thì vẫn dùng câu của model. Câu này cũng dùng khi model xin thêm tool sau một lần sửa
+    // đã xong, để lượt đó không bị biến thành gợi ý món và làm mất phần sửa.
     private const string EditReply = "Mình đã sửa lịch: {changes}. Tổng giờ khoảng {total}; bạn xem lại, ổn thì bảo mình chốt nhé!";
 
     /// <summary>
@@ -902,7 +910,8 @@ public sealed class AgentOrchestrator(IAgentLlmService llm, AgentToolExecutor to
     private async Task<AgentPreparedTurn> SuggestionTurnAsync(AgentContext context, AgentDishSuggestion suggestion, AgentOutput? output, AgentState turnState, CancellationToken ct)
     {
         // STEP-01: Prepare reply, then call telemetry.Record.
-        // Chỉ điền các ô {name1}…; không kiểm câu. Không có câu model (provider lỗi, hết giờ hay hết lượt gọi đúng lúc viết câu, hoặc câu rỗng) thì dùng
+        // Câu cố định của backend — fallback khi model lỗi, và theo thiết kế cho gợi ý theo nhiều bữa (đã có câu nhóm sẵn theo bữa nên không gọi model thêm).
+        // Có câu model thì backend chỉ điền các ô {name1}…; không kiểm câu. Không có câu model (provider lỗi, hết giờ hay hết lượt gọi đúng lúc viết câu, hoặc câu rỗng) thì dùng
         // câu cố định dựng từ cùng các món: trước đây lượt đó chỉ còn danh sách món trơn, hoặc tin nhắn rỗng khi có 0 hay 1 món.
         // A reply written for a plan edit ("Mình thêm {changes} nhé, tổng giờ khoảng {total}", replay c192-1203c-x2: edit_plan was refused and the model
         // suggested a dish instead) has slots only a draft fills, so the fixed reply is shown.
@@ -938,6 +947,8 @@ public sealed class AgentOrchestrator(IAgentLlmService llm, AgentToolExecutor to
     }
 
     /// <summary>Creates a controlled limit/contract error without replacing the last ready proposal.</summary>
+    // Câu cố định của backend — fallback khi model lỗi: chỉ dùng sau khi model đã được yêu cầu sửa mà vẫn trả sai khuôn hoặc câu rỗng, hoặc khi vượt giới hạn
+    // số vòng tool / kích thước context. Đây là thông báo lỗi, không phải câu trả lời thay model.
     // Các nguyên nhân ở đây (hết vòng tool, output sai hợp đồng, context quá lớn) lặp lại nếu gửi lại y nguyên,
     // nên không mời "thử lại"; lỗi provider tạm thời đi qua AgentProviderException với thông báo riêng.
     private static ServiceUnavailableException Unavailable() => new("AGENT_UNAVAILABLE",
