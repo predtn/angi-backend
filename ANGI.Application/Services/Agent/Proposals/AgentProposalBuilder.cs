@@ -22,6 +22,13 @@ public sealed class AgentProposalBuilder
         // STEP-02: Prepare source, original, items through original.ToList and retainedKeys through original.Select(filtered).ToHashSet.
         var source = context.Source;
         var original = source?.Items ?? [];
+        // A trip made shorter this turn ("lập lịch 1 ngày ở Sơn Tây" over a 3-day plan) has no place for the dishes of the days it dropped: kept as dishes
+        // outside the scope, every draft would fail the day-number check. Dishes of those days in the model's own draft are dropped too.
+        if (context.State.NumDays is { } tripDays)
+        {
+            if (original.Any(item => item.DayNumber > tripDays)) original = [.. original.Where(item => item.DayNumber <= tripDays)];
+            if (output.Items?.Any(item => item.DayNumber > tripDays) == true) output = output with { Items = [.. output.Items.Where(item => item.DayNumber <= tripDays)] };
+        }
         var items = original.ToList();
         var retainedKeys = original.Select(item => item.ItemKey).ToHashSet(StringComparer.Ordinal);
         // STEP-03: Reject with PROPOSAL_VERSION_CONFLICT when source exists, output.BaseProposalVersion has a value, context.ProposalVersion has a value and 1 more condition(s).
@@ -31,7 +38,7 @@ public sealed class AgentProposalBuilder
         // STEP-04: When output.Action is "create_proposal", run the branch below.
         if (output.Action == "create_proposal")
         {
-            // STEP-05: With no plan yet, the first draft is the whole trip: a draft of one meal of a three-day trip was shown as "the plan" (conversation 12).
+            // STEP-05: With no plan yet, the first draft is the whole trip, never one meal of a longer trip shown as "the plan".
             // A one-day trip may name its day. The model is sent back to fetch the whole trip, with the dishes the user named in mealRequests.
             if (original.Length == 0 && (output.Scope.MealSlot is not null || output.Scope.DayNumber.HasValue && context.State.NumDays > 1))
                 throw Invalid("Chưa có lịch nào: lịch đầu tiên phải lập cho cả chuyến (scope dayNumber=null, mealSlot=null) với đủ các bữa. Gọi get_recommendation scope=full, " +
@@ -241,8 +248,8 @@ public sealed class AgentProposalBuilder
     private const int MaxPromptItems = 60;
 
     /// <summary>
-    /// The plan as the model reads it: the long-plan cut when there is one, and never the grants, which only the backend reads (conversation 195: 21 grants,
-    /// each with a copy of the trip state, made the context 335,585 characters and every message failed with 503).
+    /// The plan as the model reads it: the long-plan cut when there is one, and never the grants, which only the backend reads; with them, each holding a copy
+    /// of the trip state, the context would grow past what the provider accepts.
     /// </summary>
     public static AgentSnapshot? ForPrompt(AgentContext context) => (context.PromptSource ?? context.Source) is { } source ? source with { Grants = [] } : null;
 
@@ -251,8 +258,8 @@ public sealed class AgentProposalBuilder
     /// fingerprint when it has one), each without the suggestion lists in its state, which neither the fingerprint nor the issued-condition checks read.
     /// </summary>
     /// <remarks>
-    /// Every turn appended its grants to the source's, each with a full copy of the trip state; conversation 195's proposal reached 21 grants and 271,295
-    /// characters, 88% of it offeredLists and offeredDishes. The grants stay: confirm and save need them to prove each dish came from a ranking.
+    /// Every turn appends its grants to the source's, each with a full copy of the trip state, and most of that copy is offeredLists and offeredDishes, so
+    /// keeping all of it makes a proposal grow with every turn. The grants stay: confirm and save need them to prove each dish came from a ranking.
     /// </remarks>
     public static AgentCandidateGrant[] StoredGrants(AgentSnapshot snapshot)
     {
@@ -278,8 +285,8 @@ public sealed class AgentProposalBuilder
 
     /// <summary>
     /// A long plan cut to the days the read step said this message is about (context.ReadScopes), the moved days, the selected dish's day and the focused day;
-    /// null when the whole source fits, so short plans reach the model as before. Before the read step it holds only the selected and focused days: the read
-    /// step finds the day of a dish the user names in sourceDishes. A regex over the message's day numbers and dish names chose the days before (2026-12-04 audit).
+    /// null when the whole source fits, so short plans reach the model whole. Before the read step it holds only the selected and focused days: the read
+    /// step finds the day of a dish the user names in sourceDishes. The message's words are never read here.
     /// </summary>
     public static AgentSnapshot? PromptSource(AgentContext context)
     {
@@ -300,8 +307,7 @@ public sealed class AgentProposalBuilder
         // STEP-01: Return false early when AgentScopedPlanning.IsLongTrip(context.State) does not hold, context.Grants.Count is 0, context.Exchanges.Count is 0 or 1 more condition(s).
         if (!AgentScopedPlanning.IsLongTrip(context.State) || context.Grants.Count == 0 || context.Exchanges.Count == 0 ||
             !context.Exchanges[^1].Calls.Any(call => call.Name == "get_recommendation" && call.Arguments.TryGetProperty("scope", out var scope) && scope.GetString() == "full")) return false;
-        // STEP-02: Return true for a new plan, or over a plan when the read step named no day or meal and no day moved (the message's words were read
-        // here by a regex before, 2026-12-04 audit).
+        // STEP-02: Return true for a new plan, or over a plan when the read step named no day or meal and no day moved (the message's words are not read here).
         return context.Source is not { Items.Length: > 0 } || context.ReadScopes.Length == 0 && !context.ItineraryChanged;
     }
 
@@ -343,7 +349,7 @@ public sealed class AgentProposalBuilder
 
     /// <summary>
     /// Puts back on each meal the backend arranged this turn (context.ArrangedPicks, i.e. suggestedDays) the dish it arranged, when the model's draft holds another one
-    /// there: the model copied day 1's dishes into day 3 (conversation 194). A meal the user named a dish or restaurant for keeps the model's dish; a meal the draft
+    /// there: the model copied day 1's dishes into day 3. A meal the user named a dish or restaurant for keeps the model's dish; a meal the draft
     /// leaves empty gets the arranged dish unless it is a skipped meal; every other row (other days, side dishes) stays. Returns the rows and how many it changed.
     /// </summary>
     public static (AgentItem[] Items, int Changed) AlignToArranged(AgentContext context, AgentOutput output)
@@ -378,8 +384,8 @@ public sealed class AgentProposalBuilder
 
     /// <summary>
     /// The whole plan from this turn's arrangement, one arranged dish per meal of every day; null when a meal of the trip has none, a meal was left empty for
-    /// distance, or the turn edits a narrowed scope. Used when the model asks for the same ranking again instead of drafting (conversation 194: "3 củ, tiêu xả láng"
-    /// fetched a plan within the budget, asked for it again and answered "chưa thể cập nhật").
+    /// distance, or the turn edits a narrowed scope. Used when the model asks for the same ranking again instead of drafting, so the turn still ends with
+    /// the plan it fetched.
     /// </summary>
     public static AgentOutput? FromArranged(AgentContext context)
     {

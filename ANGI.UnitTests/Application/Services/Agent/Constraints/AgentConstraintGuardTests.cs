@@ -162,6 +162,25 @@ public sealed class AgentConstraintGuardTests
         moved.Should().Throw<ANGI.Application.Common.Exceptions.AgentStateChangeRequiredException>().Which.Proposed.WidenedMeals.Should().BeNull();
     }
 
+    // A meal left out goes with its day: a shorter trip drops the skipped meals of the days it no longer has, so they do not come back empty when the trip
+    // grows again.
+    [Fact]
+    public void Accept_ShorterTrip_DropsSkippedMealsOfLaterDays()
+    {
+        // STEP-01: Prepare a 3-day state with dinner of day 2 and breakfast of day 1 left out.
+        var policy = new AgentConstraintGuard();
+        var current = AgentTestData.State() with { NumDays = 3, SkippedMeals = [new(2, "dinner"), new(1, "breakfast")], DistanceSkippedMeals = [new(2, "dinner")] };
+
+        // STEP-02: Shorten the trip to one day and read the staged state.
+        var shorter = () => policy.Accept(current, current with { NumDays = 1 });
+        var proposed = shorter.Should().Throw<ANGI.Application.Common.Exceptions.AgentStateChangeRequiredException>().Which.Proposed;
+
+        // STEP-03: Assert only day 1's skipped meal is kept, and the same days keep theirs.
+        proposed.SkippedMeals.Should().Equal(new AgentScope(1, "breakfast"));
+        proposed.DistanceSkippedMeals.Should().BeNull();
+        policy.Accept(current, current).SkippedMeals.Should().HaveCount(2);
+    }
+
     // TEST-09: The named-area label stays backend-owned, so a model or client cannot turn a GPS or map origin into a named area.
     /// <summary>Verifies only the backend's reading of the user's words can switch on the near-first order.</summary>
     [Fact]
@@ -268,7 +287,7 @@ public sealed class AgentConstraintGuardTests
 
     // TEST-15: A per-day quote copied as the trip budget is multiplied by the days; covers "/ngày", "mỗi ngày" and "1 ngày", an amount already multiplied,
     // a whole-trip quote, a one-day trip, an unchanged budget and a length known only from the current state.
-    /// <summary>Conversation 573 stored "500k/ngày" as 500.000 for a 3-day trip; 570 got 1.500.000 from the same words.</summary>
+    /// <summary>"500k/ngày" for a 3-day trip is 1.500.000, never 500.000.</summary>
     [Theory]
     [InlineData("500k/ngày", 500000, (short)3, 1500000)]
     [InlineData("500k mỗi ngày", 500000, (short)3, 1500000)]
@@ -603,7 +622,7 @@ public sealed class AgentConstraintGuardTests
     }
 
     // TEST-35: A state that leaves the pinned point out keeps it, and only dropOrigin, the model's reading that the message asks to stop using the point,
-    // clears it; no regex reads the message any more (2026-12-04 audit). Accept never stores the one-call signal.
+    // clears it; no regex reads the message. Accept never stores the one-call signal.
     /// <summary>Origin kept without dropOrigin, cleared with it; dropOrigin is not kept.</summary>
     [Fact]
     public void WithoutErased_OriginGoesOnlyWithDropOrigin()
@@ -620,8 +639,8 @@ public sealed class AgentConstraintGuardTests
         new AgentConstraintGuard().Accept(AgentTestData.State(), AgentTestData.State() with { DropOrigin = true }).DropOrigin.Should().BeFalse();
     }
 
-    // TEST-36: A new plan keeps only the tastes whose levelQuote this message states (conversation 194, turn 60: "lập lịch các món mọi người thích nhất"
-    // kept the earlier spicy target, stored without a quote); an override left with no target goes too.
+    // TEST-36: A new plan keeps only the tastes whose levelQuote this message states, so "lập lịch các món mọi người thích nhất" drops an earlier spicy
+    // target stored without a quote; an override left with no target goes too.
     /// <summary>The carried spicy target and override go; the sweet target quoted from this message stays.</summary>
     [Fact]
     public void WithoutCarriedTastes_KeepsOnlyThisMessagesTastes()

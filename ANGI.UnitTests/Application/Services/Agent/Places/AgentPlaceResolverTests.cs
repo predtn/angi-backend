@@ -15,7 +15,7 @@ public sealed class AgentPlaceResolverTests
     private static readonly string[] Provinces = ["Hà Nội"];
 
     // TEST-01: A province named without its administrative prefix is the catalog province ("Hà Nội" is "Thành phố Hà Nội"); a province not in the catalog is not.
-    /// <summary>The replay of conversation 16 answered "ANGI chưa có nhà hàng ở Hà Nội" because the 6-letter short name was over the alias limit.</summary>
+    /// <summary>A short name such as "Hà Nội" is within the alias limit, so it is never answered with "ANGI chưa có nhà hàng ở Hà Nội".</summary>
     [Theory]
     [InlineData("Hà Nội", true)]
     [InlineData("thành phố Hà Nội", true)]
@@ -51,7 +51,7 @@ public sealed class AgentPlaceResolverTests
         search.Verify(x => x.SearchAsync(It.IsAny<string>(), It.IsAny<decimal?>(), It.IsAny<decimal?>(), It.IsAny<CancellationToken>()), Times.Once);
     }
 
-    // TEST-03: "Công viên Yên Sở" (conversation 191): the map has no such park, only parks with other names and the ward "Yên Sở", so the park is located at
+    // TEST-03: "Công viên Yên Sở": the map has no such park, only parks with other names and the ward "Yên Sở", so the park is located at
     // the ward; a business that only borrows the rest of the name ("Yên Sở Plaza") is not taken.
     /// <summary>A park named after its ward is found through the ward.</summary>
     [Theory]
@@ -99,7 +99,7 @@ public sealed class AgentPlaceResolverTests
         trip.Unresolved.Should().Equal("Times City");
     }
 
-    // TEST-05: The only business whose name starts with the user's phrase is that place even with a longer name (conversation 222);
+    // TEST-05: The only business whose name starts with the user's phrase is that place even with a longer name;
     // the same phrase in the middle of a name is still refused.
     /// <summary>"Đại học FPT" is found as "Đại học FPT Hà Nội (Cơ sở Hòa Lạc)", far from the centre but within the largest radius.</summary>
     [Theory]
@@ -240,7 +240,7 @@ public sealed class AgentPlaceResolverTests
         (await Resolver(search.Object).LocateAsync("Cầu Giấy", "Hà Nội", false, Provinces, default))!.Label.Should().Be("Cầu Giấy");
     }
 
-    // TEST-13: A place written with its administrative word ("thị xã Sơn Tây" in conversation 171, "quận Cầu Giấy") is located by its name when the whole
+    // TEST-13: A place written with its administrative word ("thị xã Sơn Tây", "quận Cầu Giấy") is located by its name when the whole
     // phrase finds nothing, as addresses and the map write it.
     /// <summary>A place written with its administrative word is located by its name.</summary>
     [Theory]
@@ -531,7 +531,7 @@ public sealed class AgentPlaceResolverTests
 
     // TEST-28: A new place that is not found drops the earlier one, so the search is the whole province the note promises, not the old place in silence;
     // a point picked by GPS is the user's own and stays.
-    /// <summary>Feedback 2026-11-25: moving to an area with no data kept returning the previous area's dishes.</summary>
+    /// <summary>Moving to an area with no data never returns the previous area's dishes.</summary>
     [Theory]
     [InlineData("pinned", false)]
     [InlineData("gps", true)]
@@ -555,7 +555,7 @@ public sealed class AgentPlaceResolverTests
         AgentScopedPlanning.Area(moved, 1).Should().Match<object?>(area => (area != null) == originKept);
     }
 
-    // TEST-29: A landmark the map cannot confirm is placed by the ward or district the model said it is in (conversation 192, "Bảo tàng Lịch sử Quốc gia").
+    // TEST-29: A landmark the map cannot confirm is placed by the ward or district the model said it is in.
     /// <summary>Without parts the landmark stays unresolved; with them it takes the first part that is found, keeps its own label and is reported.</summary>
     [Theory]
     [InlineData(false)]
@@ -578,6 +578,22 @@ public sealed class AgentPlaceResolverTests
         trip.DayAreas.Single().Latitude.Should().BeApproximately(21.03m, 0.01m);
         trip.Unresolved.Should().BeEmpty();
         trip.ViaParts.Should().Equal("Bảo tàng Lịch sử Quốc gia → Hoàn Kiếm");
+    }
+
+    // TEST-30: A town the model labelled a province but also read as the ward it is now ("thị xã Sơn Tây" → "Phường Sơn Tây").
+    /// <summary>The name alone is never searched as a province; the ward in parts places the day, under the user's own name.</summary>
+    [Fact]
+    public async Task LocateAsync_TownReadAsProvinceWithWardParts_IsPlacedByTheWard()
+    {
+        // STEP-01: Locate day 1 at "thị xã Sơn Tây" read as a province, with the ward the model gave and no map service.
+        var trip = await Resolver(null).LocateAsync(null, [new AgentLocateStop([1], "Thị xã Sơn Tây", "province", ["Phường Hoàn Kiếm"])],
+            new AgentState { Province = "Hà Nội" }, Provinces, default);
+
+        // STEP-02: Assert the day sits at the ward in parts and keeps the name the user wrote.
+        trip.DayAreas.Single().Label.Should().Be("Thị Xã Sơn Tây");
+        trip.DayAreas.Single().Latitude.Should().BeApproximately(21.03m, 0.01m);
+        trip.Unresolved.Should().BeEmpty();
+        trip.ViaParts.Should().Equal("Thị xã Sơn Tây → Phường Hoàn Kiếm");
     }
 
     /// <summary>Locates day 1 at a place read with the given kind.</summary>

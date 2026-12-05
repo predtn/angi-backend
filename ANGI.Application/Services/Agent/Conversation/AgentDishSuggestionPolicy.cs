@@ -101,7 +101,7 @@ public static class AgentDishSuggestionPolicy
     }
 
     /// <summary>Điền các ô của model bằng dữ kiện món; ô trỏ tới món không có thì để nguyên.</summary>
-    // The model has written the result's perMealCap as a slot of its own ("mỗi bữa sẽ có khoảng {perMealCap} đồng", replay c192-1203b-x2), which reached the user
+    // The model may write the result's perMealCap as a slot of its own ("mỗi bữa sẽ có khoảng {perMealCap} đồng"), which must not reach the user
     // as is; it is filled with that number, written as the money format writes it.
     public static string FillSlots(string? reply, AgentDishSuggestion suggestion) => Slot.Replace(WithAddresses(AsList(WithCap(Template(reply), suggestion), suggestion), suggestion), slot =>
     {
@@ -117,7 +117,7 @@ public static class AgentDishSuggestionPolicy
 
     /// <summary>
     /// Several dishes are always one line each, starting with "- ", so the chat shows them as a list: the model was asked to write them that way and still
-    /// joined them with ";" on one line (conversations 11 and 12). The model writes {dishes} where the list goes; when it wrote the dishes' own slots instead,
+    /// joined them with ";" on one line. The model writes {dishes} where the list goes; when it wrote the dishes' own slots instead,
     /// the stretch from the first slot to the last becomes the list. Only the dish facts are laid out here: the model's opening and closing words stay as written.
     /// </summary>
     private static string AsList(string template, AgentDishSuggestion suggestion)
@@ -147,7 +147,7 @@ public static class AgentDishSuggestionPolicy
     public const string PersonalizedLabel = "🎯 Hợp khẩu vị của bạn:";
     public const string CommunityLabel = "👥 Được cộng đồng ANGI yêu thích:";
     public const string CommunityByTasteLabel = "👥 Đúng vị bạn nêu, được cộng đồng ANGI yêu thích:";
-    // The AI group follows what was asked (a meal, a taste, a kind), so its label no longer says "đặc trưng nơi này" (conversation 192: lunch and budget lists).
+    // The AI group follows what was asked (a meal, a taste, a kind), so its label no longer says "đặc trưng nơi này".
     public const string AiLabel = "✨ Theo hiểu biết của AI:";
     public const string SpecialtyPersonalizedLabel = "🎯 Đặc sản hợp khẩu vị của bạn:";
     public const string SpecialtyCommunityLabel = "👥 Đặc sản được cộng đồng ANGI yêu thích:";
@@ -182,6 +182,14 @@ public static class AgentDishSuggestionPolicy
     /// <summary>The reply of a mixed suggestion when the model wrote none: the labelled groups between a fixed opening and closing.</summary>
     public static string MixedReply(AgentDishSuggestion suggestion)
     {
+        // No dish on ANGI: the reply says where ANGI has no data and lists only the reference names, never a fixed opening over an empty list.
+        if (suggestion.Dishes.Length == 0)
+        {
+            var place = AgentReplyBuilder.Safe(suggestion.AreaNotFound ?? suggestion.Province ?? suggestion.Area ?? "nơi này");
+            return suggestion.AiOnly.Length == 0
+                ? $"ANGI chưa có quán ở {place} nên mình chưa gợi ý được món ở đó."
+                : $"ANGI chưa có quán ở {place}, nên mình chỉ gợi ý vài món theo hiểu biết chung để bạn tham khảo:\n{GroupedLines(suggestion)}";
+        }
         var near = suggestion.Area is not null ? $" quanh {AgentReplyBuilder.Safe(suggestion.Area)}" : suggestion.AroundPin ? " quanh điểm bạn đã chấm trên bản đồ" : "";
         var next = suggestion.HasPlan ? "Muốn cho món nào vào lịch thì nhắn mình ngày và bữa nhé." : "Muốn lập lịch từ các món này hay đổi món khác cứ nhắn mình nhé.";
         return FillSlots($"Mình gợi ý vài món{near} nhé: {{dishes}} {next}", suggestion);
@@ -208,7 +216,7 @@ public static class AgentDishSuggestionPolicy
     }
 
     // Backend điền giá kèm đơn vị, nên bỏ đơn vị model viết thêm để không thành "45.000 đồng đồng".
-    // Ô model viết có dấu cách ("{ name1 }", đo trên model thật 2026-11-26) được đưa về dạng chuẩn trước, để không lộ ô trống cho người dùng.
+    // Ô model viết có dấu cách ("{ name1 }") được đưa về dạng chuẩn trước, để không lộ ô trống cho người dùng.
     private static string Template(string? reply) => PriceUnit.Replace(LooseSlot.Replace((reply ?? "").Trim(), "{${field}${dish}}"), "$1");
     private static readonly Regex LooseSlot = new(@"\{\s*(?<field>name|restaurant|price|address|meals)\s*(?<dish>\d{1,2})\s*\}", RegexOptions.CultureInvariant);
 
