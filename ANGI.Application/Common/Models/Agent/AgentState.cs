@@ -20,7 +20,7 @@ public sealed record AgentState
     public string? BudgetQuote { get; init; }
     /// <summary>
     /// The model read this message as asking to stop using the pinned point or its radius ("bỏ bán kính", "tìm cả thành phố"). Without it a state that leaves
-    /// the origin out keeps it (conversation 138); it is a one-call signal, cleared before the state is kept.
+    /// the origin out keeps it; it is a one-call signal, cleared before the state is kept.
     /// </summary>
     public bool DropOrigin { get; init; }
     public bool BudgetUnrestricted { get; init; }
@@ -57,7 +57,7 @@ public sealed record AgentState
     public AgentScope[]? SkippedMeals { get; init; }
     /// <summary>
     /// Backend-owned: the skipped meals that were left empty only because no restaurant was close enough. A later ranking that arranges a close dish for
-    /// one opens it again; a meal the user removed is never in here (eval c194-fix-x2: two breakfasts emptied by a pricey plan stayed empty in a 600k plan).
+    /// one opens it again; a meal the user removed is never in here.
     /// </summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public AgentScope[]? DistanceSkippedMeals { get; init; }
@@ -95,7 +95,7 @@ public sealed record AgentState
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public AgentOfferedDish[]? OfferedDishes { get; init; }
     /// <summary>
-    /// Backend-owned: the conditions of the latest dish suggestion while it is still what the chat is about (conversation 586), so a price or budget
+    /// Backend-owned: the conditions of the latest dish suggestion while it is still what the chat is about, so a price or budget
     /// answered after it suggests again instead of planning. Cleared when planning, a place or a catalog lookup starts; replaced by the next suggestion.
     /// </summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
@@ -108,13 +108,19 @@ public sealed record AgentState
     public string? PlanWish { get; init; }
     /// <summary>
     /// The price wish of the plan ("high" or "low") that the last get_recommendation used; a later ranking that sends none keeps it while the budget stays,
-    /// and "none" or a new budget drops it. "Lập lịch đi" right after "3 củ, tiêu xả láng" lost it and gave back the cheap plan (conversation 194).
+    /// and "none" or a new budget drops it, so "lập lịch đi" right after "3 củ, tiêu xả láng" still plans the dear dishes.
     /// </summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? PlanPriceTier { get; init; }
     /// <summary>
+    /// The order of the plan that the last get_recommendation used ("likes" for what the ANGI community likes most). A later ranking that sends none keeps it,
+    /// so changing one day does not turn a community plan into a personalized one; a new plan drops it.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? PlanSortBy { get; init; }
+    /// <summary>
     /// Backend-owned: the latest suggestion lists (at most <see cref="AgentOfferedList.MaxKept"/>), each with the conditions that made it, so "dựa vào các món
-    /// like nhiều nhất" can mean an earlier list than the last one (conversation 597). OfferedDishes stays the latest list.
+    /// like nhiều nhất" can mean an earlier list than the last one. OfferedDishes stays the latest list.
     /// </summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public AgentOfferedList[]? OfferedLists { get; init; }
@@ -138,7 +144,7 @@ public sealed record AgentState
     public long? TranscriptStartSequence { get; init; }
 }
 
-/// <summary>A meal left empty because no dish was close enough (user decision 2026-12-02: say there is none rather than send the user 20 km for one meal).</summary>
+/// <summary>A meal left empty because no dish was close enough (say there is none rather than send the user 20 km for one meal).</summary>
 /// <param name="NearestKm">How far the nearest dish is: from the named place (<see cref="FromPlace"/>) or from the day's nearest other meal (<see cref="FromMeals"/>); null when none was found at all.</param>
 /// <param name="Place">The place named for the day, for the reply.</param>
 public sealed record AgentFarMeal(short DayNumber, string MealSlot, double? NearestKm, string? Place, string Reason)
@@ -180,7 +186,7 @@ public sealed record AgentItem(string ItemKey, long? SourceItemId, short DayNumb
 
 /// <summary>Backend-issued candidate provenance restricted to a day and meal.</summary>
 /// <param name="Basis">How these dishes were ranked: "personalized" (reco ranked them by the user's taste), "community" (most liked first,
-/// sortBy='likes', and every plan with no taste to follow), "rating" (no taste ranking, only in previews made before 2026-12-04). Null in previews made before 2026-12-03.</param>
+/// sortBy='likes', and every plan with no taste to follow), "rating" (no taste ranking, only in older previews). Null in the oldest previews.</param>
 public sealed record AgentCandidateGrant(short? DayNumber, string? MealSlot, int[] DishIds, Guid? RequestId,
     AgentState Constraints, string? Basis = null);
 
@@ -309,7 +315,7 @@ public sealed class AgentContext
     public bool SuggestionNoDataProvince { get; set; }
     /// <summary>
     /// The catalog province of the place a suggestion was located around. A trip with no province yet takes it, so "lập lịch 3 ngày" after searching
-    /// "nội thành Hà Nội" is planned in Hà Nội instead of asking the province three times (replay of conversation 10).
+    /// "nội thành Hà Nội" is planned in Hà Nội instead of asking the province three times.
     /// </summary>
     public string? SuggestionProvince { get; set; }
     /// <summary>What suggest_dish found; the turn ends once the model has worded it, because no plan is involved.</summary>
@@ -323,8 +329,8 @@ public sealed class AgentContext
     /// <summary>The tool named in the read step, for the forced call.</summary>
     public string? ForcedTool { get; set; }
     /// <summary>
-    /// The state the read step gave for this message, shown to the forced call so it fills the tool from that reading instead of reading again.
-    /// Conversation 558: the read put the ten suggested dishes in mealRequests, the forced call, which never saw it, sent none.
+    /// The state the read step gave for this message, shown to the forced call so it fills the tool from that reading instead of reading again;
+    /// without it the forced call cannot see what the read step put in mealRequests.
     /// </summary>
     public AgentState? ReadState { get; set; }
     /// <summary>The province and duration the read step heard this turn, kept after ReadState is cleared so a later trip question can still be dropped.</summary>
@@ -333,11 +339,15 @@ public sealed class AgentContext
     public string? ReadPlace { get; set; }
     /// <summary>
     /// The days and meals the read step said this message is about (its scope and editMeals); empty for the whole trip. The backend narrows a long plan's
-    /// prompt and decides whether it assembles the whole trip from this reading, never from the message's words (2026-12-04 audit).
+    /// prompt and decides whether it assembles the whole trip from this reading, never from the message's words.
     /// </summary>
     public AgentScope[] ReadScopes { get; set; } = [];
     /// <summary>A tool call that left out ReadPlace was sent back once this turn; the next call is taken as it is.</summary>
     public bool ReadPlaceChecked { get; set; }
+    /// <summary>True once a suggest_dish province that is not a catalog entry went back to the model this turn (AgentToolExecutor.ProvinceNotInCatalog).</summary>
+    public bool ProvinceChecked { get; set; }
+    /// <summary>True once a place that was not found, sent with no parts beyond its own name, went back to the model this turn for its address (AgentToolExecutor.PlaceNeedsParts).</summary>
+    public bool PartsAsked { get; set; }
     /// <summary>Meals of this turn's rankings that the suggested dishes could not fill, filled from the whole catalog instead; told to the model as a warning.</summary>
     public List<string> OfferedShortfall { get; } = [];
     /// <summary>Null when this turn's ranking had no plan wish; true when every meal's pick step ran; false when one failed and that meal was ranked without it.</summary>
@@ -350,9 +360,14 @@ public sealed class AgentContext
     public Dictionary<short, List<(string MealSlot, double Latitude, double Longitude)>> ArrangedPoints { get; } = [];
     /// <summary>
     /// The dish the backend arranged for each day and meal this turn (suggestedDays), latest arrangement of a day winning. A create_proposal keeps these
-    /// dishes on those meals: conversation 194 copied day 1's dishes into day 3 although suggestedDays held three other dishes for it.
+    /// dishes on those meals, so the model cannot copy one day's dishes into another day that was arranged with different ones.
     /// </summary>
     public Dictionary<(short DayNumber, string MealSlot), int> ArrangedPicks { get; } = [];
+    /// <summary>
+    /// The normalized dish name of each <see cref="ArrangedPicks"/> entry. A later fetch of one day in the same turn treats the other days' names as used,
+    /// so it does not repeat the dishes just arranged for those days.
+    /// </summary>
+    public Dictionary<(short DayNumber, string MealSlot), string> ArrangedNames { get; } = [];
     /// <summary>Meals this turn left empty because no dish was close enough: none within 12 km of the place named for the day, or none within 10 km of the day's other meals.</summary>
     public List<AgentFarMeal> FarMeals { get; } = [];
     /// <summary>Provinces without ANGI data that were the only places located this turn: no plan is drafted in this turn (AgentOrchestrator).</summary>
@@ -401,8 +416,8 @@ public static class AgentSuggestionBasis
 }
 
 /// <summary>
-/// How a preview's dishes were chosen, shown with the plan (user request 2026-12-03): by the user's taste, by community likes when there is no taste to follow
-/// (user decision 2026-12-04; earlier previews said "rating" there). A preview whose meals came from different bases is "mixed"; dishes the user named themselves carry no basis.
+/// How a preview's dishes were chosen, shown with the plan: by the user's taste, or by community likes when there is no taste to follow.
+/// A preview whose meals came from different bases is "mixed"; dishes the user named themselves carry no basis.
 /// </summary>
 public static class AgentPlanBasis
 {
@@ -430,7 +445,7 @@ public sealed record AgentLastSuggestion(string? MealSlot = null, short[]? TagId
     int Count = 10, string? NameQuery = null, string? DishForm = null, string? Area = null, bool BudgetShare = false, string? SortBy = null, bool Now = false,
     string[]? DishNames = null, string[]? MealSlots = null, string? AreaKind = null, string[]? AreaParts = null, string? Wish = null, bool Mixed = false)
 {
-    /// <summary>The province the suggestion searched, as the user named it; a plan asked right after it without a province plans there (c182).</summary>
+    /// <summary>The province the suggestion searched, as the user named it; a plan asked right after it without a province plans there.</summary>
     public string? Province { get; init; }
 }
 
@@ -467,7 +482,7 @@ public sealed record AgentDishSuggestion(AgentSuggestedDish[] Dishes, bool Perso
     public bool AiWanted { get; init; }
     /// <summary>
     /// The user has no taste profile yet, so the empty taste group is explained by a note. When the user has one but reco could not rank (an error), the group
-    /// is only left out: a reco connection reset once told a user with a profile "Bạn chưa có hồ sơ khẩu vị" (measured 2026-12-03).
+    /// is only left out, so a user with a profile is never told they have none.
     /// </summary>
     public bool NoTasteProfile { get; init; }
     /// <summary>The place the user named for this suggestion; the model's dishes are taken from the catalog only inside it. Null for a whole province.</summary>
@@ -547,7 +562,7 @@ public sealed record AgentOutput
     /// <summary>
     /// With action use_tool: the place this message itself names for the request (a province as its catalog entry, else a town, district, street or landmark
     /// as written), null when it names none. The trip state cannot hold a province ANGI has no data for, so without this field "Hưng Yên" was lost between the
-    /// read step and the tool call and the tool ran on the earlier Hà Nội (conversation 194). The tool step must carry it; the backend checks that it did.
+    /// read step and the tool call and the tool ran on the earlier Hà Nội. The tool step must carry it; the backend checks that it did.
     /// </summary>
     public string? Place { get; init; }
     /// <summary>Only after a mixed suggest_dish result with aiDishesWanted: up to five dishes the province is known for, named from common knowledge.

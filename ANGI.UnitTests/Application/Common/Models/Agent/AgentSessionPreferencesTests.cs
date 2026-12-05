@@ -6,7 +6,7 @@ namespace ANGI.UnitTests.Application.Common.Models.Agent;
 /// <summary>Verifies how stated tastes shape the ranking vector.</summary>
 public sealed class AgentSessionPreferencesTests
 {
-    // Profile of conversation 109: spicy 0.5, cooling 1, fresh 0.875. "muốn ăn cay" used to leave the vector unchanged and planned steamed fish and soups.
+    // A profile of spicy 0.5, cooling 1, fresh 0.875: "muốn ăn cay" must change the vector, not plan steamed fish and soups.
     private static readonly double[] Profile = [0.5, 0, 0.5, 0, 1, 0.5, 1, 0, 0.25, 0.875, 1, 1];
 
     // TEST-01: A wanted taste leads: it never sits below the profile, and the tastes the user did not mention count half.

@@ -4,7 +4,7 @@ namespace ANGI.Application.Services.Agent.Places;
 /// Keeps the meals of one day close together. Reco ranks every meal on its own, so the top dish of breakfast, lunch and dinner can sit
 /// at opposite ends of a province. For each day this picks one dish per meal, walking from meal to meal: the next meal takes its
 /// best-ranked dish within <c>legKm</c> of the previous one, else its nearest dish within <see cref="HardLegKm"/>; a meal with no dish that
-/// close stays empty (user decision 2026-12-02: nobody rides 20 km between breakfast and lunch). Only catalog coordinates and rank order
+/// close stays empty (nobody rides 20 km between breakfast and lunch). Only catalog coordinates and rank order
 /// are read, never the user's words.
 /// </summary>
 public static class AgentDayClustering
@@ -104,8 +104,8 @@ public static class AgentDayClustering
     }
 
     /// <summary>
-    /// Keeps the dishes within <see cref="HardLegKm"/> of every adjacent point, in their order (user decision 2026-12-02: nobody rides more than 10 km
-    /// between meals). <paramref name="nearestKm"/> is the shortest such worst leg among all dishes, for telling the user how far the nearest one is.
+    /// Keeps the dishes within <see cref="HardLegKm"/> of every adjacent point, in their order, so nobody rides more than 10 km
+    /// between meals. <paramref name="nearestKm"/> is the shortest such worst leg among all dishes, for telling the user how far the nearest one is.
     /// </summary>
     public static T[] WithinHardLeg<T>(IReadOnlyList<T> ranked, Func<T, (double Latitude, double Longitude)?> position,
         IReadOnlyList<(double Latitude, double Longitude)> adjacent, out double? nearestKm)

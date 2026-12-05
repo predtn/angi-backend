@@ -34,14 +34,13 @@ public sealed class AgentStateValidator : AbstractValidator<AgentState>
             .WithMessage("Khẩu vị theo ngày/bữa không hợp lệ hoặc trùng phạm vi.");
         RuleFor(x => x.MealRequests).NotNull().Must((state, values) => values is null || values.Length <= maxDays * 6 + 1 &&
             values.All(x => x is not null && ValidScope(state, x.DayNumber, x.MealSlot) && ValidName(x.DishName) && ValidName(x.RestaurantName) &&
-                // A picked dish already names its restaurant, so its restaurantId needs no restaurantName (replay of conversation 13: the add was refused and became a replace).
+                // A picked dish already names its restaurant, so its restaurantId needs no restaurantName.
                 (!x.RestaurantId.HasValue || x.RestaurantId > 0 && (x.RestaurantName is not null || x.DishId.HasValue)) && (!x.DishId.HasValue || x.DishId > 0) &&
                 x.TagIds is not null && x.TagIds.Length <= 100 && x.TagIds.All(id => id > 0) && x.TagIds.Distinct().Count() == x.TagIds.Length))
             .WithMessage("Yêu cầu món/quán theo phạm vi không hợp lệ.");
-        // Lỗi riêng cho trùng phạm vi: model đọc câu này để sửa state. Câu chung ở trên khiến nó đoán sai nguyên nhân (hội thoại 560).
-        // Several dishes or restaurants the user named with no day or meal ("lập lịch có 2 món trên", "trong lịch có cơm rang thập cẩm với cơm bò bát đá",
-        // conversations 11 and 12) are one entry each: the backend places each on a meal of its own, so they do not compete for one scope. The model asked
-        // "món nào vào bữa nào?" again and again while two such entries were refused.
+        // Lỗi riêng cho trùng phạm vi: model đọc câu này để sửa state; câu chung ở trên khiến nó đoán sai nguyên nhân.
+        // Several dishes or restaurants the user named with no day or meal ("lập lịch có 2 món trên", "trong lịch có cơm rang thập cẩm với cơm bò bát đá")
+        // are one entry each: the backend places each on a meal of its own, so they do not compete for one scope and are not refused.
         RuleFor(x => x.MealRequests).Must(values => values is null || values.Any(x => x is null) || values.GroupBy(x => (x.DayNumber, x.MealSlot)).All(group => group.Count() == 1 ||
                 group.Key == (null, null) && group.All(x => x.DishId.HasValue || (x.DishName ?? x.RestaurantName) is not null) &&
                 group.Select(x => x.DishId?.ToString() ?? AgentScopedPlanning.Normalize(x.DishName ?? x.RestaurantName)).Distinct().Count() == group.Count()))

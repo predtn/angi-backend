@@ -29,7 +29,7 @@ public static class AgentTasteOntology
     /// <summary>
     /// The ranking vector for the stated targets. A taste the user wants (0.5 and up) never sits below their profile, and the tastes they did not mention
     /// count half, so the stated one leads: "muốn ăn cay" on a profile already at spicy 0.5 with cooling and fresh at 1 changed nothing and planned
-    /// steamed fish and soups (conversation 109, 2026-11-27). A taste they do not want (below 0.5) is used as stated.
+    /// steamed fish and soups. A taste they do not want (below 0.5) is used as stated.
     /// </summary>
     public static AgentSessionPreferences Apply(AgentSessionPreferences preferences, AgentTasteTarget[] targets)
     {

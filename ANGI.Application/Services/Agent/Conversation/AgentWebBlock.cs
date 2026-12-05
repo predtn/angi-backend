@@ -5,15 +5,13 @@ namespace ANGI.Application.Services.Agent.Conversation;
 /// <summary>
 /// Writes the web search result under the turn's reply, as its own labelled block: the label and how long it took
 /// (so the wait is visible), then one line per place with its source; a schedule is grouped under "Ngày N:" with the meal at the start of each line.
-/// A place the schedule already used is kept and marked with the day it first appeared: dropping it would leave that meal empty (conversation 190
-/// repeated four places across three days before the provider was told to use each place once).
+/// A place the schedule already used is kept and marked with the day it first appeared: dropping it would leave that meal empty.
 /// The backend writes the label, the headings and the facts so a web place is never presented as an ANGI dish; the provider's words are only the place
 /// facts and the note.
 /// </summary>
 public static class AgentWebBlock
 {
-    // Edits and saving act on the ANGI plan only (measured 2026-12-02: "đổi bữa trưa ngày 1" changed the ANGI proposal and left this block as it was).
-    // Shortened 2026-12-03 (conversation 191: the long label, search count, full addresses and notes made the block hard to read).
+    // Edits and saving act on the ANGI plan only, never on this block, so the label says so.
     public const string Label = "🌐 Tham khảo từ web (chưa có trên ANGI; sửa hay chốt chỉ áp dụng cho lịch ANGI)";
 
     private static readonly Dictionary<string, string> MealNames = new() { ["breakfast"] = "Sáng", ["lunch"] = "Trưa", ["dinner"] = "Tối" };

@@ -44,7 +44,7 @@ public sealed class GetAgentConversationUseCaseTests
     }
 
     // TEST-03: A long conversation comes back whole up to the transcript limit, not the model's shorter window, in order and from the reset point.
-    /// <summary>Conversation 158 showed 12 of its 50 messages after a reload because the screen shared the model's window.</summary>
+    /// <summary>The screen does not share the model's window, so a reload shows every message, not only the latest few.</summary>
     [Fact]
     public async Task ExecuteAsync_LongConversation_UsesTranscriptLimit()
     {

@@ -34,9 +34,9 @@ public sealed class AgentDayClusteringTests
         plan.LegsKm.Single().Should().BeLessThan(3);
     }
 
-    // TEST-02: A breakfast about 25 km from every lunch and dinner (Hoài Đức vs Sơn Tây, conversation 168) is left empty and reported with its distance,
+    // TEST-02: A breakfast about 25 km from every lunch and dinner (Hoài Đức vs Sơn Tây) is left empty and reported with its distance,
     // and lunch and dinner stay together in Sơn Tây instead of following the far breakfast; a dinner with nothing within 10 km of lunch is left empty too.
-    /// <summary>The hard 10 km leg (user decision 2026-12-02): a meal is never filled from farther away.</summary>
+    /// <summary>The hard 10 km leg: a meal is never filled from farther away.</summary>
     [Fact]
     public void Arrange_LeavesMealEmptyBeyondHardLeg()
     {
@@ -67,7 +67,7 @@ public sealed class AgentDayClusteringTests
 
     // TEST-03: A dish fetched or swapped for lunch alone keeps only dishes within 10 km of breakfast and dinner (c-province-hanoi: lunch 22 km away), and
     // reports the nearest leg when none is; only the meals next to lunch count, and lunch's own other dishes count for an added drink.
-    /// <summary>The hard leg holds outside the backend's own arrangement too (user decision 2026-12-02).</summary>
+    /// <summary>The hard leg holds outside the backend's own arrangement too.</summary>
     [Fact]
     public void WithinHardLeg_KeepsOnlyDishesNearTheAdjacentMeals()
     {
@@ -196,7 +196,7 @@ public sealed class AgentDayClusteringTests
     }
 
     // TEST-09: A family name fits its members with or without accents; a different dish does not. A short word fits as a whole word with its accents ("gà" is every
-    // chicken dish, conversation 15), never without them ("ca" would be in "cà phê") or inside another word.
+    // chicken dish), never without them ("ca" would be in "cà phê") or inside another word.
     /// <summary>"cà ri" stands for every curry dish in the catalog.</summary>
     [Theory]
     [InlineData("cà ri", "Cơm Cà Ri Nhật Gà Chiên", true)]

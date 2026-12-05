@@ -36,7 +36,7 @@ public sealed class AgentProposalValidatorTests
         snapshot.RetainedItems.Should().ContainSingle().Which.Should().Be(copied);
     }
 
-    // TEST-02: A trip with no budget stated is valid and its dishes are priced from the catalog (conversation 216 showed empty dishes).
+    // TEST-02: A trip with no budget stated is valid and its dishes are priced from the catalog.
     /// <summary>Budget is optional: no budget means no budget limit, not an unfinished plan.</summary>
     [Fact]
     public async Task ValidateAsync_NoBudget_PricesDishesWithoutError()
@@ -60,7 +60,7 @@ public sealed class AgentProposalValidatorTests
 
     // TEST-03: Only integrity errors block a save: an over-budget plan has none although ValidateAsync reports the budget, while a changed price,
     // a dish missing from the catalog and a trip with no day count each do; covers all four.
-    /// <summary>Keeps a plan the chat showed savable despite plan-rule errors, while data that would make the roadmap wrong is still refused (conversation 223).</summary>
+    /// <summary>Keeps a plan the chat showed savable despite plan-rule errors, while data that would make the roadmap wrong is still refused.</summary>
     [Theory]
     [InlineData("budget", null)]
     [InlineData("price", "Giá món 1 đã thay đổi; cần xem đề xuất mới.")]
@@ -438,7 +438,7 @@ public sealed class AgentProposalValidatorTests
     }
 
     // TEST-19: Declared business hours must reach the meal on the trip day's weekday; without a start date any weekday counts, and no hours never block.
-    /// <summary>Ensures a restaurant closed at that meal is reported with the closed-restaurant marker (user decision 2026-11-16).</summary>
+    /// <summary>Ensures a restaurant closed at that meal is reported with the closed-restaurant marker.</summary>
     [Fact]
     public async Task ValidateAsync_RestaurantClosedAtMeal_ReportsClosed()
     {
@@ -477,7 +477,7 @@ public sealed class AgentProposalValidatorTests
     }
 
     // TEST-20: A dish the user put on a meal is not flagged as unfit for it, even when its tags list another meal; a dish the backend picked still is.
-    /// <summary>"Iced tea vào bữa sáng" showed "không phù hợp bữa đã chọn" on the card although the user chose that meal (conversation 16).</summary>
+    /// <summary>"Iced tea vào bữa sáng" is not shown as "không phù hợp bữa đã chọn", since the user chose that meal.</summary>
     [Theory]
     [InlineData(true, false)]
     [InlineData(false, true)]
@@ -498,7 +498,7 @@ public sealed class AgentProposalValidatorTests
 
     // TEST-21: Only errors saying a dish was made up name it as fabricated; covers a dish not in the catalog, one not issued, one outside the trip's area or province,
     // a stale grant, and the soft errors (budget, repeat, meal fit, a missing meal) that stay warnings.
-    /// <summary>The orchestrator blocks a made-up dish and lets the model correct it once; soft rule errors keep showing the draft (user decision 2026-11-12).</summary>
+    /// <summary>The orchestrator blocks a made-up dish and lets the model correct it once; soft rule errors keep showing the draft.</summary>
     [Theory]
     [InlineData("Món 12 không còn khả dụng.", 12)]
     [InlineData("Món 13 cần nguồn ứng viên mới đúng phạm vi và khẩu vị. Vị trí bị từ chối: ngày 1, bữa lunch. Món chưa có trong kết quả được cấp; chọn món khác từ kết quả hiện có.", 13)]
@@ -551,7 +551,7 @@ public sealed class AgentProposalValidatorTests
         // STEP-02: Assert the kept dish is asked to be refreshed only when the meal also lost a dish.
         var result = await fixture.Validator.ValidateAsync(draft, source, false, false, default, [fresh]);
         result.Validation.Errors.Any(error => error.StartsWith("Món 1 cần nguồn ứng viên mới", StringComparison.Ordinal)).Should().Be(refreshed, string.Join(" / ", result.Validation.Errors));
-        // The kept dish is not what the request names, yet it is no fault when the meal only gained a dish (conversation 13 showed "Món 956 không đáp ứng…").
+        // The kept dish is not what the request names, yet it is no fault when the meal only gained a dish.
         result.Validation.Errors.Any(error => error.StartsWith("Món 1 không đáp ứng", StringComparison.Ordinal)).Should().Be(refreshed, string.Join(" / ", result.Validation.Errors));
     }
 }

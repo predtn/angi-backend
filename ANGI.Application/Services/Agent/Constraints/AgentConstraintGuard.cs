@@ -20,16 +20,15 @@ namespace ANGI.Application.Services.Agent.Constraints;
 public sealed class AgentConstraintGuard
 {
     /// <summary>
-    /// A trip value the model left empty is not a request to erase it: conversation 138 turned "chỉ gợi ý một món" into a state with no duration, budget or pin,
-    /// and a following "ok" wiped them. Removing a budget limit goes through budgetUnrestricted; a pin goes only through dropOrigin, which the model sets when
-    /// it reads the message as asking for it.
+    /// A trip value the model left empty is not a request to erase it: a state with no duration, budget or pin (after "chỉ gợi ý một món", for example)
+    /// must not wipe them on the next "ok". Removing a budget limit goes through budgetUnrestricted; a pin goes only through dropOrigin, which the model sets
+    /// when it reads the message as asking for it.
     /// </summary>
     public static AgentState? WithoutErased(AgentState? proposed, AgentState current)
     {
         // STEP-01: Return null early when proposed is missing.
         if (proposed is null) return null;
-        // STEP-02: The origin stays unless the model read the message as dropping it (dropOrigin); a regex over the user's words decided this before,
-        // against the design where the backend reads no user wording (2026-12-04 audit).
+        // STEP-02: The origin stays unless the model read the message as dropping it (dropOrigin); the backend reads no user wording.
         var keepsOrigin = !proposed.DropOrigin;
         var origin = keepsOrigin && proposed.OriginMode == "none" && current.OriginMode != "none"
             ? proposed with { OriginMode = current.OriginMode, OriginLatitude = current.OriginLatitude, OriginLongitude = current.OriginLongitude, OriginLabel = current.OriginLabel } : proposed;
@@ -60,6 +59,8 @@ public sealed class AgentConstraintGuard
         if (proposed.PlanWish != current.PlanWish) proposed = proposed with { PlanWish = current.PlanWish };
         // The plan's price wish likewise comes only from get_recommendation's priceTier argument.
         if (proposed.PlanPriceTier != current.PlanPriceTier) proposed = proposed with { PlanPriceTier = current.PlanPriceTier };
+        // The plan's order (likes or rating) likewise comes only from get_recommendation's sortBy argument.
+        if (proposed.PlanSortBy != current.PlanSortBy) proposed = proposed with { PlanSortBy = current.PlanSortBy };
         // STEP-04: When proposed.FocusDay is not current.FocusDay or proposed.FocusMeal is not current.FocusMeal, set proposed.
         // Taste scopes belong to overrides/requests, not navigation focus. A model cannot invent or clear a UI pin.
         if (proposed.FocusDay != current.FocusDay || proposed.FocusMeal != current.FocusMeal)
@@ -82,6 +83,16 @@ public sealed class AgentConstraintGuard
         var widened = movedProvince ? [] : (current.WidenedMeals ?? []).Where(x => !numDays.HasValue || x.DayNumber <= numDays).ToArray();
         // STEP-10: When widened.SequenceEqual(...) does not hold, set proposed.
         if (!widened.SequenceEqual(proposed.WidenedMeals ?? [])) proposed = proposed with { WidenedMeals = widened.Length > 0 ? widened : null };
+        // Meals left out go with the days they belong to: a shorter trip drops the skipped meals of the days it no longer has, so they do not come back empty
+        // when the trip grows again.
+        if (numDays is { } kept)
+        {
+            static AgentScope[]? Within(AgentScope[]? meals, short days) => meals?.Any(x => x.DayNumber > days) == true
+                ? meals.Where(x => !(x.DayNumber > days)).ToArray() is { Length: > 0 } left ? left : null : meals;
+            var skipped = Within(proposed.SkippedMeals, kept); var distanceSkipped = Within(proposed.DistanceSkippedMeals, kept);
+            if (!ReferenceEquals(skipped, proposed.SkippedMeals) || !ReferenceEquals(distanceSkipped, proposed.DistanceSkippedMeals))
+                proposed = proposed with { SkippedMeals = skipped, DistanceSkippedMeals = distanceSkipped };
+        }
         // STEP-11: When proposed.PendingDayArea is not current.PendingDayArea or proposed.NamedAreaLabel is not current.NamedAreaLabel, set proposed.
         if (proposed.PendingDayArea != current.PendingDayArea || proposed.NamedAreaLabel != current.NamedAreaLabel || !ReferenceEquals(proposed.OriginZone, current.OriginZone))
             proposed = proposed with { PendingDayArea = current.PendingDayArea, NamedAreaLabel = current.NamedAreaLabel, OriginZone = current.OriginZone };
@@ -127,7 +138,7 @@ public sealed class AgentConstraintGuard
 
     // Taste evidence
 
-    /// <summary>The level of a taste the user named without one ('ưu tiên đồ cay'): nhiều, so the plan leans toward it (user decision 2026-11-28; vừa before).</summary>
+    /// <summary>The level of a taste the user named without one ('ưu tiên đồ cay'): nhiều, so the plan leans toward it.</summary>
     public const double DefaultTasteLevel = 0.75;
 
     // Các từ này chỉ nói về sở thích, không nêu mức: "thích ăn cay" chưa cho biết cay bao nhiêu, nên chỉ được dùng mức mặc định.
@@ -149,7 +160,7 @@ public sealed class AgentConstraintGuard
 
     /// <summary>
     /// For a new plan on its own basis (newPlan): keeps only the tastes whose levelQuote this message itself states. A taste carried over from the earlier plan
-    /// has no quote once stored, so it goes, as the prompt already told the model (conversation 194, turn 60: spicy 0.75 stayed with levelQuote null).
+    /// has no quote once stored, so it goes, as the prompt already told the model.
     /// </summary>
     public static AgentState WithoutCarriedTastes(AgentContext context, AgentState proposed)
     {
@@ -178,7 +189,7 @@ public sealed class AgentConstraintGuard
         // STEP-01: Prepare quote through Plain and return false early when it is empty or the user never wrote it.
         var quote = Plain(target.LevelQuote ?? "");
         if (quote.Length == 0 || !written.Contains(quote, StringComparison.Ordinal)) return false;
-        // STEP-02: A taste the user wrote with no level is the default moderate level (user decision 2026-11-12: plan with it instead of asking); any other level needs a word stating it.
+        // STEP-02: A taste the user wrote with no level is the default moderate level (plan with it instead of asking); any other level needs a word stating it.
         if (target.Target == DefaultTasteLevel) return true;
         var tastes = AgentTasteClarificationPolicy.MentionedTastes(target.LevelQuote!).SelectMany(taste => Plain(taste).Split(' ')).ToHashSet();
         return quote.Split(' ').Any(word => !tastes.Contains(word) && !NoLevelWords.Contains(word));
@@ -223,8 +234,8 @@ public sealed class AgentConstraintGuard
     private static readonly Regex PerDay = new(@"(?:/|\bmoi\b|\bmot\b|\b1\b)\s*ngay\b", RegexOptions.CultureInvariant);
 
     /// <summary>
-    /// A budget the model copied from a per-day quote without multiplying it by the trip's days becomes the trip budget (conversation 573 stored "500k/ngày"
-    /// as 500.000 for 3 days; 570 got 1.500.000 from the same words). Only an amount equal to the quote's single figure changes; anything else is left to the other checks.
+    /// A budget the model copied from a per-day quote without multiplying it by the trip's days becomes the trip budget ("500k/ngày" for 3 days is 1.500.000,
+    /// not 500.000). Only an amount equal to the quote's single figure changes; anything else is left to the other checks.
     /// </summary>
     public static AgentState? WithDailyBudget(AgentState? proposed, AgentState current)
     {

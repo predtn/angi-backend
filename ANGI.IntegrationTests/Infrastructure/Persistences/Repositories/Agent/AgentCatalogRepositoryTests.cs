@@ -41,7 +41,7 @@ public sealed class AgentCatalogRepositoryTests(PostgresApiFactory factory) : IC
     }
 
     // TEST-02: The province filter matches the short and full spelling alike and still excludes another province.
-    /// <summary>Fixes every suggested dish being "outside_province" when the model named "Thành phố Hà Nội" for a catalog that says "Hà Nội" (conversation 530).</summary>
+    /// <summary>Fixes every suggested dish being "outside_province" when the model named "Thành phố Hà Nội" for a catalog that says "Hà Nội".</summary>
     [PostgresEndToEndFact]
     public async Task Lookup_ProvinceFullSpelling_MatchesShortName()
     {

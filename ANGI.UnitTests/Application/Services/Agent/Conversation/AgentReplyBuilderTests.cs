@@ -190,7 +190,7 @@ public sealed class AgentReplyBuilderTests
         AgentReplyBuilder.FillSlots(template, snapshot, source).Should().Be("Mình đổi bữa tối ngày 2 sang Bánh Pie Gà Nấm nhé.");
     }
 
-    // TEST-11: A dish added next to a meal's kept dish reads as added, not as the meal changing to it (conversation 556).
+    // TEST-11: A dish added next to a meal's kept dish reads as added, not as the meal changing to it.
     /// <summary>Names an added dish "X vào bữa tối ngày 2" while the meal keeps its dish.</summary>
     [Fact]
     public void FillSlots_AddedDish_ReadsAsAdded()

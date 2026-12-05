@@ -114,7 +114,7 @@ public sealed class AgentTelemetryTests
         finally { Directory.Delete(root, true); }
     }
 
-    // TEST-05: A very large event keeps its small fields and cuts only the large ones, so the summary still shows the reply (conversation 556).
+    // TEST-05: A very large event keeps its small fields and cuts only the large ones, so the summary still shows the reply.
     /// <summary>Checks that a long final_reply keeps "reply" readable.</summary>
     [Fact]
     public void ToNode_LargeEvent_KeepsSmallFields()

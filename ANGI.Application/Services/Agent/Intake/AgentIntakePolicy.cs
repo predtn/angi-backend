@@ -107,7 +107,7 @@ public static class AgentIntakePolicy
         foreach (var province in provinces)
         {
             var name = Plain(province);
-            // The catalog name without its administrative prefix counts too: "Hà Nội" is "Thành phố Hà Nội" (replay of conversation 16 took it for a province without data).
+            // The catalog name without its administrative prefix counts too: "Hà Nội" is "Thành phố Hà Nội".
             if (name.Length > 0 && (text.Contains($" {name} ", StringComparison.Ordinal) || Bare(name) is var bare && bare != name && text.Contains($" {bare} ", StringComparison.Ordinal) ||
                 Aliases.Any(alias => $" {name} ".Contains($" {alias.Name} ", StringComparison.Ordinal) && text.Contains($" {alias.Alias} ", StringComparison.Ordinal))))
                 return province;

@@ -25,13 +25,13 @@ public sealed class AgentLimits
     public int CleanupSeconds { get; set; } = 3600;
     /// <summary>Web searches one user may run per day (each one is a slow, priced provider call with search fees).</summary>
     public int WebSearchesPerDay { get; set; } = 5;
-    /// <summary>Timeout of one web search, not its usual length (9–24 s measured 2026-12-01); it runs beside the turn and must end inside LeaseSeconds.</summary>
+    /// <summary>Timeout of one web search, not its usual length; it runs beside the turn and must end inside LeaseSeconds.</summary>
     public int WebSearchSeconds { get; set; } = 100;
-    /// <summary>max_tool_calls sent to the provider for one search, the same whatever the request asks. The provider may still report a few more web_search_call items (opening a page counts as one: 4 were reported with a cap of 3 on 2026-12-01).</summary>
+    /// <summary>max_tool_calls sent to the provider for one search, the same whatever the request asks. The provider may still report a few more web_search_call items (opening a page counts as one).</summary>
     public int WebSearchMaxToolCalls { get; set; } = 3;
     /// <summary>
-    /// max_output_tokens for one search. Was 3000: on 2026-12-03 a call stopped as incomplete (max_output_tokens) with 28 page reads left open and no
-    /// answer, so the cap was raised to 5000 (user decision). Only the tokens the provider really writes are paid.
+    /// max_output_tokens for one search, high enough that a search reading many pages still ends with an answer instead of stopping as incomplete.
+    /// Only the tokens the provider really writes are paid.
     /// </summary>
     public int WebSearchMaxOutputTokens { get; set; } = 5000;
     /// <summary>Per-call completion budget, including provider reasoning tokens and structured output.</summary>
@@ -39,8 +39,8 @@ public sealed class AgentLimits
     /// <summary>Optional provider-supported reasoning effort; null preserves the provider default.</summary>
     public string? ReasoningEffort { get; set; }
     /// <summary>
-    /// Optional reasoning effort for the read step only, which sends no tools (GPT-6 Luna allows reasoning only without tools). Null keeps the read step like the
-    /// others. Tried 2026-12-03 because the read step sometimes left out a province the user named ("Hưng Yên có gì ngon", 1 of 4 runs).
+    /// Optional reasoning effort for the read step only, which sends no tools (GPT-6 Luna allows reasoning only without tools), so the read step does not
+    /// leave out a place the user named. Null keeps the read step like the others.
     /// </summary>
     public string? ReadReasoningEffort { get; set; }
 

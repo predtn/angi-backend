@@ -189,6 +189,10 @@ public sealed class AgentPlaceResolver(IAgentCatalogRepository catalog, IPlaceSe
     /// Locates a named place by the ward, street or district the model said it is in ("Bảo tàng Lịch sử Quốc gia" in Tràng Tiền, Hoàn Kiếm), the first one
     /// found, when the place itself could not be confirmed. The model knows where a landmark is; the backend still owns the point, read from that area.
     /// </summary>
+    public async Task<(AgentPlaceMatch Match, string Part)?> LocateByPartsAsync(string place, string[]? parts, string? province, IReadOnlyCollection<string> provinces, CancellationToken ct) =>
+        parts is not { Length: > 0 } ? null : await ByPartsAsync(place, parts, province ?? AgentIntakePolicy.FindProvince(AgentIntakePolicy.Plain(place), provinces), provinces,
+            await catalog.GetPublicPlacesAsync(ct), ct);
+
     private async Task<(AgentPlaceMatch Match, string Part)?> ByPartsAsync(string place, string[]? parts, string? province, IReadOnlyCollection<string> provinces,
         AgentCatalogPlace[] restaurants, CancellationToken ct)
     {
@@ -211,7 +215,7 @@ public sealed class AgentPlaceResolver(IAgentCatalogRepository catalog, IPlaceSe
     private static readonly string[] UnitPrefixes = ["p ", "q ", "x ", "tt ", "tx ", "phuong ", "quan ", "xa ", "huyen ", "thi tran ", "thi xa "];
 
     /// <summary>
-    /// Locates the place as written; when that finds nothing and it starts with an administrative word ("thị xã Sơn Tây", conversation 171), locates the
+    /// Locates the place as written; when that finds nothing and it starts with an administrative word ("thị xã Sơn Tây"), locates the
     /// name without it, the way restaurant addresses and the map write it. The whole name goes first, so a street that only starts like one ("Xã Đàn") still wins.
     /// </summary>
     private async Task<AgentPlaceMatch?> ResolveAsync(string place, string? province, bool searchMap, AgentCatalogPlace[] restaurants, CancellationToken ct, string? kind = null)
@@ -224,7 +228,7 @@ public sealed class AgentPlaceResolver(IAgentCatalogRepository catalog, IPlaceSe
             var skip = unit.Trim().Split(' ').Length;
             return words.Length > skip ? await ResolveNameAsync(string.Join(' ', words[skip..]), province, searchMap, restaurants, ct, kind) : null;
         }
-        // A park or square named after its ward ("Công viên Yên Sở", conversation 191): the map knows no such business, only the ward "Yên Sở", which the whole
+        // A park or square named after its ward ("Công viên Yên Sở"): the map knows no such business, only the ward "Yên Sở", which the whole
         // phrase never matches. The rest of the name is taken only as a whole ward or area of that exact name, never a business borrowing it.
         if (AreaWords.FirstOrDefault(prefix => plain.StartsWith(prefix, StringComparison.Ordinal)) is { } areaWord)
         {
@@ -343,8 +347,8 @@ public sealed class AgentPlaceResolver(IAgentCatalogRepository catalog, IPlaceSe
         // STEP-02: Return null early when distances.Length is 0 or distances[0].Km > largest.
         if (distances.Length == 0 || distances[0].Km > (double)largest) return null;
         // STEP-03: Prepare radius through RadiusSteps.FirstOrDefault.
-        // A named place is searched no wider than WideRadiusKm even when it holds fewer restaurants (user decision 2026-12-02): Sơn Tây got 30 km and its plan
-        // put every meal 26–30 km away. A meal with nothing inside is left empty and its nearest dish reported (AgentToolExecutor, FarMeals).
+        // A named place is searched no wider than WideRadiusKm even when it holds fewer restaurants, so a plan for a sparse place never puts its meals far
+        // away. A meal with nothing inside is left empty and its nearest dish reported (AgentToolExecutor, FarMeals).
         var radius = Math.Min(RadiusSteps.FirstOrDefault(step => distances.Count(x => x.Km <= (double)step) >= EnoughRestaurants, largest), WideRadiusKm);
         // STEP-04: Return the new result.
         return new(distances[0].Province, label, decimal.Round(latitude, 6), decimal.Round(longitude, 6), radius,
@@ -400,8 +404,8 @@ public sealed class AgentPlaceResolver(IAgentCatalogRepository catalog, IPlaceSe
     public static bool IsProvince(string place, IReadOnlyCollection<string> provinces)
     {
         var words = AgentIntakePolicy.Plain(place);
-        // "Hà Nội" is the catalog's "Thành phố Hà Nội": the name without its administrative prefix counts too. Its 6 letters were over the short-alias limit,
-        // so a province read as "Hà Nội" was taken for a province without data (replay of conversation 16: "ANGI chưa có nhà hàng ở Hà Nội").
+        // "Hà Nội" is the catalog's "Thành phố Hà Nội": the name without its administrative prefix counts too, whatever its length, so a province read as
+        // "Hà Nội" is never taken for a province without data.
         return AgentIntakePolicy.FindProvince(words, provinces) is { } province && (words == AgentIntakePolicy.Plain(province) ||
             AgentIntakePolicy.Bare(words) == AgentIntakePolicy.Bare(AgentIntakePolicy.Plain(province)) || words.Length <= MaxProvinceAlias);
     }
@@ -429,7 +433,7 @@ public sealed class AgentPlaceResolver(IAgentCatalogRepository catalog, IPlaceSe
     public static AgentState Apply(AgentState state, AgentTripPlaces trip)
     {
         // STEP-01: Prepare stated through DayAreas.Select(filtered).Concat().ToHashSet, areas through Concat().OrderBy(filtered).ToArray and more.
-        // A day whose new place was not found uses the whole province, as the note says, so its earlier place goes too (feedback 2026-11-25).
+        // A day whose new place was not found uses the whole province, as the note says, so its earlier place goes too.
         var stated = trip.DayAreas.Select(x => x.DayNumber).Concat(trip.WholeProvinceDays).Concat(trip.MissedDays ?? []).ToHashSet();
         var areas = (state.DayAreas ?? []).Where(x => !stated.Contains(x.DayNumber)).Concat(trip.DayAreas).OrderBy(x => x.DayNumber).ToArray();
         // Ngày đã chuyển nơi thì tìm lại từ đầu, bán kính đã nới cho nơi cũ không còn giá trị.
