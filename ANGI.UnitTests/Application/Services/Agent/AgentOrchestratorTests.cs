@@ -1096,28 +1096,31 @@ public sealed class AgentOrchestratorTests
         result.Reply.Should().Contain("Dish");
     }
 
-    // TEST-47: A one-day suggestion is answered with the backend's list grouped by meal, so it needs no further model call and writes no plan.
-    /// <summary>Ends the turn right after the tool, remembering the meals for a follow-up.</summary>
+    // TEST-47: A one-day suggestion is worded by the model like any suggestion: its reply can answer a question about the meals
+    // ("100k có ăn được cả sáng và tối không", conversation 232 turn 11), and the backend fills {dishes} with the list grouped by meal. No plan is written.
+    /// <summary>The model words a suggestion for several meals; the list under {dishes} is grouped by meal and the meals are remembered.</summary>
     [Fact]
-    public async Task RunAsync_SuggestionForSeveralMeals_RepliesByMealWithoutWordingCall()
+    public async Task RunAsync_SuggestionForSeveralMeals_ModelWordsReplyAroundListByMeal()
     {
-        // STEP-01: Prepare context, call and llm and stub RunAsync.
+        // STEP-01: Prepare context, call and llm and stub RunAsync: read, tool call, then the reply with {dishes}.
         var context = IntakeContext("gợi ý bữa sáng, trưa, tối", new AgentState());
         var call = new AgentToolCall("s", "suggest_dish", System.Text.Json.JsonSerializer.SerializeToElement(
             new AgentSuggestionInput(TagIds: [], ExcludeTagIds: [], Count: 2, TasteTargets: [], MealSlots: ["breakfast", "lunch", "dinner"]), AgentJson.Options));
         var llm = new Mock<IAgentLlmService>();
         llm.SetupSequence(x => x.RunAsync(context, It.IsAny<bool>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(new AgentLlmStep([], new AgentOutput { Action = "use_tool", Reply = "", Tool = "suggest_dish" }))
-            .ReturnsAsync(new AgentLlmStep([call], null));
+            .ReturnsAsync(new AgentLlmStep([call], null))
+            .ReturnsAsync(new AgentLlmStep([], new AgentOutput { Action = "answer", Reply = "Được nhé, đây là món cho cả ngày: {dishes}" }));
 
         // STEP-02: Run RunAsync and keep result.
         var result = await Suggesting(llm.Object).RunAsync(context, default);
 
-        // STEP-03: Assert result.Reply, result.Snapshot and result.State.LastSuggestion!.MealSlots and verify RunAsync calls.
-        result.Reply.Should().Contain("Bữa sáng:").And.Contain("Bữa trưa:").And.Contain("Bữa tối:");
+        // STEP-03: The model's words open the reply, the list is grouped by meal, no plan is written and the meals are remembered.
+        result.Reply.Should().StartWith("Được nhé, đây là món cho cả ngày:");
+        result.Reply.Should().Contain("Bữa sáng:").And.Contain("Bữa trưa:").And.Contain("Bữa tối:").And.NotContain("{");
         result.Snapshot.Should().BeNull();
         result.State.LastSuggestion!.MealSlots.Should().Equal("breakfast", "lunch", "dinner");
-        llm.Verify(x => x.RunAsync(context, It.IsAny<bool>(), It.IsAny<CancellationToken>()), Times.Exactly(2));
+        llm.Verify(x => x.RunAsync(context, It.IsAny<bool>(), It.IsAny<CancellationToken>()), Times.Exactly(3));
     }
 
     // TEST-48: A price for one dish answered during a suggestion suggests again under it and leaves the trip budget alone.

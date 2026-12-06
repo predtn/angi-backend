@@ -24,7 +24,7 @@ namespace ANGI.Infrastructure.Services.Agent;
 public sealed class OpenAiAgentWebSearch(HttpClient http, IOptions<AiSettings> settings, IMemoryCache cache, AgentLimits limits) : IAgentWebSearch
 {
     private const string Rules = """
-        Bạn tìm chỗ ăn ở Việt Nam trên web cho ANGI, một ứng dụng lên lịch ăn uống. Đọc tin nhắn của người dùng và nơi đang nói tới, rồi trả về các địa điểm ăn uống có thật, hợp với tin nhắn.
+        Bạn tìm chỗ ăn ở Việt Nam trên web cho ANGI, một ứng dụng lên lịch ăn uống. Đọc yêu cầu tìm kiếm (và "Nơi đang nói tới" nếu có), rồi trả về các địa điểm ăn uống có thật, hợp với tin nhắn.
         Quy tắc:
         - Tin nhắn xin lịch ăn (lập lịch, lên lịch, food tour, ăn gì trong N ngày): xếp theo ngày, mỗi ngày bữa sáng (breakfast), trưa (lunch), tối (dinner), mỗi bữa đúng một địa điểm hợp bữa đó (sáng là món ăn sáng). Số ngày là số ngày tin nhắn nói, không nói thì lấy "Số ngày chuyến đi", không có cả hai thì 1 ngày; tối đa 3 ngày. Ghi day (1, 2, 3) và meal cho từng địa điểm. Mỗi quán chỉ xuất hiện một lần trong cả lịch; cần thêm quán thì tìm thêm trong trang đã mở. Các bữa cùng ngày nên gần nhau.
         - Tin nhắn khác (gợi ý chỗ ăn, món ngon): tối đa 5 địa điểm, day và meal đều null.
@@ -99,7 +99,9 @@ public sealed class OpenAiAgentWebSearch(HttpClient http, IOptions<AiSettings> s
             {
                 ["model"] = settings.Value.Model,
                 ["instructions"] = Rules,
-                ["input"] = $"Tin nhắn: {request.Message.Trim()}\nNơi đang nói tới: {request.Place ?? "chưa rõ, đọc trong tin nhắn"}" +
+                // The Agent sends only the query its model wrote (Place and NumDays null), so the input is that query as is.
+                ["input"] = request.Place is null && request.NumDays is null ? request.Message.Trim()
+                    : $"Tin nhắn: {request.Message.Trim()}\nNơi đang nói tới: {request.Place ?? "chưa rõ, đọc trong tin nhắn"}" +
                     (request.NumDays is { } days ? $"\nSố ngày chuyến đi: {days}" : ""),
                 ["tools"] = new object[] { new { type = "web_search", search_context_size = "low", user_location = new { type = "approximate", country = "VN" } } },
                 ["max_tool_calls"] = limits.WebSearchMaxToolCalls,

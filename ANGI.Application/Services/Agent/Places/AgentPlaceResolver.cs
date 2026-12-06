@@ -16,6 +16,12 @@ namespace ANGI.Application.Services.Agent.Places;
 /// </summary>
 public sealed class AgentPlaceResolver(IAgentCatalogRepository catalog, IPlaceSearchService? search = null)
 {
+    /// <summary>One name lookup for the Development trace: where the name was found, or what the map answered and why it was not trusted.</summary>
+    public sealed record Lookup(string Place, string Term, string Outcome, string? Query = null, AgentPlaceCandidate[]? Candidates = null);
+
+    /// <summary>Name lookups of this request in order (the resolver is scoped to one request); the caller traces the new ones after each call.</summary>
+    public List<Lookup> Lookups { get; } = [];
+
     // Bán kính nhỏ nhất đủ chỗ để chọn món cho mọi bữa; chạm 50 km là giới hạn validator cho phép.
     public static readonly decimal[] RadiusSteps = [3m, 5m, 8m, 12m, 20m, 30m, 50m];
     private const int EnoughRestaurants = 20;
@@ -272,7 +278,7 @@ public sealed class AgentPlaceResolver(IAgentCatalogRepository catalog, IPlaceSe
         var inProvince = province is null ? restaurants : restaurants.Where(x => ProvinceSearch.Same(x.Province, province)).ToArray();
         var label = Label(place);
         // STEP-04: Return the result of Sized early when Landmarks has an entry for term.
-        if (Landmarks.TryGetValue(term, out var landmark)) return Sized(label, landmark.Latitude, landmark.Longitude, inProvince);
+        if (Landmarks.TryGetValue(term, out var landmark)) { Lookups.Add(new(place, term, "landmark_list")); return Sized(label, landmark.Latitude, landmark.Longitude, inProvince); }
         // STEP-05: Prepare lowered through place.Trim().ToLowerInvariant and street through StreetWords.FirstOrDefault.
         // "phố Huế" là con đường ở Hà Nội; "Huế" là thành phố khác.
         var lowered = place.Trim().ToLowerInvariant();
@@ -286,10 +292,11 @@ public sealed class AgentPlaceResolver(IAgentCatalogRepository catalog, IPlaceSe
         {
             var latitude = Median(addressed.Select(x => x.Latitude));
             var longitude = Median(addressed.Select(x => x.Longitude));
+            Lookups.Add(new(place, term, $"restaurant_addresses:{addressed.Length}"));
             return Sized(label, latitude, longitude, inProvince);
         }
         // STEP-09: Return null early when searchMap is false or search is missing.
-        if (!searchMap || search is null) return null;
+        if (!searchMap || search is null) { Lookups.Add(new(place, term, searchMap ? "no_map_service" : "map_not_searched")); return null; }
         // STEP-10: Prepare nearLatitude, nearLongitude, catalogProvinces and searchIn, then load candidates through search.SearchAsync.
         var nearLatitude = inProvince.Length > 0 ? Median(inProvince.Select(x => x.Latitude)) : (decimal?)null;
         var nearLongitude = inProvince.Length > 0 ? Median(inProvince.Select(x => x.Longitude)) : (decimal?)null;
@@ -303,7 +310,9 @@ public sealed class AgentPlaceResolver(IAgentCatalogRepository catalog, IPlaceSe
             var candidates = await search.SearchAsync($"{query}, {searchIn}", nearLatitude, nearLongitude, ct);
             // STEP-11: Return the located place when Verified() exists.
             // Bản đồ luôn trả về thứ gì đó; chỉ tin khi tên hoặc địa chỉ chứa nguyên cụm người dùng viết.
-            if (Verified(candidates, term, province) is { } found) return Sized(label, found.Latitude, found.Longitude, inProvince);
+            var verified = Verified(candidates, term, province);
+            Lookups.Add(new(place, term, verified is null ? (candidates.Length == 0 ? "map_empty" : "map_not_verified") : "map_verified", $"{query}, {searchIn}", candidates));
+            if (verified is { } found) return Sized(label, found.Latitude, found.Longitude, inProvince);
         }
         return null;
     }

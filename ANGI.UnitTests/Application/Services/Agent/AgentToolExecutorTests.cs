@@ -141,7 +141,7 @@ public sealed class AgentToolExecutorTests
     ];
 
     /// <summary>Runs suggest_dish over the production-shaped dishes, returning the names found and the SQL filter.</summary>
-    private static async Task<(string?[] Names, DishCandidateFilter Filter)> SuggestProd(short[] tagIds, string? nameQuery = null)
+    private static async Task<(string?[] Names, DishCandidateFilter Filter)> SuggestProd(short[] tagIds, string? nameQuery = null, string? mealSlot = null)
     {
         var fixture = AgentTestData.Validator(ProdDishes);
         fixture.Tags.Setup(x => x.GetTagsAsync(null, It.IsAny<CancellationToken>())).ReturnsAsync(ProdTags.All);
@@ -151,7 +151,7 @@ public sealed class AgentToolExecutorTests
         var context = AgentTestData.Context();
         context.State = new AgentState();
         var tools = new AgentToolExecutor(fixture.Dishes.Object, fixture.Tags.Object, Mock.Of<IRecommendationService>(), new(), new(fixture.Routes.Object), new(), Mock.Of<IAgentTelemetry>());
-        var call = new AgentToolCall("s", "suggest_dish", JsonSerializer.SerializeToElement(new AgentSuggestionInput(TagIds: tagIds, ExcludeTagIds: [], TasteTargets: [], Count: 10, NameQuery: nameQuery), AgentJson.Options));
+        var call = new AgentToolCall("s", "suggest_dish", JsonSerializer.SerializeToElement(new AgentSuggestionInput(MealSlot: mealSlot, TagIds: tagIds, ExcludeTagIds: [], TasteTargets: [], Count: 10, NameQuery: nameQuery), AgentJson.Options));
         var result = await tools.ExecuteAsync(context, call, CancellationToken.None);
         return (result.GetProperty("dishes").EnumerateArray().Select(dish => dish.GetProperty("name").GetString()).ToArray(), seen!);
     }
@@ -184,6 +184,24 @@ public sealed class AgentToolExecutorTests
         rice.Should().Equal("Cơm gà");
         filter.TagIds.Should().BeEquivalentTo([ProdTags.Rice.Id, ProdTags.Main.Id]);
         drinks.Should().Equal("Trà đào");
+    }
+
+    // TEST-139: Most catalog drinks carry only the snack or breakfast meal tag though their restaurants are open all day, so a drink for lunch is
+    // searched by business hours alone; a main dish still needs the meal's tag.
+    /// <summary>Drinks for lunch drop the meal tag rule and keep lunch hours; rice for lunch keeps both.</summary>
+    [Fact]
+    public async Task ExecuteAsync_SuggestDrinkForMeal_KeepsHoursOnly()
+    {
+        // STEP-01: Run the step for drinks and for rice at lunch.
+        var (_, drinks) = await SuggestProd([ProdTags.Drink.Id], mealSlot: "lunch");
+        var (_, rice) = await SuggestProd([ProdTags.Rice.Id], mealSlot: "lunch");
+
+        // STEP-02: Assert the meal rules of both filters.
+        drinks.CompatibleMealTimeCode.Should().BeNull();
+        drinks.OpenForMeal.Should().Be("lunch");
+        rice.CompatibleMealTimeCode.Should().Be("lunch");
+        AgentScopedPlanning.AnyMeal([ProdTags.DrinkRole.Id], ProdTags.All).Should().BeTrue();
+        AgentScopedPlanning.AnyMeal([ProdTags.Starter.Id, ProdTags.Main.Id], ProdTags.All).Should().BeFalse();
     }
 
     // TEST-07: A dish has one kind and usually one meat, so two tags of one type mean either.
@@ -700,6 +718,33 @@ public sealed class AgentToolExecutorTests
         // STEP-03: Assert the grant's basis and which dish it lists first.
         context.Grants.Single().Basis.Should().Be(expected);
         context.Grants.Single().DishIds[0].Should().Be(first);
+    }
+
+    // A plan of what the community likes, for a user with a taste profile, ranks every filtered candidate by likes: the most liked dish comes first even when
+    // reco's taste ranking left it out of its top (conversation 232, turn 42 re-sorted only reco's taste picks).
+    /// <summary>sortBy=likes with a profile takes the most liked candidate, not reco's top re-sorted.</summary>
+    [Fact]
+    public async Task ExecuteAsync_LikesWithProfile_RanksEveryCandidateByLikes()
+    {
+        // STEP-01: Three dishes; reco returns only 1 and 2 by taste, while 3 is the most liked.
+        var liked = AgentTestData.Dish(3);
+        liked.LikeCount = 9;
+        var fixture = AgentTestData.Validator(AgentTestData.Dish(1), AgentTestData.Dish(2), liked);
+        fixture.Dishes.Setup(x => x.GetCandidateIdsAsync(It.IsAny<DishCandidateFilter>(), 2000, It.IsAny<CancellationToken>())).ReturnsAsync(new[] { 1, 2, 3 });
+        var reco = new Mock<IRecommendationService>();
+        reco.Setup(x => x.RecommendConversationAsync(It.IsAny<int>(), It.IsAny<IReadOnlyList<int>>(), It.IsAny<int>(), It.IsAny<RecommendationVector>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new RecommendationResult(Guid.NewGuid(), [1, 2], [], [0.5, 0.4], "conversation"));
+        var context = AgentTestData.Context();
+        context.State = context.State with { Preferences = new() { Initialized = true, BaselineVector = [0, 0, 0, 0, 0, 0.8, 0, 0, 0, 0, 0, 0] } };
+        var tools = new AgentToolExecutor(fixture.Dishes.Object, fixture.Tags.Object, reco.Object, new(), new(fixture.Routes.Object), new(), Mock.Of<IAgentTelemetry>());
+
+        // STEP-02: Plan breakfast by community likes.
+        await tools.ExecuteAsync(context, Call(Input() with { Scope = "slot", DayNumber = 1, MealSlot = "breakfast", SortBy = "likes" }), default);
+
+        // STEP-03: The most liked dish comes first, the grant says "community" and carries no reco request.
+        context.Grants.Single().DishIds[0].Should().Be(3);
+        context.Grants.Single().Basis.Should().Be(AgentPlanBasis.Community);
+        context.Grants.Single().RequestId.Should().BeNull();
     }
 
     // A day fetched again later in the same turn does not take the dishes this turn arranged for the other days: those count as used, not only the old
@@ -2225,6 +2270,8 @@ public sealed class AgentToolExecutorTests
         if (notFound is not null)
         {
             result.GetProperty("status").GetString().Should().Be("invalid_arguments");
+            // The refusal leaves no suggestion behind: one left set closes the tools, so the model could never call again with the ward.
+            context.DishSuggestion.Should().BeNull();
             result = await tools.ExecuteAsync(context, SuggestCallIn(area), CancellationToken.None);
         }
 

@@ -217,8 +217,9 @@ public sealed class AgentOrchestrator(IAgentLlmService llm, AgentToolExecutor to
                     // Model viết câu trả lời từ kết quả gợi ý ở lần gọi kế tiếp; tools đóng lại nên đây là lần gọi cuối của lượt.
                     if (context.DishSuggestion is { } found)
                     {
-                        // Gợi ý theo nhiều bữa đã có sẵn câu trả lời nhóm theo bữa, nên không tốn thêm lần gọi model.
-                        if (found.ByMeal || calls + 1 >= limits.MaxLlmCalls) return await SuggestionTurnAsync(context, found, null, turnState, timeout.Token);
+                        // A suggestion by meal is worded by the model too: the fixed reply listed the dishes but could not answer a question about them
+                        // ("100k có ăn được cả bữa sáng và tối không", conversation 232 turn 11). Only a turn out of model calls takes the fixed reply.
+                        if (calls + 1 >= limits.MaxLlmCalls) return await SuggestionTurnAsync(context, found, null, turnState, timeout.Token);
                         context.ToolsClosed = true;
                         repaired = false;
                         continue;
@@ -256,9 +257,11 @@ public sealed class AgentOrchestrator(IAgentLlmService llm, AgentToolExecutor to
                 // The read step heard an explicit ask to search the web ("tìm trên mạng…"): the turn is the web search alone, with no tool call, plan or
                 // suggestion and no further model call; the use case writes the web result as the reply. Nothing the read
                 // heard is kept, so the trip and the draft stay as they were.
-                if (phase == AgentTurnPhase.Read && output.WebSearch == true && context.WebStarter is not null)
+                // The composer's web switch makes it a web turn whatever the read says. The web gets the model's webQuery as written; only a read that wrote
+                // none sends the user's own message, still with nothing added.
+                if (phase == AgentTurnPhase.Read && (output.WebSearch == true || context.WebSwitch) && context.WebStarter is not null)
                 {
-                    context.StartWeb();
+                    context.StartWeb(string.IsNullOrWhiteSpace(output.WebQuery) ? context.Request.Content : output.WebQuery.Trim());
                     telemetry.Record("web_only", context.ConversationId, context.TurnId, context.AttemptId, new { output.Action });
                     return new("", turnState, null, null, WebOnly);
                 }
@@ -908,17 +911,17 @@ public sealed class AgentOrchestrator(IAgentLlmService llm, AgentToolExecutor to
     }
 
     /// <summary>
-    /// Ends a suggest_dish turn with the model's wording, its slots filled from the picked dishes. A suggestion by meal, or a turn where the model
-    /// wrote no reply, shows the fixed reply the backend built from the same dishes. The plan and state stay as the turn began.
+    /// Ends a suggest_dish turn with the model's wording, its slots filled from the picked dishes. A turn where the model
+    /// wrote no reply shows the fixed reply the backend built from the same dishes. The plan and state stay as the turn began.
     /// </summary>
     private async Task<AgentPreparedTurn> SuggestionTurnAsync(AgentContext context, AgentDishSuggestion suggestion, AgentOutput? output, AgentState turnState, CancellationToken ct)
     {
         // STEP-01: Prepare reply, then call telemetry.Record.
-        // Câu cố định của backend — fallback khi model lỗi, và theo thiết kế cho gợi ý theo nhiều bữa (đã có câu nhóm sẵn theo bữa nên không gọi model thêm).
+        // Câu cố định của backend — fallback khi model lỗi. Gợi ý theo nhiều bữa cũng do model viết câu (backend điền danh sách nhóm theo bữa vào {dishes}).
         // Có câu model thì backend chỉ điền các ô {name1}…; không kiểm câu. Không có câu model (provider lỗi, hết giờ hay hết lượt gọi đúng lúc viết câu, hoặc câu rỗng) thì dùng
         // câu cố định dựng từ cùng các món, để lượt đó không chỉ còn danh sách món trơn hay tin nhắn rỗng.
         // A reply written for a plan edit ("Mình thêm {changes} nhé, tổng giờ khoảng {total}") has slots only a draft fills, so with no draft the fixed reply is shown.
-        var fixedReply = suggestion.ByMeal || string.IsNullOrWhiteSpace(output?.Reply) || PlanSlots.Any(slot => output.Reply.Contains(slot, StringComparison.Ordinal));
+        var fixedReply = string.IsNullOrWhiteSpace(output?.Reply) || PlanSlots.Any(slot => output.Reply.Contains(slot, StringComparison.Ordinal));
         // A broad suggestion may carry dishes the model named from common knowledge: the backend looks them up and shows them as their own group.
         if (suggestion.Mixed)
         {
