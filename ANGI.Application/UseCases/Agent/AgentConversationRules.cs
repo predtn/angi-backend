@@ -22,14 +22,16 @@ public static class AgentConversationRules
         if (id <= 0) throw new ValidationException([new ValidationFailure("id", "ID phải lớn hơn 0.")]);
     }
 
+    /// <summary>Start (UTC) of the Vietnam calendar day holding now: the daily quota refills in full at 0:00 Vietnam time.</summary>
+    public static DateTime QuotaDayStart(DateTime now) => now.AddHours(7).Date.AddHours(-7);
+
     /// <summary>Counts what the daily admission check in SendAgentMessageUseCase counts, so the chat shows the same number.</summary>
     public static async Task<AgentQuotaDto> QuotaAsync(IAgentRepository repository, int userId, DateTime now,
         AgentLimits limits, CancellationToken ct)
     {
-        var since = now.AddDays(-1);
+        var since = QuotaDayStart(now);
         var used = await repository.CountAttemptsAsync(userId, since, ct);
-        var oldest = used > 0 ? await repository.GetOldestAttemptAsync(userId, since, ct) : null;
-        return new(Math.Max(0, limits.MessagesPerDay - used), limits.MessagesPerDay, oldest?.AddDays(1));
+        return new(Math.Max(0, limits.MessagesPerDay - used), limits.MessagesPerDay, since.AddDays(1));
     }
 
     /// <summary>Hides missing and other-user conversations behind the same error.</summary>

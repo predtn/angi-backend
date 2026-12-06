@@ -124,16 +124,17 @@ public sealed class SendAgentMessageUseCaseTests
     }
 
     // TEST-05: Persistent minute and daily quota exhaustion returns the correct retry delay without provider calls.
-    /// <summary>Verifies both independently configured per-user cost limits.</summary>
+    /// <summary>Verifies both independently configured per-user cost limits. Now is 0:00 UTC = 7:00 in Vietnam,
+    /// so the day counts from 17:00 UTC the evening before and the user waits 17 hours for 0:00 Vietnam time.</summary>
     [Theory]
-    [InlineData(false, 60)][InlineData(true, 86400)]
+    [InlineData(false, 60)][InlineData(true, 17 * 3600)]
     public async Task ExecuteAsync_QuotaExceeded_RejectsBeforeLlm(bool daily, int retryAfter)
     {
         // STEP-01: Create fixture as AgentUseCaseFixture.
         var fixture = new AgentUseCaseFixture();
         // STEP-02: Stub fixture.CountAttemptsAsync.
         fixture.Repository.Setup(x => x.CountAttemptsAsync(3, It.IsAny<DateTime>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync((int _, DateTime since, CancellationToken _) => daily ? (since == AgentUseCaseFixture.Now.AddDays(-1) ? 100 : 0) : 60);
+            .ReturnsAsync((int _, DateTime since, CancellationToken _) => daily ? (since == AgentUseCaseFixture.Now.AddHours(-7) ? 100 : 0) : 60);
         // STEP-03: Wrap Create().ExecuteAsync in act so its outcome can be asserted.
         var act = () => Create(fixture).ExecuteAsync(7, Request(), CancellationToken.None);
         // STEP-04: Assert act throws AgentRateLimitedException and the thrown exception.RetryAfterSeconds is retryAfter.
