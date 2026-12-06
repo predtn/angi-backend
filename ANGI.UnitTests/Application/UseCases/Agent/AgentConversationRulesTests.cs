@@ -44,36 +44,50 @@ public sealed class AgentConversationRulesTests
     private readonly Mock<IAgentRepository> repository = new();
     private readonly AgentLimits limits = new() { MessagesPerDay = 60 };
 
-    // TEST-03: An unused allowance is full and has no time to wait for.
-    /// <summary>Does not look up an oldest attempt when none is counted.</summary>
+    // TEST-03: An unused allowance is full, and the next refill is still the coming 0:00 Vietnam time.
+    /// <summary>10:00 UTC on 18/11 is 17:00 in Vietnam, so the day began at 17:00 UTC on 17/11 and refills at 17:00 UTC on 18/11.</summary>
     [Fact]
-    public async Task QuotaAsync_NoAttempts_IsFullWithoutResetTime()
+    public async Task QuotaAsync_NoAttempts_IsFullUntilVietnamMidnight()
     {
         // STEP-01: Read the quota with the default count of zero.
         var quota = await AgentConversationRules.QuotaAsync(repository.Object, 3, Now, limits, default);
 
-        // STEP-02: Assert the full allowance and that the oldest attempt was not queried.
-        quota.Should().Be(new ANGI.Application.DTOs.Agent.AgentQuotaDto(60, 60));
-        repository.Verify(x => x.GetOldestAttemptAsync(It.IsAny<int>(), It.IsAny<DateTime>(), It.IsAny<CancellationToken>()), Times.Never);
+        // STEP-02: Assert the full allowance and the next 0:00 Vietnam time.
+        quota.Should().Be(new ANGI.Application.DTOs.Agent.AgentQuotaDto(60, 60, new DateTime(2026, 11, 18, 17, 0, 0, DateTimeKind.Utc)));
     }
 
-    // TEST-04: Messages come back 24 hours after the oldest counted attempt; covers a partly used and an overspent allowance.
-    /// <summary>Uses the same 24-hour window as admission and never reports a negative balance.</summary>
+    // TEST-04: Only attempts since 0:00 Vietnam time count, and all of them come back together at the next 0:00; covers a partly used and an overspent allowance.
+    /// <summary>Uses the same day as admission and never reports a negative balance.</summary>
     [Theory]
     [InlineData(1, 59)]
     [InlineData(75, 0)]
-    public async Task QuotaAsync_WithAttempts_ReturnsRemainingAndNextReturn(int used, int remaining)
+    public async Task QuotaAsync_WithAttempts_CountsTodayAndRefillsAtMidnight(int used, int remaining)
     {
-        // STEP-01: Stub the count and the oldest attempt inside the window.
-        var since = Now.AddDays(-1); var oldest = Now.AddHours(-20);
-        repository.Setup(x => x.CountAttemptsAsync(3, since, It.IsAny<CancellationToken>())).ReturnsAsync(used);
-        repository.Setup(x => x.GetOldestAttemptAsync(3, since, It.IsAny<CancellationToken>())).ReturnsAsync(oldest);
+        // STEP-01: Stub the count from the start of today in Vietnam.
+        var dayStart = new DateTime(2026, 11, 17, 17, 0, 0, DateTimeKind.Utc);
+        repository.Setup(x => x.CountAttemptsAsync(3, dayStart, It.IsAny<CancellationToken>())).ReturnsAsync(used);
 
         // STEP-02: Read the quota.
         var quota = await AgentConversationRules.QuotaAsync(repository.Object, 3, Now, limits, default);
 
-        // STEP-03: Assert the balance and the time the oldest attempt leaves the window.
+        // STEP-03: Assert the balance and that the whole allowance returns at the next 0:00 Vietnam time.
         quota.Remaining.Should().Be(remaining);
-        quota.ResetsAt.Should().Be(oldest.AddDays(1));
+        quota.ResetsAt.Should().Be(dayStart.AddDays(1));
+    }
+
+    // TEST-05: The quota day follows the Vietnam calendar, not the UTC one.
+    /// <summary>16:59 UTC is still 23:59 of the same Vietnam day; 17:00 UTC is 0:00 of the next one.</summary>
+    [Theory]
+    [InlineData("2026-11-18T16:59:00Z", "2026-11-17T17:00:00Z")]
+    [InlineData("2026-11-18T17:00:00Z", "2026-11-18T17:00:00Z")]
+    [InlineData("2026-11-18T23:30:00Z", "2026-11-18T17:00:00Z")]
+    public void QuotaDayStart_UsesVietnamMidnight(string now, string start)
+    {
+        // STEP-01: Parse both instants as UTC.
+        static DateTime Utc(string value) => DateTime.Parse(value, System.Globalization.CultureInfo.InvariantCulture,
+            System.Globalization.DateTimeStyles.AdjustToUniversal | System.Globalization.DateTimeStyles.AssumeUniversal);
+
+        // STEP-02: Assert the start of the Vietnam day holding now.
+        AgentConversationRules.QuotaDayStart(Utc(now)).Should().Be(Utc(start));
     }
 }
