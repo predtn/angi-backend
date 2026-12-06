@@ -10,12 +10,12 @@ public sealed record AgentConversationDto(long ConversationId, long Version, str
     [System.Text.Json.Serialization.JsonIgnore]
     public bool Reused { get; init; }
 
-    /// <summary>The user's messages left in the rolling 24-hour window, shared by all their conversations.</summary>
+    /// <summary>The user's messages left today (Vietnam calendar day), shared by all their conversations.</summary>
     public AgentQuotaDto? Quota { get; init; }
 }
 
-/// <summary>Remaining = Limit minus the attempts admitted in the last 24 hours, never below zero.
-/// ResetsAt is when the oldest of those attempts leaves the window; null when none is counted.</summary>
+/// <summary>Remaining = Limit minus the attempts admitted since 0:00 Vietnam time today, never below zero.
+/// ResetsAt is the next 0:00 Vietnam time, when all Limit messages come back at once.</summary>
 public sealed record AgentQuotaDto(int Remaining, int Limit, DateTime? ResetsAt = null);
 
 /// <summary>Represents a validated immutable preview.</summary>

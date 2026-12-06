@@ -82,7 +82,10 @@ public sealed class SendAgentMessageUseCase(IValidator<SendAgentMessageRequestDt
             // STEP-14: Throw AgentRateLimitedException when repository.CountAttemptsAsync() >= limits.MessagesPerMinute.
             if (await repository.CountAttemptsAsync(userId, now.AddMinutes(-1), ct) >= limits.MessagesPerMinute) throw new AgentRateLimitedException(60);
             // STEP-15: Throw AgentRateLimitedException when repository.CountAttemptsAsync() >= limits.MessagesPerDay.
-            if (await repository.CountAttemptsAsync(userId, now.AddDays(-1), ct) >= limits.MessagesPerDay) throw new AgentRateLimitedException(86400);
+            // The day is the Vietnam calendar day: all MessagesPerDay come back at 0:00, so Retry-After points there.
+            var quotaDay = AgentConversationRules.QuotaDayStart(now);
+            if (await repository.CountAttemptsAsync(userId, quotaDay, ct) >= limits.MessagesPerDay)
+                throw new AgentRateLimitedException(Math.Max(1, (int)Math.Ceiling((quotaDay.AddDays(1) - now).TotalSeconds)));
             // STEP-16: When conversation.ProcessingTurnId exists, prepare abandoned through repository.GetTurnAsync and check whether abandoned exists.
             if (conversation.ProcessingTurnId is { } oldTurn)
             {
