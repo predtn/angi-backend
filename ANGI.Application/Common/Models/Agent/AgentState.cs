@@ -272,6 +272,12 @@ public sealed class AgentContext
     public string? CatalogAnswer { get; set; }
     /// <summary>Set after a repeated identical tool request; the next provider call must return a final output.</summary>
     public bool ToolsClosed { get; set; }
+    /// <summary>
+    /// A draft the backend already holds (a plan from its own arrangement) while one more model call writes only the reply for it; null otherwise.
+    /// </summary>
+    public AgentOutput? DraftToWord { get; set; }
+    /// <summary>What the backend already did this turn, told to the model in the call that only writes the reply (the draft or the edit is fixed).</summary>
+    public string? WordingNote { get; set; }
     /// <summary>Set when a recommendation was requested before the province and duration were known; the model asks for them.</summary>
     public bool TripDetailsMissing { get; set; }
     /// <summary>Set when the preferences question was asked before this message; once the model reads an answer in it, this turn plans.</summary>
@@ -306,6 +312,10 @@ public sealed class AgentContext
     public decimal? SuggestionSearchedKm { get; set; }
     /// <summary>Set when nothing fitted within the named place's own radius and the suggestion found dishes further out, at this many km.</summary>
     public decimal? SuggestionWidenedKm { get; set; }
+    /// <summary>The lowest price among every dish the last suggest_dish search matched (before the taste ranking picked the shown ones); null when none matched.</summary>
+    public decimal? SuggestionCheapest { get; set; }
+    /// <summary>A suggestion by meal with mealsBudget: each meal's price cap, in the order of its meals; null otherwise.</summary>
+    public decimal?[]? SuggestionMealCaps { get; set; }
     /// <summary>
     /// The changes edit_plan resolved in this turn (additions next to what meals have, replacements of named dishes, removals). The turn's draft is these
     /// changes, whatever shape the model's output takes: the model only words the reply.
@@ -344,8 +354,6 @@ public sealed class AgentContext
     public AgentScope[] ReadScopes { get; set; } = [];
     /// <summary>A tool call that left out ReadPlace was sent back once this turn; the next call is taken as it is.</summary>
     public bool ReadPlaceChecked { get; set; }
-    /// <summary>True once a suggest_dish province that is not a catalog entry went back to the model this turn (AgentToolExecutor.ProvinceNotInCatalog).</summary>
-    public bool ProvinceChecked { get; set; }
     /// <summary>True once a place that was not found, sent with no parts beyond its own name, went back to the model this turn for its address (AgentToolExecutor.PlaceNeedsParts).</summary>
     public bool PartsAsked { get; set; }
     /// <summary>Meals of this turn's rankings that the suggested dishes could not fill, filled from the whole catalog instead; told to the model as a warning.</summary>
@@ -374,15 +382,17 @@ public sealed class AgentContext
     public List<string> NoDataPlaces { get; } = [];
     /// <summary>How far the first meal of each day the backend arranged this turn is from the place named for that day; a draft starting beyond 12 km and more than 1 km farther than this goes back once (AgentOrchestrator.FarStarts).</summary>
     public Dictionary<short, double> ClusteredStartKm { get; } = [];
-    /// <summary>Starts this turn's web search; null when the web search is not available. Set by the use case, called at most once.</summary>
-    public Func<Task<AgentWebResult>>? WebStarter { get; set; }
-    /// <summary>The web search running beside this turn (started by the composer's web switch or by the read step's webSearch flag).</summary>
+    /// <summary>Starts this turn's web search for the given words; null when the web search is not available. Set by the use case, called at most once.</summary>
+    public Func<string, Task<AgentWebResult>>? WebStarter { get; set; }
+    /// <summary>The composer's web switch is on: the read step still runs, so the model writes the web query with the conversation's context.</summary>
+    public bool WebSwitch { get; set; }
+    /// <summary>The web search running beside this turn (asked by the composer's web switch or by the read step's webSearch flag).</summary>
     public Task<AgentWebResult>? WebTask { get; set; }
 
-    /// <summary>Starts the web search once; later calls keep the running one.</summary>
-    public void StartWeb()
+    /// <summary>Starts the web search once for the given words, sent as they are; later calls keep the running one.</summary>
+    public void StartWeb(string query)
     {
-        if (WebTask is null && WebStarter is { } start) WebTask = start();
+        if (WebTask is null && WebStarter is { } start) WebTask = start(query);
     }
     /// <summary>
     /// The first accepted get_recommendation call of this turn: later calls of the same turn keep its fromOffered, offered lists and wish, so the model
@@ -468,7 +478,8 @@ public sealed record AgentOfferedDish(int DishId, string Name, long RestaurantId
 /// <param name="AreaNotFound">The place the user named that could not be located, so the search was not narrowed to it.</param>
 /// <param name="PriceBelow">When nothing fits the asked price: the nearest catalog price under it for the same search, else null.</param>
 /// <param name="PriceAbove">When nothing fits the asked price: the nearest catalog price over it for the same search, else null.</param>
-/// <param name="ByMeal">The dishes of several meals, shown as the fixed reply grouped by meal, so no model call is needed to word it.</param>
+/// <param name="ByMeal">The dishes of several meals, listed grouped by meal (see MealGroups). The model words the reply around that list, so it can answer
+/// a question about them ("100k có ăn được cả sáng và tối không"); the fixed reply is only the fallback when the model wrote none.</param>
 /// <param name="WishApplied">Null when no wish was asked; true when the dishes were picked for the wish; false when the pick step failed and the list
 /// was ranked without it, so the reply must not claim they match the wish.</param>
 public sealed record AgentDishSuggestion(AgentSuggestedDish[] Dishes, bool Personalized, bool AroundPin, string FixedReply, bool HasPlan = false, string? Area = null, string? AreaNotFound = null,
@@ -496,7 +507,15 @@ public sealed record AgentDishSuggestion(AgentSuggestedDish[] Dishes, bool Perso
     public bool CommunityByTaste { get; init; }
     /// <summary>The dishes are the specialties the model named, found on ANGI; the groups are labelled as specialties.</summary>
     public bool Specialty { get; init; }
+    /// <summary>A suggestion by meal: each meal asked and how many of Dishes, in order, belong to it (0 when the meal found none).</summary>
+    public AgentMealGroup[]? MealGroups { get; init; }
 }
+
+/// <summary>
+/// One meal of a suggestion by meal: its slot, how many dishes of the suggestion, in order, are for it, and the cheapest dish price the search found for
+/// that meal under the same conditions (shown or not), when known.
+/// </summary>
+public sealed record AgentMealGroup(string Meal, int Count, decimal? Cheapest = null);
 
 /// <summary>What the first ranking call of a turn chose about earlier suggestions and the plan wish.</summary>
 public sealed record AgentPlanChoice(bool FromOffered, int[]? OfferedListIds, AgentScope[]? OfferedMeals, string? Wish);
@@ -537,6 +556,8 @@ public sealed record AgentOutput
     public required string Reply { get; init; }
     /// <summary>The read step's reading that the user explicitly asked to search the web; the backend runs one bounded web search beside the turn.</summary>
     public bool? WebSearch { get; init; }
+    /// <summary>With webSearch: what to search the web for, written by the model with what the conversation makes clear; the backend sends it as is.</summary>
+    public string? WebQuery { get; init; }
     /// <summary>Dish named in a general food question refused as out of scope; offered only if the user's own message names it.</summary>
     public string? SuggestedDish { get; init; }
     /// <summary>Allowlisted question intent; free provider text is never a factual response.</summary>

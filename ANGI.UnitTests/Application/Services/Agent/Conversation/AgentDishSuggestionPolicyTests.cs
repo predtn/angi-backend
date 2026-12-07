@@ -113,6 +113,29 @@ public sealed class AgentDishSuggestionPolicyTests
         return context;
     }
 
+    // A suggestion by meal: the model's {dishes} becomes the list under each meal's label, and Cheapest sums the cheapest dish of each meal so the reply can
+    // say whether an amount covers them ("100k có ăn được cả sáng và tối không"). A meal with no dish leaves no total.
+    /// <summary>{dishes} lists by meal; Cheapest is the sum of each meal's cheapest dish.</summary>
+    [Fact]
+    public void ByMealSuggestion_ListsByMeal_AndSumsCheapest()
+    {
+        // STEP-01: Breakfast with two dishes, dinner with one.
+        var breakfast = new AgentDishSuggestion([new("Phở Bò", "Phở Hùng", 65000, null), new("Xôi", "Xôi Yến", 30000, null)], false, false, "");
+        var dinner = new AgentDishSuggestion([new("Bún Chả", "Quán B", 45000, null)], false, false, "");
+        var both = AgentDishSuggestionPolicy.ByMeal([("breakfast", breakfast), ("dinner", dinner)]);
+
+        // STEP-02: The model's words stay, the list is grouped by meal.
+        AgentDishSuggestionPolicy.FillSlots("Được nhé: {dishes}", both).Should().Be(
+            "Được nhé:\nBữa sáng:\n- Phở Bò ở Phở Hùng, khoảng 65.000 đồng\n- Xôi ở Xôi Yến, khoảng 30.000 đồng\n\nBữa tối:\n- Bún Chả ở Quán B, khoảng 45.000 đồng");
+
+        // STEP-03: The cheapest of each meal and their sum; none when a meal found nothing.
+        var cheapest = AgentDishSuggestionPolicy.Cheapest(both)!.Value;
+        cheapest.Meals.Should().Equal(("breakfast", 30000m), ("dinner", 45000m));
+        cheapest.Total.Should().Be(75000m);
+        var empty = new AgentDishSuggestion([], false, false, "");
+        AgentDishSuggestionPolicy.Cheapest(AgentDishSuggestionPolicy.ByMeal([("breakfast", breakfast), ("dinner", empty)])).Should().BeNull();
+    }
+
     // TEST-06: Slots the model wrote with spaces ("{ name1 }") are filled like the plain ones, so the user never sees an empty slot.
     /// <summary>"{ name1 } — { restaurant1 }" is filled, never shown as written.</summary>
     [Fact]

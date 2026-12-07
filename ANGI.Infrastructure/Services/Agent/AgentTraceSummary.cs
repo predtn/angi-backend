@@ -47,6 +47,12 @@ public static partial class AgentTraceSummary
         // A filter step that leaves no dish is where a "không tìm thấy" or an empty meal comes from, so it is listed under VẤN ĐỀ.
         if (name == "candidates_sql") return Number(data, "found") == 0 ? AgentTraceLevel.Warning : AgentTraceLevel.Info;
         if (name == "candidates_kept") return Number(data, "kept") == 0 && Number(data, "fromSql") > 0 ? AgentTraceLevel.Warning : AgentTraceLevel.Info;
+        // A wish that no offered dish fits leaves the meal ranked as if there were no wish, so the dish taken may be of another kind.
+        if (name == "place_lookup") return Text(data, "outcome") is "map_not_verified" or "map_empty" or "no_map_service" ? AgentTraceLevel.Warning : AgentTraceLevel.Info;
+        if (name == "wish_pick") return Nodes(data, "best").Count() + Nodes(data, "good").Count() == 0 ? AgentTraceLevel.Warning : AgentTraceLevel.Info;
+        // A kind asked only in words on a meal that needs a main dish searches main dishes only ("đồ uống" without the drink tag).
+        if (name == "edit_pick") return Text(data, "wish") is not null && !Nodes(data, "kindTagIds").Any() && Bool(data, "requiresMain") || data?["chosen"] is null
+            ? AgentTraceLevel.Warning : AgentTraceLevel.Info;
         return Warnings.Contains(name) ? AgentTraceLevel.Warning : AgentTraceLevel.Info;
     }
 
@@ -218,11 +224,47 @@ public static partial class AgentTraceSummary
             case "candidates_kept":
                 return DescribeKeptStep(data);
             case "ranking":
-                return Join(Scope(data), Text(data, "mode") == "personalized" ? "reco xếp theo khẩu vị (mode=personalized)" : "chưa có khẩu vị → xếp theo đánh giá quán (mode=rating_fallback)",
+                return Join(Scope(data), Text(data, "mode") switch
+                {
+                    "personalized" => "reco xếp theo khẩu vị (mode=personalized)",
+                    "community_likes" => "xếp toàn bộ ứng viên theo lượt thích của cộng đồng (mode=community_likes)",
+                    _ => "chưa có khẩu vị → xếp theo đánh giá quán (mode=rating_fallback)"
+                },
                     $"{Number(data, "candidateCount") ?? 0} ứng viên (candidateCount) → chọn {Number(data, "returnedCount") ?? 0} (returnedCount)");
             case "suggest_search":
                 return Join(Bool(data, "named") ? "tìm theo tên món (named)" : null, Number(data, "chosen") is { } chosen ? $"tìm theo {chosen} tên đã chọn (chosen)" : null,
                     $"cần {Number(data, "count") ?? 0} món (count)", $"tìm được {Number(data, "found") ?? 0} (found)");
+            case "place_lookup":
+                var found = Text(data, "outcome") switch
+                {
+                    "landmark_list" => "khớp danh sách địa danh cố định", "map_verified" => "bản đồ tìm thấy, đã tin",
+                    "map_not_verified" => "bản đồ trả kết quả nhưng không tên nào khớp → không tin", "map_empty" => "bản đồ không trả gì",
+                    "no_map_service" => "chưa cấu hình bản đồ", "map_not_searched" => "không tra bản đồ",
+                    { } other when other.StartsWith("restaurant_addresses", StringComparison.Ordinal) => "khớp địa chỉ quán ANGI", var other => other
+                };
+                var answered = string.Join("; ", Nodes(data, "candidates").Take(full ? 5 : 3).Select(candidate => $"{Text(candidate, "name")} ({Text(candidate, "type")})"));
+                return Join(Text(data, "tool"), $"“{Text(data, "place")}”", found, answered.Length > 0 ? $"bản đồ trả: {answered}" : null);
+            case "wish_pick":
+                string Names(string key) => string.Join(", ", Nodes(data, key).Select(dish => Text(dish, "name")).Take(full ? 20 : 6));
+                return Join(Scope(data), $"mong muốn “{Text(data, "wish")}” (wish)", $"đưa {Number(data, "offered") ?? 0} món",
+                    Bool(data, "applied") ? null : "bước chọn lỗi, không áp mong muốn",
+                    $"hợp: {Nodes(data, "best").Count()} [{Names("best")}]", $"hơi hợp: {Nodes(data, "good").Count()} [{Names("good")}]");
+            case "edit_pick":
+                var kinds = Nodes(data, "kindTagIds").Select(tag => tag?.ToString()).ToArray();
+                return Join($"{Text(data, "kind")} ngày {Number(data, "day")} {Meal(Text(data, "meal"))}",
+                    kinds.Length > 0 ? $"tag loại món [{string.Join(",", kinds)}]" : "không có tag loại món",
+                    Text(data, "wish") is { } asked ? $"wish “{asked}”" : null, Text(data, "dishName") is { } dish ? $"tên “{dish}”" : null,
+                    Bool(data, "requiresMain") ? "bữa phải có món chính" : null, Bool(data, "wishShort") ? "mong muốn không đủ món" : null,
+                    $"{Number(data, "offered") ?? 0} món trong tầm",
+                    data["chosen"] is { } chosenDish ? $"→ chọn “{Text(chosenDish, "name")}”" : "→ không có món");
+            case "suggest_taste":
+                var dims = Nodes(data, "dimensions").Select(node => node?.ToString()).ToArray();
+                var targetText = string.Join(", ", Nodes(data, "targets").Select(target => $"{Text(target, "dimension")}={Number(target, "target")}"));
+                var tagText = string.Join(",", Nodes(data, "tagIds").Select(tag => tag?.ToString()));
+                return Join(tagText.Length > 0 ? $"tag [{tagText}]" : "không có tag", targetText.Length > 0 ? $"khẩu vị {targetText}" : "không có khẩu vị nói trong câu",
+                    $"{Number(data, "candidates") ?? 0} ứng viên", Bool(data, "personalized") ? "theo hồ sơ khẩu vị" : null,
+                    "đầu bảng: " + string.Join(", ", Nodes(data, "top").Select(top => Text(top, "name")).Take(full ? 10 : 5)),
+                    full && dims.Length > 0 ? "vector " + string.Join(" ", dims.Select((dim, i) => $"{dim}={Nodes(data, "effective").ElementAtOrDefault(i)}")) : null);
             case "near_names":
                 return $"không có món tên “{Text(data, "asked")}” (asked) → đưa {Number(data, "count") ?? 0} tên gần đúng (count) cho model chọn";
             case "final_reply":

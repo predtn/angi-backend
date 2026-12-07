@@ -142,14 +142,14 @@ public sealed class AgentOrchestratorTests
         context.ToolsClosed.Should().BeTrue();
     }
 
-    // A call refused for its arguments runs again when the model sends it unchanged: "Huế" as a province is refused once so the model can name a catalog
-    // province instead, and the same call sent again is the answer "it is a province without data", so it must reach the tool, not the stored refusal.
+    // A call refused for its arguments runs again when the model sends it unchanged: a landmark not found by its name is sent back once for its ward
+    // (areaParts), and the same call sent again means "I do not know where it is", so it must reach the tool, not the stored refusal.
     [Fact]
     public async Task RunAsync_RefusedCallSentAgainUnchanged_RunsOnce()
     {
-        // STEP-01: Script a model that sends the same suggestion for Huế twice, then answers.
-        var context = IntakeContext("Gợi ý đặc sản Huế", new AgentState { Province = "Hà Nội" });
-        var huế = System.Text.Json.JsonSerializer.SerializeToElement(new AgentSuggestionInput(TagIds: [], ExcludeTagIds: [], TasteTargets: [], Count: 5, Area: "Huế", AreaKind: "province"), AgentJson.Options);
+        // STEP-01: Script a model that sends the same suggestion around an unknown landmark twice, then answers.
+        var context = IntakeContext("Gợi ý món gần Bảo tàng Lịch sử Quốc gia", new AgentState { Province = "Hà Nội" });
+        var huế = System.Text.Json.JsonSerializer.SerializeToElement(new AgentSuggestionInput(TagIds: [], ExcludeTagIds: [], TasteTargets: [], Count: 5, Area: "Bảo tàng Lịch sử Quốc gia", AreaKind: "landmark"), AgentJson.Options);
         var llm = Scripted(new AgentLlmStep([new("a", "suggest_dish", huế)], null), new AgentLlmStep([new("b", "suggest_dish", huế)], null),
             new AgentLlmStep([], AgentTestData.Answer()));
 
@@ -1096,28 +1096,31 @@ public sealed class AgentOrchestratorTests
         result.Reply.Should().Contain("Dish");
     }
 
-    // TEST-47: A one-day suggestion is answered with the backend's list grouped by meal, so it needs no further model call and writes no plan.
-    /// <summary>Ends the turn right after the tool, remembering the meals for a follow-up.</summary>
+    // TEST-47: A one-day suggestion is worded by the model like any suggestion: its reply can answer a question about the meals
+    // ("100k có ăn được cả sáng và tối không", conversation 232 turn 11), and the backend fills {dishes} with the list grouped by meal. No plan is written.
+    /// <summary>The model words a suggestion for several meals; the list under {dishes} is grouped by meal and the meals are remembered.</summary>
     [Fact]
-    public async Task RunAsync_SuggestionForSeveralMeals_RepliesByMealWithoutWordingCall()
+    public async Task RunAsync_SuggestionForSeveralMeals_ModelWordsReplyAroundListByMeal()
     {
-        // STEP-01: Prepare context, call and llm and stub RunAsync.
+        // STEP-01: Prepare context, call and llm and stub RunAsync: read, tool call, then the reply with {dishes}.
         var context = IntakeContext("gợi ý bữa sáng, trưa, tối", new AgentState());
         var call = new AgentToolCall("s", "suggest_dish", System.Text.Json.JsonSerializer.SerializeToElement(
             new AgentSuggestionInput(TagIds: [], ExcludeTagIds: [], Count: 2, TasteTargets: [], MealSlots: ["breakfast", "lunch", "dinner"]), AgentJson.Options));
         var llm = new Mock<IAgentLlmService>();
         llm.SetupSequence(x => x.RunAsync(context, It.IsAny<bool>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(new AgentLlmStep([], new AgentOutput { Action = "use_tool", Reply = "", Tool = "suggest_dish" }))
-            .ReturnsAsync(new AgentLlmStep([call], null));
+            .ReturnsAsync(new AgentLlmStep([call], null))
+            .ReturnsAsync(new AgentLlmStep([], new AgentOutput { Action = "answer", Reply = "Được nhé, đây là món cho cả ngày: {dishes}" }));
 
         // STEP-02: Run RunAsync and keep result.
         var result = await Suggesting(llm.Object).RunAsync(context, default);
 
-        // STEP-03: Assert result.Reply, result.Snapshot and result.State.LastSuggestion!.MealSlots and verify RunAsync calls.
-        result.Reply.Should().Contain("Bữa sáng:").And.Contain("Bữa trưa:").And.Contain("Bữa tối:");
+        // STEP-03: The model's words open the reply, the list is grouped by meal, no plan is written and the meals are remembered.
+        result.Reply.Should().StartWith("Được nhé, đây là món cho cả ngày:");
+        result.Reply.Should().Contain("Bữa sáng:").And.Contain("Bữa trưa:").And.Contain("Bữa tối:").And.NotContain("{");
         result.Snapshot.Should().BeNull();
         result.State.LastSuggestion!.MealSlots.Should().Equal("breakfast", "lunch", "dinner");
-        llm.Verify(x => x.RunAsync(context, It.IsAny<bool>(), It.IsAny<CancellationToken>()), Times.Exactly(2));
+        llm.Verify(x => x.RunAsync(context, It.IsAny<bool>(), It.IsAny<CancellationToken>()), Times.Exactly(3));
     }
 
     // TEST-48: A price for one dish answered during a suggestion suggests again under it and leaves the trip budget alone.
@@ -1662,11 +1665,11 @@ public sealed class AgentOrchestratorTests
         result.Snapshot!.Items.OrderBy(item => item.ItemKey).Select(item => item.DishId).Should().Equal(3, 1);
     }
 
-    // TEST-69: When the edit is ready but the model answers with a chat line of its own that names no change ("Ừ, mình hiểu rồi nhé" over a correct edit),
-    // the reply says the change from the draft.
-    /// <summary>The fixed edit sentence names the new dish; the model's line is not shown.</summary>
+    // TEST-69: When the edit is ready and the model answers with a line of its own that names no change, the line is shown as the model wrote it
+    // and the draft still holds exactly the edit.
+    /// <summary>The backend keeps the model's reply instead of its edit sentence; the draft is the prepared change.</summary>
     [Fact]
-    public async Task RunAsync_EditReadyWithModelChatLine_SaysTheChange()
+    public async Task RunAsync_EditReadyWithModelChatLine_KeepsModelReply()
     {
         // STEP-01: Prepare state, kept and other and stub RunAsync.
         var state = AgentTestData.State() with { NumDays = 1, MealSlots = ["lunch"] };
@@ -1686,15 +1689,17 @@ public sealed class AgentOrchestratorTests
         var result = await Create(llm.Object, catalog: [AgentTestData.Dish(1), AgentTestData.Dish(2), AgentTestData.Dish(3)]).RunAsync(context, default);
 
         // STEP-03: Assert result.Reply and the result of result.Snapshot!.Items.OrderBy.
-        result.Reply.Should().NotContain("Ừ, mình hiểu rồi").And.Contain("Dish 1");
+        result.Reply.Should().Be("Ừ, mình hiểu rồi nhé.");
         result.Snapshot!.Items.OrderBy(item => item.ItemKey).Select(item => item.DishId).Should().Equal(3, 1);
     }
 
-    // TEST-70: A tool call after a ready edit runs nothing and spends no model call: the turn ends with the edit and the backend's edit sentence,
-    // never as a dish suggestion that drops the edit.
-    /// <summary>The draft holds the change, the reply names it, and the model was called once.</summary>
-    [Fact]
-    public async Task RunAsync_ToolCallAfterReadyEdit_EndsWithTheEdit()
+    // TEST-70: A tool call after a ready edit runs nothing and never turns the turn into a dish suggestion: one more model call, with tools closed,
+    // words the edit. Covers the model wording it (its reply, {changes} filled) and the model asking for a tool again (the backend's edit sentence).
+    /// <summary>The draft holds the change, the model was called twice, and the reply is the model's when it wrote one.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task RunAsync_ToolCallAfterReadyEdit_EndsWithTheEdit(bool modelWords)
     {
         // STEP-01: Prepare state, kept and other and stub RunAsync.
         var state = AgentTestData.State() with { NumDays = 1, MealSlots = ["lunch"] };
@@ -1706,16 +1711,20 @@ public sealed class AgentOrchestratorTests
         context.PreparedChanges = [new AgentChange("replace", "b", other with { DishId = 1, SourceItemId = null })];
         context.Request.ConfirmedState = state;
         var llm = new Mock<IAgentLlmService>();
-        llm.Setup(x => x.RunAsync(context, It.IsAny<bool>(), It.IsAny<CancellationToken>())).ReturnsAsync(new AgentLlmStep(
-            [new("s", "suggest_dish", System.Text.Json.JsonSerializer.SerializeToElement(new AgentSuggestionInput(TagIds: [], ExcludeTagIds: [], TasteTargets: []), AgentJson.Options))], null));
+        var toolCall = new AgentLlmStep(
+            [new("s", "suggest_dish", System.Text.Json.JsonSerializer.SerializeToElement(new AgentSuggestionInput(TagIds: [], ExcludeTagIds: [], TasteTargets: []), AgentJson.Options))], null);
+        var worded = new AgentLlmStep([], new AgentOutput { Action = "patch_proposal", Reply = "Xong, bữa trưa giờ là {changes} nhé." });
+        llm.Setup(x => x.RunAsync(context, It.IsAny<bool>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(() => modelWords && context.WordingNote is not null ? worded : toolCall);
 
         // STEP-02: Run RunAsync and keep result.
         var result = await Create(llm.Object, catalog: [AgentTestData.Dish(1), AgentTestData.Dish(2), AgentTestData.Dish(3)]).RunAsync(context, default);
 
-        // STEP-03: Assert the result of result.Snapshot!.Items.OrderBy and result.Reply and verify RunAsync calls.
+        // STEP-03: Assert the draft holds the change, the reply is the model's or the backend's edit sentence, and RunAsync ran twice.
         result.Snapshot!.Items.OrderBy(item => item.ItemKey).Select(item => item.DishId).Should().Equal(3, 1);
-        result.Reply.Should().StartWith("Mình đã sửa lịch").And.Contain("Dish 1");
-        llm.Verify(x => x.RunAsync(context, It.IsAny<bool>(), It.IsAny<CancellationToken>()), Times.Once);
+        if (modelWords) result.Reply.Should().StartWith("Xong, bữa trưa giờ là").And.Contain("Dish 1").And.NotContain("{changes}");
+        else result.Reply.Should().StartWith("Mình đã sửa lịch").And.Contain("Dish 1");
+        llm.Verify(x => x.RunAsync(context, It.IsAny<bool>(), It.IsAny<CancellationToken>()), Times.Exactly(2));
     }
 
     // TEST-71: An edit that swaps in a made-up dish with nothing issued for that meal keeps the meal's dish from the saved plan instead of leaving it empty.
@@ -1877,20 +1886,25 @@ public sealed class AgentOrchestratorTests
         return new(llm, tools, state, new(), fixture.Validator, limits, telemetry, intakeCatalog, places);
     }
 
-    // TEST-74: A short trip whose model asks for the same ranking again instead of drafting gets the draft the backend arranged, so the turn does not end
-    // with "chưa thể cập nhật" over a plan it fetched.
-    /// <summary>The repeated get_recommendation ends in a valid draft of every meal with no dish twice.</summary>
-    [Fact]
-    public async Task RunAsync_RepeatedRanking_DraftsFromTheArrangement()
+    // TEST-74: A short trip whose model asks for the same ranking again instead of drafting gets the draft the backend arranged from that ranking, so the
+    // fetched plan reaches the user. One more model call words that draft: covers the model writing the reply (its words, slots
+    // filled) and the model asking for the ranking yet again (the backend's new-plan sentence).
+    /// <summary>The repeated get_recommendation ends in a valid draft of every meal with no dish twice, worded by the model when it can.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task RunAsync_RepeatedRanking_DraftsFromTheArrangement(bool modelWords)
     {
-        // STEP-01: Prepare a complete 2-day trip and a model that sends the same get_recommendation every step.
+        // STEP-01: Prepare a complete 2-day trip and a model that sends the same get_recommendation every step, or words the held draft when asked to.
         var state = new AgentState { Province = "Da Nang", NumDays = 2, BudgetAmount = 99999999, MealSlots = ["breakfast", "lunch", "dinner"] };
         var context = IntakeContext("lập lịch đi", state);
         context.IntakeComplete = true;
         var search = new AgentRecommendationInput(Scope: "full", TagIds: [], ExcludeTagIds: [], ExcludeDishIds: [], TopK: 30);
         var call = new AgentToolCall("r", "get_recommendation", System.Text.Json.JsonSerializer.SerializeToElement(search, AgentJson.Options));
         var llm = new Mock<IAgentLlmService>();
-        llm.Setup(x => x.RunAsync(context, It.IsAny<bool>(), It.IsAny<CancellationToken>())).ReturnsAsync(new AgentLlmStep([call], null));
+        var worded = new AgentLlmStep([], new AgentOutput { Action = "create_proposal", Reply = "Đây là lịch {numDays} ngày của bạn, tổng khoảng {total} nha." });
+        llm.Setup(x => x.RunAsync(context, It.IsAny<bool>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(() => modelWords && context.WordingNote is not null ? worded : new AgentLlmStep([call], null));
 
         // STEP-02: Prepare a catalog of 20 dishes the ranking returns.
         var catalog = Enumerable.Range(1, 20).Select(id => AgentTestData.Dish(id)).ToArray();
@@ -1905,12 +1919,14 @@ public sealed class AgentOrchestratorTests
         // STEP-03: Run the turn.
         var result = await new AgentOrchestrator(llm.Object, tools, policy, new(), fixture.Validator, limits, telemetry.Object).RunAsync(context, default);
 
-        // STEP-04: Assert a valid draft holds one dish per meal, no dish twice, and the arranged draft was recorded.
+        // STEP-04: Assert a valid draft holds one dish per meal, no dish twice, the arranged draft was recorded, and the reply is the model's or the fixed one.
         result.Validation!.Errors.Should().BeEmpty();
         result.Snapshot!.Items.Should().HaveCount(6);
         result.Snapshot.Items.Select(item => (item.DayNumber, item.MealSlot)).Distinct().Should().HaveCount(6);
         result.Snapshot.Items.Select(item => item.DishId).Should().OnlyHaveUniqueItems();
         telemetry.Verify(x => x.Record("arranged_draft", It.IsAny<long>(), It.IsAny<long?>(), It.IsAny<long?>(), It.IsAny<object?>()), Times.Once);
+        if (modelWords) result.Reply.Should().StartWith("Đây là lịch 2 ngày của bạn").And.NotContain("{");
+        else result.Reply.Should().StartWith("Lịch 2 ngày").And.NotContain("{");
     }
 
     // Hoài Đức (Phở Thúy area) and Sơn Tây (Đường Lâm), about 25 km apart; a second Hoài Đức point about 1 km away.
