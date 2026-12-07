@@ -272,6 +272,12 @@ public sealed class AgentContext
     public string? CatalogAnswer { get; set; }
     /// <summary>Set after a repeated identical tool request; the next provider call must return a final output.</summary>
     public bool ToolsClosed { get; set; }
+    /// <summary>
+    /// A draft the backend already holds (a plan from its own arrangement) while one more model call writes only the reply for it; null otherwise.
+    /// </summary>
+    public AgentOutput? DraftToWord { get; set; }
+    /// <summary>What the backend already did this turn, told to the model in the call that only writes the reply (the draft or the edit is fixed).</summary>
+    public string? WordingNote { get; set; }
     /// <summary>Set when a recommendation was requested before the province and duration were known; the model asks for them.</summary>
     public bool TripDetailsMissing { get; set; }
     /// <summary>Set when the preferences question was asked before this message; once the model reads an answer in it, this turn plans.</summary>
@@ -306,6 +312,10 @@ public sealed class AgentContext
     public decimal? SuggestionSearchedKm { get; set; }
     /// <summary>Set when nothing fitted within the named place's own radius and the suggestion found dishes further out, at this many km.</summary>
     public decimal? SuggestionWidenedKm { get; set; }
+    /// <summary>The lowest price among every dish the last suggest_dish search matched (before the taste ranking picked the shown ones); null when none matched.</summary>
+    public decimal? SuggestionCheapest { get; set; }
+    /// <summary>A suggestion by meal with mealsBudget: each meal's price cap, in the order of its meals; null otherwise.</summary>
+    public decimal?[]? SuggestionMealCaps { get; set; }
     /// <summary>
     /// The changes edit_plan resolved in this turn (additions next to what meals have, replacements of named dishes, removals). The turn's draft is these
     /// changes, whatever shape the model's output takes: the model only words the reply.
@@ -344,8 +354,6 @@ public sealed class AgentContext
     public AgentScope[] ReadScopes { get; set; } = [];
     /// <summary>A tool call that left out ReadPlace was sent back once this turn; the next call is taken as it is.</summary>
     public bool ReadPlaceChecked { get; set; }
-    /// <summary>True once a suggest_dish province that is not a catalog entry went back to the model this turn (AgentToolExecutor.ProvinceNotInCatalog).</summary>
-    public bool ProvinceChecked { get; set; }
     /// <summary>True once a place that was not found, sent with no parts beyond its own name, went back to the model this turn for its address (AgentToolExecutor.PlaceNeedsParts).</summary>
     public bool PartsAsked { get; set; }
     /// <summary>Meals of this turn's rankings that the suggested dishes could not fill, filled from the whole catalog instead; told to the model as a warning.</summary>
@@ -503,8 +511,11 @@ public sealed record AgentDishSuggestion(AgentSuggestedDish[] Dishes, bool Perso
     public AgentMealGroup[]? MealGroups { get; init; }
 }
 
-/// <summary>One meal of a suggestion by meal: its slot and how many dishes of the suggestion, in order, are for it.</summary>
-public sealed record AgentMealGroup(string Meal, int Count);
+/// <summary>
+/// One meal of a suggestion by meal: its slot, how many dishes of the suggestion, in order, are for it, and the cheapest dish price the search found for
+/// that meal under the same conditions (shown or not), when known.
+/// </summary>
+public sealed record AgentMealGroup(string Meal, int Count, decimal? Cheapest = null);
 
 /// <summary>What the first ranking call of a turn chose about earlier suggestions and the plan wish.</summary>
 public sealed record AgentPlanChoice(bool FromOffered, int[]? OfferedListIds, AgentScope[]? OfferedMeals, string? Wish);

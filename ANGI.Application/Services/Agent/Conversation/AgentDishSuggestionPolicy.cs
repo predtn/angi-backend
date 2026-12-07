@@ -66,9 +66,10 @@ public static class AgentDishSuggestionPolicy
 
     /// <summary>
     /// Joins one suggestion per meal into a one-day suggestion whose reply lists the dishes under each meal. A meal with no dish says so,
-    /// and when no meal has any the first empty suggestion stays, so the model can explain it as usual.
+    /// and when no meal has any the first empty suggestion stays, so the model can explain it as usual. cheapest holds each meal's cheapest match
+    /// (shown or not), in the order of meals.
     /// </summary>
-    public static AgentDishSuggestion ByMeal(IReadOnlyList<(string Meal, AgentDishSuggestion Found)> meals)
+    public static AgentDishSuggestion ByMeal(IReadOnlyList<(string Meal, AgentDishSuggestion Found)> meals, IReadOnlyList<decimal?>? cheapest = null)
     {
         var first = meals[0].Found;
         var withDishes = meals.Where(meal => meal.Found.Dishes.Length > 0).ToArray();
@@ -88,7 +89,9 @@ public static class AgentDishSuggestionPolicy
         {
             Dishes = [.. meals.SelectMany(meal => meal.Found.Dishes)], Personalized = personalized,
             FixedReply = $"{start}\n\n{string.Join("\n\n", groups)}\n\n{next}", PriceBelow = null, PriceAbove = null, ByMeal = true,
-            MealGroups = [.. meals.Select(meal => new AgentMealGroup(meal.Meal, meal.Found.Dishes.Length))]
+            // Each meal keeps its own taste and community groups (MealLines): the joined list is not one mixed list, and asks for no AI dishes.
+            Mixed = false, AiWanted = false, AiOnly = [],
+            MealGroups = [.. meals.Select((meal, index) => new AgentMealGroup(meal.Meal, meal.Found.Dishes.Length, cheapest is not null && index < cheapest.Count ? cheapest[index] : null))]
         };
     }
 
@@ -100,12 +103,12 @@ public static class AgentDishSuggestionPolicy
     {
         // STEP-01: Return null unless this is a suggestion by meal where every meal found a dish.
         if (suggestion.MealGroups is not { Length: > 0 } groups || groups.Any(group => group.Count == 0)) return null;
-        // STEP-02: Take each meal's dishes in order and keep the lowest price.
+        // STEP-02: Take each meal's cheapest match the search found, or the lowest price among its shown dishes when that is not known.
         var meals = new List<(string Meal, decimal Price)>();
         var at = 0;
         foreach (var group in groups)
         {
-            meals.Add((group.Meal, suggestion.Dishes.Skip(at).Take(group.Count).Min(dish => dish.Price)));
+            meals.Add((group.Meal, group.Cheapest ?? suggestion.Dishes.Skip(at).Take(group.Count).Min(dish => dish.Price)));
             at += group.Count;
         }
         return (meals, meals.Sum(meal => meal.Price));
@@ -119,8 +122,15 @@ public static class AgentDishSuggestionPolicy
         foreach (var group in groups)
         {
             var label = AgentReplyBuilder.Meal(group.Meal);
-            var lines = Enumerable.Range(at, group.Count).Select(index => Line(suggestion.Dishes[index], index)).ToArray();
-            parts.Add($"{char.ToUpperInvariant(label[0])}{label[1..]}:\n{(lines.Length > 0 ? string.Join('\n', lines) : "- Chưa có món phù hợp.")}");
+            var indexes = Enumerable.Range(at, group.Count).ToArray();
+            // A meal whose dishes carry a basis lists them under the taste and community labels, as a one-meal suggestion does.
+            string Basis(string basis, string heading) => indexes.Any(index => suggestion.Dishes[index].Basis == basis)
+                ? $"{heading}\n{string.Join('\n', indexes.Where(index => suggestion.Dishes[index].Basis == basis).Select(index => Line(suggestion.Dishes[index], index)))}" : "";
+            var body = indexes.Length == 0 ? "- Chưa có món phù hợp."
+                : indexes.Any(index => suggestion.Dishes[index].Basis is not null)
+                    ? string.Join('\n', new[] { Basis(AgentSuggestionBasis.Personalized, PersonalizedLabel), Basis(AgentSuggestionBasis.Community, CommunityLabel) }.Where(part => part.Length > 0))
+                    : string.Join('\n', indexes.Select(index => Line(suggestion.Dishes[index], index)));
+            parts.Add($"{char.ToUpperInvariant(label[0])}{label[1..]}:\n{body}");
             at += group.Count;
         }
         return string.Join("\n\n", parts);

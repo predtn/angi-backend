@@ -951,9 +951,12 @@ public sealed class AgentToolExecutor(IDishRepository dishes, ITagRepository tag
                 return ArgumentError(context, $"ops[{index}]: kindTagIds chỉ dùng ID có trong catalogTags.");
             if (name is not null && catalogTags.FirstOrDefault(tag => AgentScopedPlanning.Normalize(tag.Name) == AgentScopedPlanning.Normalize(name)) is { } asTag)
                 return ArgumentError(context, $"ops[{index}]: “{AgentReplyBuilder.Safe(name)}” là tên một loại món trong catalog (tag {asTag.Id}), không phải tên một món: dùng kindTagIds=[{asTag.Id}] và dishName=null.");
-            var target = op.TargetItemKey is { } key ? source.Items.SingleOrDefault(item => item.ItemKey == key) : null;
-            if (op.TargetItemKey is not null && (target is null || op.Op == "add"))
-                return ArgumentError(context, $"ops[{index}]: targetItemKey chỉ dùng cho replace/remove và phải là itemKey có trong source.items.");
+            var keyed = op.TargetItemKey is { } key ? source.Items.SingleOrDefault(item => item.ItemKey == key) : null;
+            // An add replaces no dish, so a key on it only gives the meal (when it is a dish of the plan) and is otherwise ignored: the op's day, meal and
+            // dish still decide the change.
+            var target = op.Op == "add" ? null : keyed;
+            if (op.Op != "add" && op.TargetItemKey is not null && target is null)
+                return ArgumentError(context, $"ops[{index}]: targetItemKey phải là itemKey có trong source.items.");
             if (op.MealSlot is not null && !AgentStateValidator.Meals.Contains(op.MealSlot) || op.DayNumber is { } given && (given < 1 || given > state.NumDays))
                 return ArgumentError(context, $"ops[{index}]: dayNumber phải trong 1–{state.NumDays}, mealSlot là breakfast, lunch, dinner, snack hoặc late_night.");
             // STEP-03: A removal takes the dish named by key, by name, id or kind, or a whole meal or day only when the model read that (whole=true).
@@ -967,10 +970,10 @@ public sealed class AgentToolExecutor(IDishRepository dishes, ITagRepository tag
                 continue;
             }
             // STEP-04: Read the day; a longer trip with no day named is asked, never guessed.
-            short? day = target?.DayNumber ?? op.DayNumber ?? (state.NumDays == 1 ? (short)1 : null);
+            short? day = keyed?.DayNumber ?? op.DayNumber ?? (state.NumDays == 1 ? (short)1 : null);
             if (day is not { } dayNumber) { waiting = true; results.Add(new { op = index, status = "needs_day", numDays = state.NumDays }); continue; }
             var dayMeals = AgentStateValidator.Meals.Where(meal => source.Items.Any(item => item.DayNumber == dayNumber && item.MealSlot == meal)).ToArray();
-            var mealSlot = target?.MealSlot ?? op.MealSlot;
+            var mealSlot = keyed?.MealSlot ?? op.MealSlot;
             // STEP-05: A replacement needs one dish to replace: the key, or the meal's only dish. Several dishes in the meal are asked about.
             if (op.Op == "replace" && target is null)
             {
@@ -1030,6 +1033,7 @@ public sealed class AgentToolExecutor(IDishRepository dishes, ITagRepository tag
             if (wish is not null) ranked = ranked with { PlanWish = wish };
             var grants = context.Grants.Count;
             var reserves = context.ReserveGrants.Count;
+            var wishShort = context.WishShortMeals.Count;
             ScopedRanking ranking;
             context.State = ranked;
             _rankedMeals.Clear();
@@ -1044,6 +1048,15 @@ public sealed class AgentToolExecutor(IDishRepository dishes, ITagRepository tag
             context.Grants.RemoveRange(grants, context.Grants.Count - grants);
             context.ReserveGrants.RemoveRange(reserves, context.ReserveGrants.Count - reserves);
             if (ranking.Notice is { } notice) { context.State = start; return notice; }
+            // A wish that no candidate fits is returned as no_dish, so the meal never gets a dish the user did not ask for; the model then retries with
+            // the kind's tag (when the wish names a catalog kind) or tells the user.
+            if (wish is not null && context.WishShortMeals.Count > wishShort)
+            {
+                waiting = true;
+                results.Add(new { op = index, status = "no_dish", dayNumber, mealSlot, wish, reason = $"Không món nào trong các món được xét hợp mong muốn “{AgentReplyBuilder.Safe(wish)}”; bữa này giữ nguyên." +
+                    (kind.Length == 0 ? " Nếu mong muốn là một loại món có trong catalogTags (đồ uống, tráng miệng...), gọi lại với kindTagIds của loại đó; nếu không, nói với người dùng là chưa tìm được món như vậy cho bữa này." : " Nói với người dùng là chưa tìm được món như vậy cho bữa này.") });
+                continue;
+            }
             // STEP-08: A dish the user did not name stays within the hard leg of the day's meals next to it, nearest-ranked first, so an edit never puts a dish
             // far from the rest of the day. Nothing that close leaves the meal as it is and says how far the nearest is.
             IReadOnlyList<ANGI.Domain.Entities.Dish> offered = ranking.Picked;
@@ -1652,9 +1665,13 @@ public sealed class AgentToolExecutor(IDishRepository dishes, ITagRepository tag
             if (string.IsNullOrWhiteSpace(input.Province)) return ArgumentError(context, NoPlaceForKind);
             input = input with { AreaKind = null, AreaParts = null };
         }
-        // STEP-03: The read step heard this message name a place, and the call carries neither it nor a province or area spelled like it: it goes back once,
-        // naming the place. The earlier province of the trip state is never used in its stead.
-        if (context.ReadPlace is { } place && !context.ReadPlaceChecked && !AgentScopedPlanning.SamePlace(input.Area, place) &&
+        // STEP-03: Keep the search on the place the message names: a call with no place, or only the trip's earlier province or area, while the read step
+        // heard a place, goes back once naming it. A call that names another place runs as sent, since that is the model's reading of the message in its
+        // own spelling (a city name sent as its official province name).
+        var callPlace = !string.IsNullOrWhiteSpace(input.Area) ? input.Area : input.Province;
+        var earlierPlace = string.IsNullOrWhiteSpace(callPlace) || AgentScopedPlanning.SamePlace(callPlace, context.State.Province) ||
+            AgentScopedPlanning.SamePlace(callPlace, context.Suggested?.Area);
+        if (context.ReadPlace is { } place && !context.ReadPlaceChecked && earlierPlace && !AgentScopedPlanning.SamePlace(input.Area, place) &&
             !AgentScopedPlanning.SamePlace(input.Province, place) && input.AreaParts?.Any(part => AgentScopedPlanning.SamePlace(part, place)) != true)
         {
             context.ReadPlaceChecked = true;
@@ -1667,19 +1684,8 @@ public sealed class AgentToolExecutor(IDishRepository dishes, ITagRepository tag
         if (!string.IsNullOrWhiteSpace(input.Province) && catalogSearch is not null && string.IsNullOrWhiteSpace(input.Area) &&
             !(await catalogSearch.GetProvincesAsync(ct)).Any(known => ProvinceSearch.Same(known, input.Province)))
             input = input with { Area = input.Province.Trim(), AreaKind = "province", Province = null };
-        // A province name that is not a catalog entry goes back to the model once with the entries, before it becomes "ANGI has no data there": another name
-        // for a catalog province ("Hà Thành") is then sent as that entry. A province without data is sent again as it is.
-        // With areaParts the model already said which ward it means ("thị xã Sơn Tây" → "Phường Sơn Tây"): the place search tries them, so nothing goes back.
-        if (input.AreaKind == "province" && input.Area is { } provinceArea && !string.IsNullOrWhiteSpace(provinceArea) && catalogSearch is not null && !context.ProvinceChecked &&
-            input.AreaParts?.Any(part => !string.IsNullOrWhiteSpace(part)) != true)
-        {
-            var catalogProvinces = await catalogSearch.GetProvincesAsync(ct);
-            if (!AgentPlaceResolver.IsProvince(provinceArea.Trim(), catalogProvinces))
-            {
-                context.ProvinceChecked = true;
-                return ArgumentError(context, string.Format(System.Globalization.CultureInfo.InvariantCulture, ProvinceNotInCatalog, provinceArea.Trim(), string.Join(", ", catalogProvinces)));
-            }
-        }
+        // A province that is not a catalog entry is not refused here: the search answers province_without_data with catalogProvinces, and the model
+        // tells the user or resends another name for a catalog province itself.
         var province = !string.IsNullOrWhiteSpace(input.Province) && !ProvinceSearch.Same(input.Province, context.State.Province) ? input.Province.Trim() : context.State.Province;
         // Names the model chose from nearNames must be dishes the catalog really holds under exactly that name, so it can never make one up.
         int[]? chosen = null;
@@ -1700,7 +1706,7 @@ public sealed class AgentToolExecutor(IDishRepository dishes, ITagRepository tag
         context.Suggested = new AgentLastSuggestion(input.MealSlot, input.TagIds, input.ExcludeTagIds, input.MinPrice, input.BudgetShare ? null : input.MaxPrice,
             input.Count, input.NameQuery, input.DishForm, input.Area, input.BudgetShare, input.SortBy, input.Now, input.DishNames is { Length: > 0 } ? input.DishNames : null, input.MealSlots,
             input.AreaKind, input.AreaParts is { Length: > 0 } ? input.AreaParts : null, string.IsNullOrWhiteSpace(input.Wish) ? null : input.Wish.Trim(), input.Mixed) { Province = province };
-        context.SuggestionZone = null; context.SuggestionSearchedKm = null; context.SuggestionWidenedKm = null; context.SuggestionNoDataProvince = false; context.SuggestionProvince = null;
+        context.SuggestionZone = null; context.SuggestionSearchedKm = null; context.SuggestionWidenedKm = null; context.SuggestionNoDataProvince = false; context.SuggestionProvince = null; context.SuggestionMealCaps = null;
         // STEP-04: Prepare suggestion, record what was searched and return the result.
         var suggestion = context.DishSuggestion = meals.Length > 1 ? await SuggestByMealAsync(context, input, meals, chosen, ct) : await SuggestAsync(context, input, ct, chosen);
         // A place not found by its name, sent with no areaParts beyond its own name, goes back once for its ward, as on locate_places. Provinces and zones
@@ -1742,7 +1748,10 @@ public sealed class AgentToolExecutor(IDishRepository dishes, ITagRepository tag
         }
         // Nothing at the asked price: the nearest prices below and above are facts the reply may state, so "không có món đúng 32k" is said for certain.
         var cheapest = AgentDishSuggestionPolicy.Cheapest(suggestion);
+        // A province without data comes with the provinces ANGI does have, so the model can say where it can help, or resend another name for one of them.
+        var catalogProvinces = suggestion.AreaNotFound is not null && context.SuggestionNoDataProvince && catalogSearch is not null ? await catalogSearch.GetProvincesAsync(ct) : null;
         return new { status = suggestion.AreaNotFound is not null ? context.SuggestionNoDataProvince ? "province_without_data" : "area_not_found" : suggestion.Dishes.Length == 0 ? "nothing_found" : "suggested", suggestion.Personalized, suggestion.AroundPin, suggestion.HasPlan, suggestion.Area, suggestion.AreaNotFound,
+            catalogProvinces,
             nearestPriceBelow = suggestion.PriceBelow, nearestPriceAbove = suggestion.PriceAbove,
             // The per-meal share of the trip budget this search used, so the reply can say "150k cho 3 ngày thì mỗi bữa khoảng 16k".
             perMealCap = input.BudgetShare ? input.MaxPrice : null, fromTripBudget = input.BudgetShare ? true : (bool?)null,
@@ -1770,6 +1779,11 @@ public sealed class AgentToolExecutor(IDishRepository dishes, ITagRepository tag
             // covers those meals together; the backend lists the dishes under each meal in {dishes}.
             byMeal = suggestion.MealGroups is { } groups ? groups.Select(group => new { meal = group.Meal, dishes = group.Count }).ToArray() : null,
             cheapestByMeal = cheapest?.Meals.Select(meal => new { meal = meal.Meal, price = meal.Price }).ToArray(), cheapestTotal = cheapest?.Total,
+            // One amount for the meals together: whether their cheapest dishes fit in it, and the price cap each meal's list was searched under.
+            mealsBudget = suggestion.MealGroups is not null ? input.MealsBudget : null,
+            mealsBudgetFits = suggestion.MealGroups is not null && input.MealsBudget is { } together && cheapest is { } lowest ? lowest.Total <= together : (bool?)null,
+            capByMeal = suggestion.MealGroups is { } capped && context.SuggestionMealCaps is { } caps
+                ? capped.Select((group, index) => new { meal = group.Meal, maxPrice = index < caps.Length ? caps[index] : null }).ToArray() : null,
             dishes = suggestion.Dishes.Select(dish => new { dish.Name, dish.Restaurant, dish.Price, dish.Address, hasMeals = dish.Meals is not null, dish.Basis }) };
     }
 
@@ -1876,8 +1890,6 @@ public sealed class AgentToolExecutor(IDishRepository dishes, ITagRepository tag
         "Nếu đó thật ra là một nơi cụ thể thì dùng kind street, ward hoặc landmark.";
     /// <summary>suggest_dish sent areaKind with neither area nor province.</summary>
     internal const string NoPlaceForKind = "areaKind cần area: ghi đúng nơi người dùng vừa nêu vào area (areaKind=province cho cả một tỉnh), hoặc để cả hai là null khi tin nhắn không nêu nơi nào; rồi gọi lại với cùng các điều kiện khác.";
-    /// <summary>suggest_dish read a place as a province that is not a catalog entry; {0} is that name, {1} the catalog provinces.</summary>
-    internal const string ProvinceNotInCatalog = "\"{0}\" không phải một mục của catalogProvinces ({1}). Nếu người dùng nói tới một tỉnh trong danh sách này, kể cả bằng tên gọi khác, gọi lại với province là đúng mục đó và area=null; nếu là tỉnh ANGI chưa có dữ liệu, gọi lại y như cũ.";
     /// <summary>A place not found by its name came with no parts beyond its own name (locate_places or suggest_dish); {0} is that place, or several joined.</summary>
     internal const string PlaceNeedsParts ="Không tìm thấy \"{0}\" theo đúng tên. Gọi lại y như cũ, thêm parts (areaParts với suggest_dish) cho nơi đó: phường hoặc xã nơi đó nằm theo địa chỉ hai cấp từ 2025, rồi tên đường hoặc quận cũ ('Bảo tàng Lịch sử Quốc gia' → ['Hoàn Kiếm', 'Tràng Tiền']); nếu không biết nơi đó ở đâu, gọi lại y như cũ.";
     /// <summary>The specialty button was pressed and the call names no province or area, with none in the trip state.</summary>
@@ -1988,6 +2000,8 @@ public sealed class AgentToolExecutor(IDishRepository dishes, ITagRepository tag
         // How far the search around the named place reached, and whether that is further than the place's own radius; the reply states both.
         context.SuggestionSearchedKm = named is { Zone: null } ? area?.RadiusKm : null;
         context.SuggestionWidenedKm = named is not null && area is not null && area.RadiusKm > reach[0] && qualified.Length > 0 ? area.RadiusKm : null;
+        // The cheapest of every match, shown or not, so a suggestion by meal can say whether one amount covers the meals.
+        context.SuggestionCheapest = qualified.Length > 0 ? qualified.Min(dish => dish.Price) : null;
         // Món đã có trong lịch cũng không gợi ý lại; hết món khác thì mới dùng tới chúng.
         var shown = AgentScopedPlanning.Normalize(string.Join(' ', context.History.Where(turn => turn.Role == "assistant").Select(turn => turn.Content)
             .Concat((context.Source?.Items ?? []).Select(item => item.DishName))))!;
@@ -2114,8 +2128,8 @@ public sealed class AgentToolExecutor(IDishRepository dishes, ITagRepository tag
         varied.AddRange(ordered.Where(dish => !varied.Contains(dish)).Take(count - varied.Count));
         var province = filter.Province;
         // STEP-11: A broad idea ("Hà Nội có gì ngon") shows its dishes by basis: the taste ranking's top half when the user has a
-        // taste profile, then the most liked of the rest. A narrow request (a name, a price order, a wish, several meals) keeps one list.
-        if (input.Mixed && count >= 2 && nameQuery is null && !chosen && wishApplied is null && input.SortBy is null && usedNames is null)
+        // taste profile, then the most liked of the rest; each meal of a suggestion by meal too. A narrow request (a name, a price order, a wish) keeps one list.
+        if (input.Mixed && count >= 2 && nameQuery is null && !chosen && wishApplied is null && input.SortBy is null)
         {
             var personal = personalized ? varied.Take((count + 1) / 2).ToArray() : [];
             var taken = personal.Select(dish => AgentScopedPlanning.Normalize(dish.Name)).ToHashSet();
@@ -2339,20 +2353,47 @@ public sealed class AgentToolExecutor(IDishRepository dishes, ITagRepository tag
     /// </summary>
     private const int MaxPickCandidates = 800;
 
-    /// <summary>Suggests for each meal in turn under the same conditions, keeping a dish of one meal out of the next ones.</summary>
+    /// <summary>
+    /// Suggests for each meal in turn under the same conditions, keeping a dish of one meal out of the next ones. Each meal is shown in the taste and
+    /// community groups, as a broad one-meal suggestion is. With mealsBudget (one amount for these meals together, "100k cho cả trưa và tối"), each meal is
+    /// limited to that amount minus the cheapest dishes of the other meals when those cheapest fit in it, so any dish shown fits with the other meals' cheapest.
+    /// </summary>
     private async Task<AgentDishSuggestion> SuggestByMealAsync(AgentContext context, AgentSuggestionInput input, string[] meals, IReadOnlyList<int>? chosen, CancellationToken ct)
     {
+        // STEP-01: With an amount for the meals together, find each meal's cheapest match first (no dish above the whole amount), with no wish or
+        // specialty step so no model call is spent. The amount covers the meals when the cheapest add up to at most it; then each meal's cap is the amount
+        // minus the other meals' cheapest. When they do not, each meal stays under the whole amount and the result says the meals do not fit.
+        decimal?[]? caps = null;
+        decimal?[]? lowest = null;
+        if (input.MealsBudget is { } budget && budget > 0)
+        {
+            lowest = new decimal?[meals.Length];
+            for (var index = 0; index < meals.Length; index++)
+            {
+                await SuggestAsync(context, input with { MealSlot = meals[index], MealSlots = null, MaxPrice = Min(input.MaxPrice, budget), Mixed = false, Count = 1, Wish = null, Specialties = null }, ct, chosen);
+                lowest[index] = context.SuggestionCheapest;
+            }
+            var known = lowest.All(price => price is not null);
+            caps = known && lowest.Sum(price => price!.Value) <= budget
+                ? lowest.Select((_, index) => (decimal?)(budget - lowest.Where((_, other) => other != index).Sum(price => price!.Value))).ToArray()
+                : meals.Select(_ => (decimal?)budget).ToArray();
+        }
+        // STEP-02: Suggest each meal under its cap, in the taste and community groups, keeping the cheapest match of each meal for the reply.
         var used = new HashSet<string>(StringComparer.Ordinal);
         var found = new List<(string Meal, AgentDishSuggestion Found)>();
-        foreach (var meal in meals)
+        var cheapest = new decimal?[meals.Length];
+        for (var index = 0; index < meals.Length; index++)
         {
-            var suggestion = await SuggestAsync(context, input with { MealSlot = meal, MealSlots = null }, ct, chosen, used);
-            found.Add((meal, suggestion));
+            var suggestion = await SuggestAsync(context, input with { MealSlot = meals[index], MealSlots = null, Mixed = true, MaxPrice = caps is null ? input.MaxPrice : Min(input.MaxPrice, caps[index]) },
+                ct, chosen, used);
+            cheapest[index] = lowest?[index] ?? context.SuggestionCheapest;
+            found.Add((meals[index], suggestion));
             used.UnionWith(suggestion.Dishes.Select(dish => AgentScopedPlanning.Normalize(dish.Name)!));
         }
-        // A wish counts as applied only when every meal's pick step ran.
+        // STEP-03: Join the meals. A wish counts as applied only when every meal's pick step ran.
         var wishes = found.Select(meal => meal.Found.WishApplied).Where(applied => applied is not null).ToArray();
-        return AgentDishSuggestionPolicy.ByMeal(found) with { WishApplied = wishes.Length == 0 ? null : wishes.All(applied => applied == true) };
+        context.SuggestionMealCaps = caps;
+        return AgentDishSuggestionPolicy.ByMeal(found, cheapest) with { WishApplied = wishes.Length == 0 ? null : wishes.All(applied => applied == true) };
     }
 
     /// <summary>Restaurants with fewer reviews than this are ranked after the rest, so one five-star review does not top "đánh giá tốt nhất".</summary>
@@ -2749,7 +2790,7 @@ public sealed record AgentRecommendationInput(AgentState? State = null, string? 
 /// <summary>What a dish suggestion is limited to; every value comes from the user's own request, except the specialties, which the model names from common knowledge.</summary>
 public sealed record AgentSuggestionInput(string? Province = null, string? MealSlot = null, short[]? TagIds = null, short[]? ExcludeTagIds = null, decimal? MaxPrice = null, int Count = 1, AgentTasteTarget[]? TasteTargets = null, string? Area = null,
     decimal? MinPrice = null, string? NameQuery = null, string? DishForm = null, bool BudgetShare = false, string? SortBy = null, bool Now = false, string[]? DishNames = null, string[]? MealSlots = null,
-    string? AreaKind = null, string[]? AreaParts = null, string? Wish = null, bool Mixed = false, AgentSpecialty[]? Specialties = null);
+    string? AreaKind = null, string[]? AreaParts = null, string? Wish = null, bool Mixed = false, AgentSpecialty[]? Specialties = null, decimal? MealsBudget = null);
 
 /// <summary>A specialty the model named from common knowledge: the name as menus write it, why the place is known for it, and other spellings.</summary>
 public sealed record AgentSpecialty(string Name, string? Reason = null, string[]? Aliases = null);

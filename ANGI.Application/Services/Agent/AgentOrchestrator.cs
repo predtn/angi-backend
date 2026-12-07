@@ -135,6 +135,21 @@ public sealed class AgentOrchestrator(IAgentLlmService llm, AgentToolExecutor to
                 // STEP-18: Return the result of SuggestionTurnAsync early when context.DishSuggestion exists.
                 // Món đã được chọn xong, lần gọi này chỉ để viết câu: lỗi hay output hỏng không gọi thêm, không báo lỗi cho người dùng; SuggestionTurnAsync dùng câu cố định.
                 if (context.DishSuggestion is { } suggestion) return await SuggestionTurnAsync(context, suggestion, step.Output, turnState, timeout.Token);
+                // This call only words what the backend already holds (a plan from its arrangement, or an edit edit_plan prepared): the model's reply is
+                // taken; a failed call, a tool request or an empty reply takes the fixed sentence instead, with no retry, so the turn never breaks here.
+                if (context.WordingNote is not null)
+                {
+                    var worded = step.Failure is null && step.Tools.Length == 0 && !string.IsNullOrWhiteSpace(step.Output?.Reply) ? step.Output!.Reply : null;
+                    telemetry.Record("model_worded", context.ConversationId, context.TurnId, context.AttemptId, new { draft = context.DraftToWord is not null, worded = worded is not null });
+                    if (context.DraftToWord is { } held)
+                    {
+                        step = new([], held with { Reply = worded ?? held.Reply }, step.Tokens);
+                        context.DraftToWord = null;
+                        assembled = true;
+                    }
+                    else if (worded is null) step = new([], new AgentOutput { Action = "patch_proposal", Reply = EditReply }, step.Tokens);
+                    context.WordingNote = null;
+                }
                 // STEP-19: When step.Failure exists, skip this round when failure.Kind is InvalidSchema and schemaRepaired is false and more.
                 // Repair a malformed schema once; planning repairs have independent bounded attempts under the same deadline.
                 if (step.Failure is { } failure)
@@ -169,11 +184,18 @@ public sealed class AgentOrchestrator(IAgentLlmService llm, AgentToolExecutor to
                     throw new AgentProviderException(failure);
                 }
                 // An edit that is ready ends the turn's tool rounds: the draft is exactly its changes. A further call (suggest_dish after a ready edit_plan)
-                // would turn the turn into a dish suggestion and drop the edit, so no call runs and no model call is spent:
-                // the backend's edit sentence says the changes.
+                // would turn the turn into a dish suggestion and drop the edit, so the tools do not run. One more model call, with tools closed, writes the
+                // reply for the edit; only a turn out of model calls takes the backend's edit sentence.
                 if (step.Tools.Length > 0 && context.PreparedChanges is { Count: > 0 } && phase != AgentTurnPhase.Read)
                 {
                     telemetry.Record("tools_after_edit", context.ConversationId, context.TurnId, context.AttemptId, new { tools = step.Tools.Select(tool => tool.Name).ToArray() });
+                    if (calls + 1 < limits.MaxLlmCalls)
+                    {
+                        context.ToolsClosed = true;
+                        context.WordingNote = EditWordingNote;
+                        repaired = false;
+                        continue;
+                    }
                     step = new([], new AgentOutput { Action = "patch_proposal", Reply = EditReply }, step.Tokens);
                 }
                 // STEP-20: When step.Tools.Length > 0, throw the error from Unavailable when context.ToolsClosed is true, ++toolRounds > limits.MaxToolRounds and more.
@@ -202,7 +224,7 @@ public sealed class AgentOrchestrator(IAgentLlmService llm, AgentToolExecutor to
                         }
                         results[index] = await tools.ExecuteAsync(context, step.Tools[index], timeout.Token);
                         // A call refused for its arguments may run again unchanged once: some refusals are a one-time check that asks for exactly that
-                        // ("nếu là tỉnh ANGI chưa có dữ liệu, gọi lại y như cũ"), so the repeat must reach the tool, not the stored refusal. A second identical
+                        // ("nếu không biết nơi đó ở đâu, gọi lại y như cũ", PlaceNeedsParts), so the repeat must reach the tool, not the stored refusal. A second identical
                         // refusal is stored as usual.
                         if (!IsArgumentRefusal(results[index]) || !retriedRefusals.Add(CallKey(step.Tools[index])))
                             executedTools[CallKey(step.Tools[index])] = results[index];
@@ -236,7 +258,16 @@ public sealed class AgentOrchestrator(IAgentLlmService llm, AgentToolExecutor to
                     if (repeatedRanking && !AgentScopedPlanning.IsLongTrip(context.State) && AgentProposalBuilder.FromArranged(context) is { } arrangedPlan)
                     {
                         telemetry.Record("arranged_draft", context.ConversationId, context.TurnId, context.AttemptId, new { days = context.State.NumDays, items = arrangedPlan.Items.Length });
-                        step = new([], arrangedPlan with { Reply = context.Source is { Items.Length: > 0 } ? ArrangedUpdateReply : LongTripReply }, step.Tokens);
+                        var heldPlan = arrangedPlan with { Reply = context.Source is { Items.Length: > 0 } ? ArrangedUpdateReply : LongTripReply };
+                        // The model words the drafted plan in one more call; only a turn out of model calls takes the fixed sentence.
+                        if (calls + 1 < limits.MaxLlmCalls)
+                        {
+                            context.DraftToWord = heldPlan;
+                            context.WordingNote = context.Source is { Items.Length: > 0 } ? ArrangedUpdateWordingNote : ArrangedNewWordingNote;
+                            repaired = false;
+                            continue;
+                        }
+                        step = new([], heldPlan, step.Tokens);
                         assembled = true;
                     }
                     else
@@ -302,10 +333,8 @@ public sealed class AgentOrchestrator(IAgentLlmService llm, AgentToolExecutor to
                 if (context.PreparedChanges is { Count: > 0 } prepared && output.Action != "use_tool" && phase != AgentTurnPhase.Read)
                 {
                     telemetry.Record("prepared_changes", context.ConversationId, context.TurnId, context.AttemptId, new { output.Action, changes = prepared.Count });
-                    // The draft is exactly these changes, so the reply must say them: a reply of the model's own that names no change ("Ừ, mình hiểu rồi nhé",
-                    // "lịch chưa khớp…" over a correct edit) gives way to the fixed sentence, which the backend fills from the draft.
-                    var reply = output.Reply?.Contains("{changes}", StringComparison.Ordinal) == true ? output.Reply : EditReply;
-                    output = output with { Action = "patch_proposal", Reply = reply, Clarification = null, State = null, Items = [], EditMeals = [], Scope = new AgentScope(),
+                    // The draft is exactly these changes; the reply stays the model's own (with {changes} if it used the slot), so the chat keeps one voice.
+                    output = output with { Action = "patch_proposal", Clarification = null, State = null, Items = [], EditMeals = [], Scope = new AgentScope(),
                         BaseProposalVersion = context.ProposalVersion, Changes = [.. prepared] };
                 }
                 // Place and duration are known and no plan exists, yet the model asks for trip details again, mostly the start date or the budget
@@ -839,8 +868,8 @@ public sealed class AgentOrchestrator(IAgentLlmService llm, AgentToolExecutor to
     }
 
     /// <summary>The words of a plan the backend drafted over an existing plan from its own arrangement; the backend fills the total.</summary>
-    // Câu cố định của backend — fallback khi model đi sai: model gọi lại đúng lần xếp hạng vừa chạy thay vì lập lịch từ kết quả đó (hội thoại 194).
-    // Backend lập lịch từ kết quả đã có nên lượt này không còn câu nào của model; lịch vẫn được kiểm tra như mọi bản nháp khác.
+    // Câu cố định của backend cho lịch backend tự lập từ kết quả xếp hạng đã có (khi model gọi lại đúng lần xếp hạng đó thay vì lập lịch). Chỉ dùng khi
+    // lượt đã hết lượt gọi model hoặc lần gọi viết câu hỏng; bình thường model tự viết câu cho lịch đó (ArrangedUpdateWordingNote).
     internal const string ArrangedUpdateReply = "Mình làm lại lịch nhé, tổng giờ khoảng {total}. Bạn xem lại, ổn thì mình chốt luôn nhé.";
     /// <summary>Same wording as the new-plan template in the system prompt; slots are filled after validation.</summary>
     // Câu cố định của backend — theo thiết kế, không phải do lỗi: lịch dài bắt model viết hàng trăm món, vượt giới hạn một lần trả lời, nên backend tự ghép
@@ -860,11 +889,19 @@ public sealed class AgentOrchestrator(IAgentLlmService llm, AgentToolExecutor to
     // A model sometimes escapes its line breaks twice, and the chat then shows "\n" as text: those become real line breaks.
     private static string Raw(string? reply) => (reply ?? "").Replace("\\r\\n", "\n", StringComparison.Ordinal).Replace("\\n", "\n", StringComparison.Ordinal).Trim();
 
-    /// <summary>The reply of an edit when the model's own reply names no change; the backend fills {changes} and {total} from the draft.</summary>
-    // Câu cố định của backend — chặn model nói sai sự thật: lịch đã được sửa đúng nhưng câu của model không nêu thay đổi nào ("Ừ, mình hiểu rồi nhé") hoặc
-    // nói lịch chưa khớp (hội thoại 128). Câu của model có ô {changes} thì vẫn dùng câu của model. Câu này cũng dùng khi model xin thêm tool sau một lần sửa
-    // đã xong, để lượt đó không bị biến thành gợi ý món và làm mất phần sửa.
+    /// <summary>The reply of an edit when no model call is left to word it; the backend fills {changes} and {total} from the draft.</summary>
+    // Câu cố định của backend cho một lần sửa đã xong: chỉ dùng khi không còn lượt gọi model để viết câu, hoặc lần gọi viết câu hỏng. Câu model tự viết
+    // luôn được giữ, để cả cuộc chat chỉ có một giọng.
     private const string EditReply = "Mình đã sửa lịch: {changes}. Tổng giờ khoảng {total}; bạn xem lại, ổn thì bảo mình chốt nhé!";
+
+    /// <summary>Told to the model when edit_plan already prepared the turn's changes and it asked for more tools: write the reply for the edit only.</summary>
+    internal const string EditWordingNote = "edit_plan already prepared every change of this turn, and no tool runs again this turn. Return patch_proposal and write the reply the user sees for this edit: one or two short Vietnamese sentences saying what changed. Write {changes} where the list of changes goes and {total} for the new total; the backend fills both from the draft.";
+
+    /// <summary>Told to the model when the backend drafted the changed plan from the ranking's arrangement: write the reply only.</summary>
+    internal const string ArrangedUpdateWordingNote = "The backend has redrafted the plan from the arranged picks in the ranking result above, and that draft is used as it is; no tool runs again this turn. Write only the reply the user sees for the redrafted plan: one or two short Vietnamese sentences. Write {total} for its new total; the backend fills it from the draft. Return patch_proposal with no items and no changes.";
+
+    /// <summary>Told to the model when the backend drafted a new plan from the ranking's arrangement: write the reply only.</summary>
+    internal const string ArrangedNewWordingNote = "The backend has drafted the plan from the arranged picks in the ranking result above, and that draft is used as it is; no tool runs again this turn. Write only the reply the user sees for the new plan: one or two short Vietnamese sentences. Write {numDays}, {place} and {total} where they go; the backend fills them from the draft. Return create_proposal with no items.";
 
     /// <summary>
     /// True when the trip has a place and a duration: nothing a trip-details question asks is still needed (a missing budget plans with none).

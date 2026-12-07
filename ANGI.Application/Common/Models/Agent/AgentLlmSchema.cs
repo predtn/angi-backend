@@ -102,7 +102,7 @@ public static class AgentLlmSchema
             ["minPrice"] = Nullable(Scalar("number")), ["nameQuery"] = Nullable(Scalar("string")), ["dishForm"] = Nullable(Choice("dry", "soup")),
             ["budgetShare"] = Scalar("boolean"), ["sortBy"] = Nullable(Choice("likes", "rating")), ["now"] = Scalar("boolean"),
             ["dishNames"] = Nullable(ArrayOf(Scalar("string"))),
-            ["mealSlots"] = Nullable(ArrayOf(Choice("breakfast", "lunch", "dinner", "snack", "late_night"))),
+            ["mealSlots"] = Nullable(ArrayOf(Choice("breakfast", "lunch", "dinner", "snack", "late_night"))), ["mealsBudget"] = Nullable(Scalar("number")),
             ["areaKind"] = Nullable(Choice(PlaceKinds)), ["areaParts"] = Nullable(ArrayOf(Scalar("string"))),
             ["wish"] = Nullable(Scalar("string")), ["mixed"] = Scalar("boolean"),
             ["specialties"] = Nullable(ArrayOf(Obj(new() { ["name"] = Scalar("string"), ["reason"] = Scalar("string"), ["aliases"] = ArrayOf(Scalar("string")) })))
