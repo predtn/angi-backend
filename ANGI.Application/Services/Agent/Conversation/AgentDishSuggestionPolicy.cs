@@ -66,9 +66,10 @@ public static class AgentDishSuggestionPolicy
 
     /// <summary>
     /// Joins one suggestion per meal into a one-day suggestion whose reply lists the dishes under each meal. A meal with no dish says so,
-    /// and when no meal has any the first empty suggestion stays, so the model can explain it as usual.
+    /// and when no meal has any the first empty suggestion stays, so the model can explain it as usual. cheapest holds each meal's cheapest match
+    /// (shown or not), in the order of meals.
     /// </summary>
-    public static AgentDishSuggestion ByMeal(IReadOnlyList<(string Meal, AgentDishSuggestion Found)> meals)
+    public static AgentDishSuggestion ByMeal(IReadOnlyList<(string Meal, AgentDishSuggestion Found)> meals, IReadOnlyList<decimal?>? cheapest = null)
     {
         var first = meals[0].Found;
         var withDishes = meals.Where(meal => meal.Found.Dishes.Length > 0).ToArray();
@@ -87,8 +88,52 @@ public static class AgentDishSuggestionPolicy
         return first with
         {
             Dishes = [.. meals.SelectMany(meal => meal.Found.Dishes)], Personalized = personalized,
-            FixedReply = $"{start}\n\n{string.Join("\n\n", groups)}\n\n{next}", PriceBelow = null, PriceAbove = null, ByMeal = true
+            FixedReply = $"{start}\n\n{string.Join("\n\n", groups)}\n\n{next}", PriceBelow = null, PriceAbove = null, ByMeal = true,
+            // Each meal keeps its own taste and community groups (MealLines): the joined list is not one mixed list, and asks for no AI dishes.
+            Mixed = false, AiWanted = false, AiOnly = [],
+            MealGroups = [.. meals.Select((meal, index) => new AgentMealGroup(meal.Meal, meal.Found.Dishes.Length, cheapest is not null && index < cheapest.Count ? cheapest[index] : null))]
         };
+    }
+
+    /// <summary>
+    /// The cheapest dish of each meal of a suggestion by meal and their sum, so the reply can say for certain whether an amount covers those meals
+    /// ("100k có ăn được cả sáng và tối không"): picking the cheapest combination is arithmetic the model gets wrong. Null unless every meal has a dish.
+    /// </summary>
+    public static (IReadOnlyList<(string Meal, decimal Price)> Meals, decimal Total)? Cheapest(AgentDishSuggestion suggestion)
+    {
+        // STEP-01: Return null unless this is a suggestion by meal where every meal found a dish.
+        if (suggestion.MealGroups is not { Length: > 0 } groups || groups.Any(group => group.Count == 0)) return null;
+        // STEP-02: Take each meal's cheapest match the search found, or the lowest price among its shown dishes when that is not known.
+        var meals = new List<(string Meal, decimal Price)>();
+        var at = 0;
+        foreach (var group in groups)
+        {
+            meals.Add((group.Meal, group.Cheapest ?? suggestion.Dishes.Skip(at).Take(group.Count).Min(dish => dish.Price)));
+            at += group.Count;
+        }
+        return (meals, meals.Sum(meal => meal.Price));
+    }
+
+    /// <summary>A suggestion by meal's list: each meal's label, then its dishes one per line as slots, numbered in the order of Dishes.</summary>
+    private static string MealLines(AgentDishSuggestion suggestion, AgentMealGroup[] groups)
+    {
+        var parts = new List<string>();
+        var at = 0;
+        foreach (var group in groups)
+        {
+            var label = AgentReplyBuilder.Meal(group.Meal);
+            var indexes = Enumerable.Range(at, group.Count).ToArray();
+            // A meal whose dishes carry a basis lists them under the taste and community labels, as a one-meal suggestion does.
+            string Basis(string basis, string heading) => indexes.Any(index => suggestion.Dishes[index].Basis == basis)
+                ? $"{heading}\n{string.Join('\n', indexes.Where(index => suggestion.Dishes[index].Basis == basis).Select(index => Line(suggestion.Dishes[index], index)))}" : "";
+            var body = indexes.Length == 0 ? "- Chưa có món phù hợp."
+                : indexes.Any(index => suggestion.Dishes[index].Basis is not null)
+                    ? string.Join('\n', new[] { Basis(AgentSuggestionBasis.Personalized, PersonalizedLabel), Basis(AgentSuggestionBasis.Community, CommunityLabel) }.Where(part => part.Length > 0))
+                    : string.Join('\n', indexes.Select(index => Line(suggestion.Dishes[index], index)));
+            parts.Add($"{char.ToUpperInvariant(label[0])}{label[1..]}:\n{body}");
+            at += group.Count;
+        }
+        return string.Join("\n\n", parts);
     }
 
     /// <summary>The restaurant's address, with "cách {area} khoảng N km" when the search stayed around a named place.</summary>
@@ -124,9 +169,12 @@ public static class AgentDishSuggestionPolicy
     {
         const string ListSlot = "{dishes}";
         // STEP-01: One dish stays in the sentence; {dishes} for it is its own slots. A mixed suggestion is always the labelled list, whatever its size.
-        if (suggestion.Dishes.Length < 2 && !suggestion.Mixed) return template.Replace(ListSlot, "{name1} ở {restaurant1}, khoảng {price1}", StringComparison.Ordinal);
+        // A suggestion by meal is always the list under each meal's label.
+        if (suggestion.Dishes.Length < 2 && !suggestion.Mixed && suggestion.MealGroups is null)
+            return template.Replace(ListSlot, "{name1} ở {restaurant1}, khoảng {price1}", StringComparison.Ordinal);
         // STEP-02: Prepare the list, one line per dish; WithAddresses adds each address after its restaurant.
-        var lines = suggestion.Mixed ? GroupedLines(suggestion) : string.Join('\n', suggestion.Dishes.Select((dish, index) => Line(dish, index)));
+        var lines = suggestion.Mixed ? GroupedLines(suggestion) : suggestion.MealGroups is { } groups ? MealLines(suggestion, groups)
+            : string.Join('\n', suggestion.Dishes.Select((dish, index) => Line(dish, index)));
         // STEP-03: Find where the list goes: the {dishes} slot, else the stretch of the dishes' slots, else after the words.
         int start, end;
         if (template.IndexOf(ListSlot, StringComparison.Ordinal) is var at and >= 0) (start, end) = (at, at + ListSlot.Length);

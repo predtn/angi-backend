@@ -170,6 +170,20 @@ public static class AgentScopedPlanning
         _ => false
     };
 
+    // Side kinds the catalog tags with one or two meals (most drinks only "snack" or "breakfast, snack") although their restaurants serve them all day:
+    // a meal tag rule left 2 or 3 drinks for lunch and dinner out of 81, so "kèm nước bữa trưa" always gave the same beer.
+    private static readonly HashSet<string> AnyMealCodes = ["local_sf_drink", "local_sf_dessert", "local_sf_snack", "role.do_uong", "role.trang_mieng", "role.an_vat"];
+
+    /// <summary>
+    /// True when the required tags ask for a side kind (drinks, desserts, snacks): such dishes go on any meal their restaurant is open for, so the
+    /// search drops the meal tag rule and keeps the business hours.
+    /// </summary>
+    public static bool AnyMeal(IEnumerable<short> tagIds, IEnumerable<Domain.Entities.Tag> catalogTags)
+    {
+        var ids = tagIds.ToHashSet();
+        return catalogTags.Any(tag => ids.Contains(tag.Id) && AnyMealCodes.Contains(tag.Code));
+    }
+
     /// <summary>
     /// Splits required tags into those a dish must all have and groups it needs one of. Several category, meal role, cooking method or ingredient
     /// tags mean any of them ("cơm hoặc bún": a dish has one kind). The main-dish tag, diets, meals and unknown ids always stay required.

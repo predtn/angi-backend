@@ -174,20 +174,14 @@ public sealed class SendAgentMessageUseCase(IValidator<SendAgentMessageRequestDt
                 // One bounded web search may answer this turn: asked by the composer web switch, or by the read step when the user asks to search the web
                 // in words. A web turn answers with the web result alone, without an ANGI plan or suggestion: the user asked for the web, and extra planning
                 // would cost model calls. Its places are reference only.
+                // The web gets exactly the words the model wrote (webQuery): the backend adds no place or trip length of its own. It used to add the trip's
+                // province and days, so "Sài Gòn có gì ăn" during a Hà Nội plan came back as a 3-day Hà Nội plan (conversation 232, turns 48 and 50).
+                // With the web switch on, the read step still runs, so the model writes the query with the conversation's context.
                 if (web is not null)
                 {
-                    var known = context.State;
-                    var webRequest = new AgentWebRequest(userId, request.Content, known.NamedAreaLabel ?? known.LastSuggestion?.Area ?? known.Province, known.NumDays);
-                    context.WebStarter = () => web.SearchAsync(webRequest, ct);
+                    context.WebStarter = query => web.SearchAsync(new AgentWebRequest(userId, query, null, null), ct);
+                    context.WebSwitch = request.WebSearch;
                 }
-                // The web switch is on: no model call at all; the state, the open questions and the draft stay as they were.
-                if (context.WebStarter is not null && request.WebSearch)
-                {
-                    context.StartWeb();
-                    prepared = new("", context.State, null, null, AgentOrchestrator.WebOnly);
-                }
-                else
-                {
                 // (b) Lấy ra hai "lời mời" lượt trước để lại, rồi xóa chúng khỏi state. Mỗi lời mời chỉ có hiệu lực cho đúng lượt ngay sau nó:
                 //     - pendingSave: lượt trước Agent vừa hỏi "Bạn có muốn lưu lịch không?" (hoặc "lưu từ ngày nào?").
                 //     - DishOffered: lượt trước Agent vừa gợi ý thêm món.
@@ -238,7 +232,6 @@ public sealed class SendAgentMessageUseCase(IValidator<SendAgentMessageRequestDt
                 if (prepared.Action == "reset") prepared = prepared with { State = await ResetStateAsync(conversation, message.SequenceNo, ct) };
                 else if (prepared.Action == "discard") prepared = prepared with
                     { State = context.State with { PendingQuestion = null, PendingStateChange = null, PendingPlanningRequest = null, PlanningIntake = null, FocusDay = null, FocusMeal = null } };
-                }
             }
             // STEP-32: When context exists and prepared.Snapshot exists, set prepared.
             // Mọi đường tạo bản nháp, kể cả không qua model, đều đi qua đây nên phần giới thiệu luôn khớp với món cuối cùng.
