@@ -46,6 +46,23 @@ public sealed class AgentOrchestratorTests
         llm.Verify(x => x.RunAsync(context, It.IsAny<bool>(), It.IsAny<CancellationToken>()), Times.Exactly(3));
     }
 
+    // TEST-81: The model asked for the same spicy plan three times, changing only the quoted words ("ăn cay", "đi cay"); quotes are evidence, not part
+    // of the request, so the call key ignores them (TEST-01 covers what a repeated key does).
+    /// <summary>Arguments differing only in levelQuote or budgetQuote give the same key; any other value gives another.</summary>
+    [Fact]
+    public void WithoutQuotes_IgnoresOnlyQuoteFields()
+    {
+        // STEP-01: Prepare two calls whose arguments differ only in nested quotes, and one with another value.
+        var first = System.Text.Json.JsonSerializer.SerializeToElement(new { scope = "full", state = new { budgetQuote = "2 củ", tasteTargets = new[] { new { dimension = "spicy", target = 0.75, levelQuote = "ăn cay" } } } });
+        var second = System.Text.Json.JsonSerializer.SerializeToElement(new { scope = "full", state = new { budgetQuote = "2 củ cả chuyến", tasteTargets = new[] { new { dimension = "spicy", target = 0.75, levelQuote = "đi cay" } } } });
+        var other = System.Text.Json.JsonSerializer.SerializeToElement(new { scope = "full", state = new { budgetQuote = "2 củ", tasteTargets = new[] { new { dimension = "spicy", target = 0.5, levelQuote = "ăn cay" } } } });
+
+        // STEP-02: Assert the keys.
+        AgentOrchestrator.WithoutQuotes(first).Should().Be(AgentOrchestrator.WithoutQuotes(second));
+        AgentOrchestrator.WithoutQuotes(other).Should().NotBe(AgentOrchestrator.WithoutQuotes(first));
+        AgentOrchestrator.WithoutQuotes(first).Should().NotContain("Quote");
+    }
+
     // TEST-02: The same arguments after the trip state changed are a new request: the result from before locate_places set the day areas
     // would not fit the new state.
     /// <summary>A repeated call runs again when the state changed in between and does not close tools.</summary>
@@ -1927,6 +1944,71 @@ public sealed class AgentOrchestratorTests
         telemetry.Verify(x => x.Record("arranged_draft", It.IsAny<long>(), It.IsAny<long?>(), It.IsAny<long?>(), It.IsAny<object?>()), Times.Once);
         if (modelWords) result.Reply.Should().StartWith("Đây là lịch 2 ngày của bạn").And.NotContain("{");
         else result.Reply.Should().StartWith("Lịch 2 ngày").And.NotContain("{");
+    }
+
+    // TEST-82: "Bỏ lịch này, lập lịch 3 ngày khác": the ranking laid out the new plan, then the model called suggest_dish for the earlier specialties and
+    // the turn ended as that list, losing the plan. A suggestion after this turn's ranking does not run; the plan is drafted from the ranking.
+    /// <summary>suggest_dish after a get_recommendation that returned days is skipped and the turn ends in a draft of every meal.</summary>
+    [Fact]
+    public async Task RunAsync_SuggestAfterRanking_DraftsThePlan()
+    {
+        // STEP-01: Prepare a complete 2-day trip and a model that ranks, then asks for a suggestion, then words the draft.
+        var state = new AgentState { Province = "Da Nang", NumDays = 2, BudgetAmount = 99999999, MealSlots = ["breakfast", "lunch", "dinner"] };
+        var context = IntakeContext("bỏ lịch này, lập lịch 2 ngày khác", state);
+        context.IntakeComplete = true;
+        var rank = new AgentToolCall("r", "get_recommendation", System.Text.Json.JsonSerializer.SerializeToElement(
+            new AgentRecommendationInput(Scope: "full", TagIds: [], ExcludeTagIds: [], ExcludeDishIds: [], TopK: 30), AgentJson.Options));
+        var suggest = new AgentToolCall("s", "suggest_dish", System.Text.Json.JsonSerializer.SerializeToElement(
+            new AgentSuggestionInput(TagIds: [], ExcludeTagIds: [], TasteTargets: []), AgentJson.Options));
+        var llm = new Mock<IAgentLlmService>();
+        llm.SetupSequence(x => x.RunAsync(context, It.IsAny<bool>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new AgentLlmStep([rank], null))
+            .ReturnsAsync(new AgentLlmStep([suggest], null))
+            .ReturnsAsync(new AgentLlmStep([], new AgentOutput { Action = "create_proposal", Reply = "Lịch mới {numDays} ngày, tổng khoảng {total} nha." }));
+        var catalog = Enumerable.Range(1, 20).Select(id => AgentTestData.Dish(id)).ToArray();
+        var fixture = AgentTestData.Validator(catalog);
+        fixture.Dishes.Setup(x => x.GetCandidateIdsAsync(It.IsAny<ANGI.Application.Common.Models.Discovery.DishCandidateFilter>(), It.IsAny<int>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(catalog.Select(dish => dish.Id).ToArray());
+        var policy = new AgentConstraintGuard();
+        var limits = new AgentLimits();
+        var telemetry = new Mock<IAgentTelemetry>();
+        var tools = new AgentToolExecutor(fixture.Dishes.Object, fixture.Tags.Object, Mock.Of<IRecommendationService>(), policy, new AgentRouteEstimator(fixture.Routes.Object), limits, telemetry.Object);
+
+        // STEP-02: Run the turn.
+        var result = await new AgentOrchestrator(llm.Object, tools, policy, new(), fixture.Validator, limits, telemetry.Object).RunAsync(context, default);
+
+        // STEP-03: Assert the suggestion was skipped, no suggestion stands, and the turn is a draft of all six meals.
+        telemetry.Verify(x => x.Record("suggest_after_plan", It.IsAny<long>(), It.IsAny<long?>(), It.IsAny<long?>(), It.IsAny<object?>()), Times.Once);
+        context.DishSuggestion.Should().BeNull();
+        result.Snapshot!.Items.Should().HaveCount(6);
+        result.Reply.Should().StartWith("Lịch mới 2 ngày");
+    }
+
+    // TEST-83: A tool that started the web search for a province without ANGI data ends the turn as a web turn: the fixed opening, the trip as it was,
+    // and no further model call.
+    /// <summary>NoDataWeb with a running web search returns web_only with the opening sentence after one tool round.</summary>
+    [Fact]
+    public async Task RunAsync_NoDataWebSearch_EndsAsWebTurn()
+    {
+        // STEP-01: Prepare a Hà Nội trip, a web starter, and a model that plans in Hồ Chí Minh.
+        var state = new AgentState { Province = "Da Nang", NumDays = 2, MealSlots = ["breakfast", "lunch", "dinner"] };
+        var context = IntakeContext("lập lịch ăn ở Thành phố Hồ Chí Minh 2 ngày", state);
+        context.IntakeComplete = true;
+        context.WebStarter = _ => Task.FromResult(new AgentWebResult("ok", [], null, 1, 0, 0, 0, 0, 1, 5));
+        var rank = new AgentToolCall("r", "get_recommendation", System.Text.Json.JsonSerializer.SerializeToElement(
+            new AgentRecommendationInput(Province: "Thành phố Hồ Chí Minh", Scope: "full", TagIds: [], ExcludeTagIds: [], ExcludeDishIds: [], TopK: 30), AgentJson.Options));
+        var llm = new Mock<IAgentLlmService>();
+        llm.Setup(x => x.RunAsync(context, It.IsAny<bool>(), It.IsAny<CancellationToken>())).ReturnsAsync(new AgentLlmStep([rank], null));
+        var catalog = new Mock<ANGI.Application.Common.Interfaces.Repositories.Agent.IAgentCatalogRepository>();
+        catalog.Setup(x => x.GetProvincesAsync(It.IsAny<CancellationToken>())).ReturnsAsync(["Da Nang"]);
+
+        // STEP-02: Run the turn.
+        var result = await Create(llm.Object, catalogSearch: catalog.Object).RunAsync(context, default);
+
+        // STEP-03: Assert a web turn with the opening, the trip kept and one model call.
+        result.Reply.Should().Be(AgentOrchestrator.NoDataWebReply("Thành phố Hồ Chí Minh"));
+        result.State.Province.Should().Be("Da Nang");
+        llm.Verify(x => x.RunAsync(context, It.IsAny<bool>(), It.IsAny<CancellationToken>()), Times.Once);
     }
 
     // Hoài Đức (Phở Thúy area) and Sơn Tây (Đường Lâm), about 25 km apart; a second Hoài Đức point about 1 km away.
