@@ -104,18 +104,18 @@ public static class AgentDayClustering
     }
 
     /// <summary>
-    /// Keeps the dishes within <see cref="HardLegKm"/> of every adjacent point, in their order, so nobody rides more than 10 km
+    /// Keeps the dishes within <paramref name="limitKm"/> (by default <see cref="HardLegKm"/>) of every adjacent point, in their order, so nobody rides more than 10 km
     /// between meals. <paramref name="nearestKm"/> is the shortest such worst leg among all dishes, for telling the user how far the nearest one is.
     /// </summary>
     public static T[] WithinHardLeg<T>(IReadOnlyList<T> ranked, Func<T, (double Latitude, double Longitude)?> position,
-        IReadOnlyList<(double Latitude, double Longitude)> adjacent, out double? nearestKm)
+        IReadOnlyList<(double Latitude, double Longitude)> adjacent, out double? nearestKm, double limitKm = HardLegKm)
     {
         nearestKm = null;
         if (adjacent.Count == 0) return [.. ranked];
         double Worst(T item) => position(item) is { } at ? adjacent.Max(other => Km(at.Latitude, at.Longitude, other.Latitude, other.Longitude)) : double.MaxValue;
         var legs = ranked.Select(item => (Item: item, Km: Worst(item))).ToArray();
         nearestKm = legs.Where(leg => leg.Km < double.MaxValue).Select(leg => (double?)Math.Round(leg.Km, 1)).Min();
-        return [.. legs.Where(leg => leg.Km <= HardLegKm).Select(leg => leg.Item)];
+        return [.. legs.Where(leg => leg.Km <= limitKm).Select(leg => leg.Item)];
     }
 
     /// <summary>
@@ -205,10 +205,18 @@ public static class AgentDayClustering
     private static IEnumerable<Option> Usable(IReadOnlyList<Option> options, ISet<string> usedNames, ISet<string> today)
     {
         var fresh = options.Where(option => !usedNames.Contains(option.Name) && !today.Contains(option.Name)).ToArray();
+        // A day does not take two dishes of one kind ("Phở bò tái lăn" and "Phở bò chín") while a dish of another kind is left.
+        var kinds = today.Select(Kind).ToHashSet(StringComparer.Ordinal);
+        var otherKind = fresh.Where(option => !kinds.Contains(Kind(option.Name))).ToArray();
+        if (otherKind.Length > 0) return otherKind;
         if (fresh.Length > 0) return fresh;
         var notToday = options.Where(option => !today.Contains(option.Name)).ToArray();
         return notToday.Length > 0 ? notToday : options;
     }
+
+    /// <summary>The kind of a dish for keeping a day varied: the first two words of its name, lower case ("phở bò", "bún chả"); a one-word name is its own kind.</summary>
+    public static string Kind(string name) =>
+        string.Join(' ', name.ToLowerInvariant().Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Take(2));
 
     private static int IndexOf(IReadOnlyList<Option> options, Option option)
     {

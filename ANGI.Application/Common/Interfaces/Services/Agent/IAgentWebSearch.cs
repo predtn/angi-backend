@@ -10,4 +10,7 @@ public interface IAgentWebSearch
 {
     /// <summary>The places found, or a result with status limit or failed; never throws for provider problems.</summary>
     Task<AgentWebResult> SearchAsync(AgentWebRequest request, CancellationToken ct);
+
+    /// <summary>Whether a search can run for this user today (set up and under the daily limit), without using one.</summary>
+    bool HasSearchLeft(int userId) => true;
 }

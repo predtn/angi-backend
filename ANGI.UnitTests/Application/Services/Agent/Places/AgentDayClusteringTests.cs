@@ -14,6 +14,28 @@ public sealed class AgentDayClusteringTests
     /// <summary>A candidate dish at the given place.</summary>
     private static Option At(int id, string name, (double Lat, double Lng) place) => new(id, name, place.Lat, place.Lng);
 
+    // TEST-10: A plan from five specialties put "Phở Bò Tái Lăn", "Phở Bò Tái Chín" and "Phở Bò Chín" on one day. A day takes a dish of another kind
+    // (another first two words) while one is left, and repeats a kind only when nothing else fits.
+    /// <summary>Lunch skips a second "phở bò" for the next dish; with only phở left it still takes one.</summary>
+    [Fact]
+    public void Arrange_AvoidsTwoDishesOfOneKindInADay()
+    {
+        // STEP-01: Breakfast is a phở bò; lunch ranks another phở bò first and bún chả second; dinner has phở only.
+        var lists = new Dictionary<string, Option[]>
+        {
+            ["breakfast"] = [At(1, "Phở Bò Tái Lăn", HoanKiem)],
+            ["lunch"] = [At(2, "Phở Bò Chín", HoanKiem), At(3, "Bún chả chấm", BaDinh)],
+            ["dinner"] = [At(4, "Phở bò tái chín", BaDinh)]
+        };
+
+        // STEP-02: Arrange one day.
+        var plan = AgentDayClustering.Arrange([1], ["breakfast", "lunch", "dinner"], (_, meal) => lists[meal], 5, new HashSet<string>()).Single();
+
+        // STEP-03: Assert lunch took bún chả and dinner still has its only dish.
+        plan.Meals.Select(pick => pick.Dish.DishId).Should().Equal(1, 3, 4);
+        AgentDayClustering.Kind("Phở Bò Tái Lăn").Should().Be(AgentDayClustering.Kind("phở bò chín"));
+    }
+
     // TEST-01: Lunch takes a lower-ranked dish near breakfast instead of the top dish across the city.
     /// <summary>Rank decides only among dishes within the leg distance.</summary>
     [Fact]

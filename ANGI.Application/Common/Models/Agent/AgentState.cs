@@ -300,6 +300,10 @@ public sealed class AgentContext
     public bool LocatedThisTurn { get; set; }
     /// <summary>A new plan in this turn dropped the places of the earlier plan.</summary>
     public bool PlacesDropped { get; set; }
+    /// <summary>A get_recommendation in this turn made a whole new plan (newPlan on the full trip): the earlier plan's dishes are not "replaced" dishes.</summary>
+    public bool NewWholePlan { get; set; }
+    /// <summary>A plan from the shown list found fewer listed dishes (Listed) than meals to fill (Meals): each listed dish goes first, the rest come from the catalog.</summary>
+    public (int Listed, int Meals)? OfferedTooFew { get; set; }
     public bool ItineraryChanged => MovedDays.Length > 0;
     /// <summary>
     /// True when ANGI has no restaurant around the point the user pinned on the map. A fact for the model to tell; the backend writes no place sentence of its own
@@ -386,6 +390,10 @@ public sealed class AgentContext
     public Func<string, Task<AgentWebResult>>? WebStarter { get; set; }
     /// <summary>The composer's web switch is on: the read step still runs, so the model writes the web query with the conversation's context.</summary>
     public bool WebSwitch { get; set; }
+    /// <summary>Whether the user still has a web search today; null when unknown (taken as yes). Set by the use case.</summary>
+    public Func<bool>? WebLeft { get; set; }
+    /// <summary>The province without ANGI data this turn searched the web for: the turn answers with the web places alone.</summary>
+    public string? NoDataWeb { get; set; }
     /// <summary>The web search running beside this turn (asked by the composer's web switch or by the read step's webSearch flag).</summary>
     public Task<AgentWebResult>? WebTask { get; set; }
 
