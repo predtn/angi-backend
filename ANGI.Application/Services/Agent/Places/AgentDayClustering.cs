@@ -3,7 +3,7 @@ namespace ANGI.Application.Services.Agent.Places;
 /// <summary>
 /// Keeps the meals of one day close together. Reco ranks every meal on its own, so the top dish of breakfast, lunch and dinner can sit
 /// at opposite ends of a province. For each day this picks one dish per meal, walking from meal to meal: the next meal takes its
-/// best-ranked dish within <c>legKm</c> of the previous one, else its nearest dish within <see cref="HardLegKm"/>; a meal with no dish that
+/// best-ranked dish within <c>legKm</c> (5 km unless the user said otherwise) of the previous one, else its nearest dish within <see cref="HardLegKm"/>, which the reply reports; a meal with no dish that
 /// close stays empty (nobody rides 20 km between breakfast and lunch). Only catalog coordinates and rank order
 /// are read, never the user's words.
 /// </summary>
@@ -104,18 +104,18 @@ public static class AgentDayClustering
     }
 
     /// <summary>
-    /// Keeps the dishes within <see cref="HardLegKm"/> of every adjacent point, in their order, so nobody rides more than 10 km
+    /// Keeps the dishes within <paramref name="limitKm"/> (by default <see cref="HardLegKm"/>) of every adjacent point, in their order, so nobody rides more than 10 km
     /// between meals. <paramref name="nearestKm"/> is the shortest such worst leg among all dishes, for telling the user how far the nearest one is.
     /// </summary>
     public static T[] WithinHardLeg<T>(IReadOnlyList<T> ranked, Func<T, (double Latitude, double Longitude)?> position,
-        IReadOnlyList<(double Latitude, double Longitude)> adjacent, out double? nearestKm)
+        IReadOnlyList<(double Latitude, double Longitude)> adjacent, out double? nearestKm, double limitKm = HardLegKm)
     {
         nearestKm = null;
         if (adjacent.Count == 0) return [.. ranked];
         double Worst(T item) => position(item) is { } at ? adjacent.Max(other => Km(at.Latitude, at.Longitude, other.Latitude, other.Longitude)) : double.MaxValue;
         var legs = ranked.Select(item => (Item: item, Km: Worst(item))).ToArray();
         nearestKm = legs.Where(leg => leg.Km < double.MaxValue).Select(leg => (double?)Math.Round(leg.Km, 1)).Min();
-        return [.. legs.Where(leg => leg.Km <= HardLegKm).Select(leg => leg.Item)];
+        return [.. legs.Where(leg => leg.Km <= limitKm).Select(leg => leg.Item)];
     }
 
     /// <summary>
@@ -170,6 +170,27 @@ public static class AgentDayClustering
         return result;
     }
 
+    /// <summary>The middle of some points (the average of their coordinates, close enough within one city); null when there are none.</summary>
+    public static (double Latitude, double Longitude)? Centroid(IReadOnlyCollection<(double Latitude, double Longitude)> points) =>
+        points.Count == 0 ? null : (points.Average(point => point.Latitude), points.Average(point => point.Longitude));
+
+    /// <summary>
+    /// Keeps a trip without an itinerary in one area: a meal's dishes within <see cref="DefaultLegKm"/> of the trip's center, in rank order; with none that close,
+    /// those within <see cref="HardLegKm"/> (<paramref name="widened"/>); with none of those either, nothing. A dish not yet in the trip (<paramref name="usedNames"/>)
+    /// is looked for first at each distance, so a day reaches 10 km before repeating another day's dishes. <paramref name="nearestKm"/> is the nearest dish's distance.
+    /// </summary>
+    public static Option[] AroundCenter(IReadOnlyList<Option> options, (double Latitude, double Longitude) center, out bool widened, out double? nearestKm,
+        ISet<string>? usedNames = null)
+    {
+        double From(Option option) => Km(center.Latitude, center.Longitude, option.Latitude, option.Longitude);
+        nearestKm = options.Count == 0 ? null : Math.Round(options.Min(From), 1);
+        var near = options.Where(option => From(option) <= DefaultLegKm).ToArray();
+        var wider = options.Where(option => From(option) <= HardLegKm).ToArray();
+        bool Fresh(Option option) => usedNames is null || !usedNames.Contains(option.Name);
+        widened = !near.Any(Fresh) && wider.Any(Fresh) || near.Length == 0 && wider.Length > 0;
+        return widened ? wider : near;
+    }
+
     public static double Km(double lat1, double lng1, double lat2, double lng2)
     {
         static double Rad(double degrees) => degrees * Math.PI / 180;
@@ -190,7 +211,8 @@ public static class AgentDayClustering
             var usable = Usable(candidates(day, meal), usedNames, picks.Select(pick => pick.Dish.Name).ToHashSet()).ToArray();
             var options = usable.Take(Depth).ToArray();
             if (options.Length == 0) continue;
-            var close = options.FirstOrDefault(option => Distance(previous, option) <= legKm);
+            // Within legKm first, from the top dishes and then deeper in the list: a closer dish beats a better-ranked one farther away.
+            var close = options.FirstOrDefault(option => Distance(previous, option) <= legKm) ?? usable.Skip(Depth).FirstOrDefault(option => Distance(previous, option) <= legKm);
             // Beyond legKm: the nearest of the top dishes, else the best-ranked dish deeper in the list, still within HardLegKm; none means the meal stays empty.
             var next = close ?? options.Where(option => Distance(previous, option) <= HardLegKm).MinBy(option => Distance(previous, option))
                 ?? usable.Skip(Depth).FirstOrDefault(option => Distance(previous, option) <= HardLegKm);
@@ -205,10 +227,18 @@ public static class AgentDayClustering
     private static IEnumerable<Option> Usable(IReadOnlyList<Option> options, ISet<string> usedNames, ISet<string> today)
     {
         var fresh = options.Where(option => !usedNames.Contains(option.Name) && !today.Contains(option.Name)).ToArray();
+        // A day does not take two dishes of one kind ("Phở bò tái lăn" and "Phở bò chín") while a dish of another kind is left.
+        var kinds = today.Select(Kind).ToHashSet(StringComparer.Ordinal);
+        var otherKind = fresh.Where(option => !kinds.Contains(Kind(option.Name))).ToArray();
+        if (otherKind.Length > 0) return otherKind;
         if (fresh.Length > 0) return fresh;
         var notToday = options.Where(option => !today.Contains(option.Name)).ToArray();
         return notToday.Length > 0 ? notToday : options;
     }
+
+    /// <summary>The kind of a dish for keeping a day varied: the first two words of its name, lower case ("phở bò", "bún chả"); a one-word name is its own kind.</summary>
+    public static string Kind(string name) =>
+        string.Join(' ', name.ToLowerInvariant().Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Take(2));
 
     private static int IndexOf(IReadOnlyList<Option> options, Option option)
     {

@@ -51,8 +51,12 @@ public sealed class AgentOrchestrator(IAgentLlmService llm, AgentToolExecutor to
         var executedTools = new Dictionary<string, System.Text.Json.JsonElement>(StringComparer.Ordinal);
         // A call is the same request when the tool, its arguments and the trip state match. The state is read after the call ran: the call's own
         // state change does not make the next identical call new.
-        string CallKey(AgentToolCall call) => call.Name + ":" + call.Arguments.GetRawText() + ":" + AgentJson.Write(context.State);
+        // Quotes of the user's words (levelQuote, budgetQuote) are only evidence for a value, so a call that differs from an earlier one only in its quotes
+        // is the same request.
+        string CallKey(AgentToolCall call) => call.Name + ":" + WithoutQuotes(call.Arguments) + ":" + AgentJson.Write(context.State);
         var retriedRefusals = new HashSet<string>(StringComparer.Ordinal);
+        // A get_recommendation in this turn returned days laid out for the plan.
+        var planRanked = false;
         static bool IsArgumentRefusal(System.Text.Json.JsonElement result) => result.ValueKind == System.Text.Json.JsonValueKind.Object &&
             result.TryGetProperty("status", out var status) && status.ValueKind == System.Text.Json.JsonValueKind.String && status.GetString() == "invalid_arguments";
         var turnStarted = Stopwatch.GetTimestamp();
@@ -214,6 +218,17 @@ public sealed class AgentOrchestrator(IAgentLlmService llm, AgentToolExecutor to
                         // trả lại nguyên vẹn, để model dùng đúng dữ liệu đó thay vì viết "chưa cập nhật được".
                         // The trip state is part of the key: after locate_places set the day areas, the same get_recommendation arguments are a new
                         // request, and the result from before would not fit the new state.
+                        // A dish suggestion after this turn's ranking already laid out the plan would make the turn a list and drop the plan (a new plan
+                        // ended as the earlier specialty list). It does not run: the plan is drafted from that ranking as for a repeated ranking call.
+                        if (step.Tools[index].Name == "suggest_dish" && planRanked)
+                        {
+                            context.ToolsClosed = true;
+                            telemetry.Record("suggest_after_plan", context.ConversationId, context.TurnId, context.AttemptId);
+                            repeatedRanking = true;
+                            results[index] = System.Text.Json.JsonSerializer.SerializeToElement(new { status = "skipped",
+                                instruction = "Lượt này đã xếp lịch từ get_recommendation ở trên, nên không gợi ý món nữa. Trả create_proposal từ suggestedDays của kết quả đó." });
+                            continue;
+                        }
                         if (executedTools.TryGetValue(CallKey(step.Tools[index]), out var earlier))
                         {
                             context.ToolsClosed = true;
@@ -228,9 +243,15 @@ public sealed class AgentOrchestrator(IAgentLlmService llm, AgentToolExecutor to
                         // refusal is stored as usual.
                         if (!IsArgumentRefusal(results[index]) || !retriedRefusals.Add(CallKey(step.Tools[index])))
                             executedTools[CallKey(step.Tools[index])] = results[index];
+                        planRanked |= step.Tools[index].Name == "get_recommendation" && results[index].ValueKind == System.Text.Json.JsonValueKind.Object &&
+                            results[index].TryGetProperty("suggestedDays", out var days) && days.ValueKind == System.Text.Json.JsonValueKind.Array && days.GetArrayLength() > 0;
                     }
                     // Giữ liên kết call ID -> result để lần gọi LLM kế tiếp nhận đúng dữ liệu vừa lấy.
                     context.Exchanges.Add(new(step.Tools, results));
+                    // A province without ANGI data started a web search: the turn answers with the web places under one fixed opening, keeping the trip
+                    // and the draft as they were, as a web turn does. No further model call is needed.
+                    if (context.NoDataWeb is { } noDataPlace && context.WebTask is not null)
+                        return new(NoDataWebReply(noDataPlace), turnState, null, null, WebOnly);
                     phase = AgentTurnPhase.Act;
                     context.ForcedTool = null;
                     // The duration and province the read heard stay known for the rest of the turn (TripKnown), though the read state itself is gone.
@@ -710,7 +731,8 @@ public sealed class AgentOrchestrator(IAgentLlmService llm, AgentToolExecutor to
                 var draftTotal = validated.Snapshot.Items.Sum(item => item.Price);
                 var reviewedState = context.State with { FocusDay = null, FocusMeal = null, PlanningIntake = null,
                     BudgetOffer = context.State.BudgetAmount is { } limit && draftTotal > limit ? draftTotal : null,
-                    ReplacedDishNames = AgentScopedPlanning.Replaced(context.State, context.Source, validated.Snapshot),
+                    // A whole new plan replaces the earlier plan, it does not swap its dishes out: only redoing or editing a plan adds to the replaced names.
+                    ReplacedDishNames = context.NewWholePlan ? null : AgentScopedPlanning.Replaced(context.State, context.Source, validated.Snapshot),
                     SkippedMeals = AgentConstraintGuard.Uncovered(context.State.SkippedMeals ?? [], validated.Snapshot.Items),
                     DistanceSkippedMeals = AgentConstraintGuard.Uncovered(context.State.DistanceSkippedMeals ?? [], validated.Snapshot.Items) };
                 // STEP-38: Return the new result.
@@ -768,6 +790,24 @@ public sealed class AgentOrchestrator(IAgentLlmService llm, AgentToolExecutor to
 
     /// <summary>Route legs are fetched per day from a paid map service for each validation; a long trip skips them in chat and the saved roadmap fetches a day's route when it is opened.</summary>
     private static bool Routes(AgentContext context) => !AgentScopedPlanning.IsLongTrip(context.State);
+
+    private static readonly HashSet<string> QuoteFields = ["levelQuote", "budgetQuote"];
+
+    /// <summary>The tool arguments as JSON text with every quote field removed at any depth, for comparing two calls.</summary>
+    public static string WithoutQuotes(System.Text.Json.JsonElement arguments)
+    {
+        static System.Text.Json.Nodes.JsonNode? Strip(System.Text.Json.Nodes.JsonNode? node)
+        {
+            if (node is System.Text.Json.Nodes.JsonObject obj)
+                foreach (var (name, value) in obj.ToArray())
+                    if (QuoteFields.Contains(name)) obj.Remove(name);
+                    else Strip(value);
+            else if (node is System.Text.Json.Nodes.JsonArray array)
+                foreach (var item in array) Strip(item);
+            return node;
+        }
+        return Strip(System.Text.Json.Nodes.JsonNode.Parse(arguments.GetRawText()))?.ToJsonString() ?? "";
+    }
 
     /// <summary>Characters of the turn data the model reads, the measure MaxContextCharacters limits.</summary>
     private static int ContextSize(AgentContext context) => AgentJson.Write(new { context.State, Source = AgentProposalBuilder.ForPrompt(context),
@@ -881,6 +921,10 @@ public sealed class AgentOrchestrator(IAgentLlmService llm, AgentToolExecutor to
 
     /// <summary>The action of a turn answered by the web search alone; nothing else in the conversation changes.</summary>
     public const string WebOnly = "web_only";
+
+    /// <summary>The opening of a turn that searched the web because ANGI has no data in the place; the web block follows it.</summary>
+    public static string NoDataWebReply(string place) =>
+        $"ANGI hiện chưa có dữ liệu món ăn ở {AgentReplyBuilder.Safe(place)}, mình tìm tham khảo trên web cho bạn nè:";
 
     /// <summary>The action of a turn that left an open save question unanswered; the use case keeps that question for the next turn.</summary>
     public const string SaveUnclear = "save_unclear";

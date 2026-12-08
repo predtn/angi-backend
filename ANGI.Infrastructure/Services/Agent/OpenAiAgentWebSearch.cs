@@ -62,13 +62,19 @@ public sealed class OpenAiAgentWebSearch(HttpClient http, IOptions<AiSettings> s
     /// <summary>The time a second call needs: normal calls took 9–18 s, the slowest that worked 38 s.</summary>
     internal const int RetryMinSecondsLeft = 40;
 
+    /// <inheritdoc />
+    public bool HasSearchLeft(int userId) => Configured && (cache.TryGetValue(DayKey(userId), out int used) ? used : 0) < limits.WebSearchesPerDay;
+
+    private bool Configured => !string.IsNullOrWhiteSpace(settings.Value.ApiKey) && !string.IsNullOrWhiteSpace(settings.Value.Model) && http.BaseAddress is not null;
+
+    // The day is Vietnam's day: the count starts again at midnight for the user.
+    private static string DayKey(int userId) => $"agent-web:{userId}:{DateTime.UtcNow.AddHours(7):yyyy-MM-dd}";
+
     public async Task<AgentWebResult> SearchAsync(AgentWebRequest request, CancellationToken ct)
     {
         var clock = Stopwatch.StartNew();
-        if (string.IsNullOrWhiteSpace(settings.Value.ApiKey) || string.IsNullOrWhiteSpace(settings.Value.Model) || http.BaseAddress is null)
-            return AgentWebResult.Failed(0);
-        // The day is Vietnam's day: the count starts again at midnight for the user.
-        var key = $"agent-web:{request.UserId}:{DateTime.UtcNow.AddHours(7):yyyy-MM-dd}";
+        if (!Configured) return AgentWebResult.Failed(0);
+        var key = DayKey(request.UserId);
         var used = cache.GetOrCreate(key, entry => { entry.AbsoluteExpirationRelativeToNow = TimeSpan.FromHours(26); return 0; });
         if (used >= limits.WebSearchesPerDay) return new("limit", [], null, 0, 0, 0, 0, 0, used, limits.WebSearchesPerDay);
         cache.Set(key, used + 1, TimeSpan.FromHours(26));

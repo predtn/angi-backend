@@ -181,6 +181,8 @@ public sealed class SendAgentMessageUseCase(IValidator<SendAgentMessageRequestDt
                 {
                     context.WebStarter = query => web.SearchAsync(new AgentWebRequest(userId, query, null, null), ct);
                     context.WebSwitch = request.WebSearch;
+                    // A province without ANGI data searches the web on its own only while the user has a search left today.
+                    context.WebLeft = () => web.HasSearchLeft(userId);
                 }
                 // (b) Lấy ra hai "lời mời" lượt trước để lại, rồi xóa chúng khỏi state. Mỗi lời mời chỉ có hiệu lực cho đúng lượt ngay sau nó:
                 //     - pendingSave: lượt trước Agent vừa hỏi "Bạn có muốn lưu lịch không?" (hoặc "lưu từ ngày nào?").
