@@ -811,6 +811,39 @@ public sealed class AgentToolExecutorTests
         }
     }
 
+    // TEST-149: A trip without an itinerary stays around one area: the second day takes new dishes within 5 km of the first day's, else within 10 km with a
+    // warning; farther dishes are never taken. Two groups of dishes lie 6.7 km or 16.7 km apart; day 1 takes one group, day 2 the other only when it is
+    // within 10 km, and otherwise repeats dishes of the first day's area.
+    /// <summary>Day 2 at 6.7 km is taken with a warning; dishes 16.7 km away are not taken.</summary>
+    [Theory]
+    [InlineData(16.11, true)]
+    [InlineData(16.2, false)]
+    public async Task ExecuteAsync_TripWithoutItinerary_KeepsDaysAroundOneArea(double secondGroupLatitude, bool dayTwoFilled)
+    {
+        // STEP-01: Prepare two dishes near each other and two more at the given latitude.
+        ANGI.Domain.Entities.Dish Make(int id, decimal latitude) { var dish = AgentTestData.Dish(id); dish.Restaurant!.Latitude = latitude; return dish; }
+        var far = (decimal)secondGroupLatitude;
+        var fixture = AgentTestData.Validator(Make(1, 16.05m), Make(2, 16.051m), Make(3, far), Make(4, far + 0.001m));
+        fixture.Dishes.Setup(x => x.GetCandidateIdsAsync(It.IsAny<DishCandidateFilter>(), 2000, It.IsAny<CancellationToken>())).ReturnsAsync(new[] { 1, 2, 3, 4 });
+        var context = AgentTestData.Context();
+        context.State = context.State with { NumDays = 2, MealSlots = ["lunch", "dinner"], DayAreas = null };
+        var tools = new AgentToolExecutor(fixture.Dishes.Object, fixture.Tags.Object, Mock.Of<IRecommendationService>(), new(), new(fixture.Routes.Object), new(), Mock.Of<IAgentTelemetry>());
+
+        // STEP-02: Plan both days.
+        var result = await tools.ExecuteAsync(context, Call(Input()), CancellationToken.None);
+
+        // STEP-03: Assert day 2 follows the first day's area.
+        var warnings = result.GetProperty("warnings").EnumerateArray().Select(x => x.GetString()).ToArray();
+        var picked = result.GetProperty("suggestedDays").EnumerateArray()
+            .SelectMany(day => day.GetProperty("meals").EnumerateArray().Select(meal => meal.GetProperty("dishId").GetInt32())).ToArray();
+        if (dayTwoFilled)
+        {
+            warnings.Should().Contain(x => x!.Contains("quanh khu vực các ngày khác của chuyến đi"));
+            picked.Should().BeEquivalentTo([1, 2, 3, 4]);
+        }
+        else picked.Should().HaveCount(4).And.Match(ids => ids.All(id => id <= 2) || ids.All(id => id >= 3));
+    }
+
     // TEST-27: A day search ranks each declared meal on its own pool, reports a real empty meal and clears it after a slot search.
     /// <summary>A day search ranks each declared meal on its own pool, so a popular meal cannot hide another meal; real gaps stay visible.</summary>
     [Fact]
@@ -3832,13 +3865,14 @@ public sealed class AgentToolExecutorTests
         context.PreparedChanges.Should().ContainSingle().Which.Item.Should().Match<AgentItem>(item => item.DishId == 5 && item.MealSlot == "lunch");
     }
 
-    // TEST-148: A dish we choose beside a meal's dish (a drink with lunch) is eaten at that meal, so it stays within 5 km of it; one about 7 km away used to
-    // be taken because the edit allowed the day's 10 km leg. Nothing that close leaves the meal as it is and says how far the nearest is.
-    /// <summary>A drink 2 km from lunch is added; one 7 km away is no_dish with the 5 km reason.</summary>
+    // TEST-148: A dish we choose beside a meal's dish (a drink with lunch) is eaten at that meal, so it is taken within 5 km of it first. With nothing that
+    // close one within 10 km is taken and the result says so; with nothing within 10 km the meal is kept as it is and the result says how far the nearest is.
+    /// <summary>A drink 2 km from lunch is added; one 7 km away is added with a distance note; one 11 km away is no_dish.</summary>
     [Theory]
-    [InlineData(0.018, "ready")]
-    [InlineData(0.063, "needs_input")]
-    public async Task Add_DrinkBesideMeal_StaysWithinFiveKm(double northDegrees, string status)
+    [InlineData(0.018, "ready", null)]
+    [InlineData(0.063, "ready", "đã lấy món trong 10 km")]
+    [InlineData(0.1, "needs_input", "kể cả nới tới 10 km quanh các món khác của bữa này")]
+    public async Task Add_DrinkBesideMeal_StaysWithinFiveKm(double northDegrees, string status, string? note)
     {
         // STEP-01: Prepare a plan whose lunch sits at the test restaurant and a drink shop north of it.
         var drinkKind = new Tag { Id = 30, Name = "Đồ uống", Code = "local_sf_drink", TagType = TagType.Category };
@@ -3858,9 +3892,12 @@ public sealed class AgentToolExecutorTests
         // STEP-02: Add a drink to lunch of day 1.
         var result = await tools.ExecuteAsync(context, Call(new AgentEditOp("add", DayNumber: 1, MealSlot: "lunch", KindTagIds: [30])), CancellationToken.None);
 
-        // STEP-03: Assert the drink is placed only when it is within 5 km.
+        // STEP-03: Assert the drink is placed within 5 km, else within 10 km with a note, else not at all.
         result.GetProperty("status").GetString().Should().Be(status);
-        if (status == "needs_input") result.GetProperty("results")[0].GetProperty("reason").GetString().Should().Contain("5 km quanh các món khác của bữa này");
+        var first = result.GetProperty("results")[0];
+        var text = first.TryGetProperty("reason", out var reason) ? reason.GetString() : first.TryGetProperty("distanceNote", out var shown) && shown.ValueKind == JsonValueKind.String ? shown.GetString() : null;
+        if (note is null) text.Should().BeNull();
+        else text.Should().Contain(note);
     }
 
     // TEST-124: A kind on a named meal is the best dish of that kind there, added next to the meal's dish with a grant under the unchanged state.

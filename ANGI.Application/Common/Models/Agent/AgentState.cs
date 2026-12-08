@@ -151,6 +151,8 @@ public sealed record AgentFarMeal(short DayNumber, string MealSlot, double? Near
 {
     public const string FromPlace = "place";
     public const string FromMeals = "meals";
+    /// <summary>No dish within <c>AgentDayClustering.HardLegKm</c> of the area the trip's other days stay in (a trip without an itinerary); NearestKm is from that area.</summary>
+    public const string FromTrip = "trip";
 }
 
 /// <summary>Where the traveler is on one day; that day's dishes are searched within the radius around this point.</summary>

@@ -496,6 +496,8 @@ public sealed class AgentToolExecutor(IDishRepository dishes, ITagRepository tag
                 DistanceSkippedMeals = (state.DistanceSkippedMeals ?? []).Concat(far).Distinct().ToArray() };
             farWarnings = [.. context.FarMeals.Select(x => $"Ngày {x.DayNumber}, {AgentReplyBuilder.Meal(x.MealSlot)}: " + (x.Reason == AgentFarMeal.FromPlace
                 ? $"ANGI chưa có quán hợp bữa này trong {AgentPlaceResolver.WideRadiusKm:0} km quanh {x.Place ?? "nơi người dùng chọn"}" + (x.NearestKm is { } km ? $", gần nhất cách {km:0.#} km" : "")
+                : x.Reason == AgentFarMeal.FromTrip
+                ? $"không có quán nào trong {AgentDayClustering.HardLegKm:0} km quanh khu vực các ngày khác của chuyến đi" + (x.NearestKm is { } trip ? $", gần nhất cách {trip:0.#} km" : "")
                 : $"không có quán nào trong {AgentDayClustering.HardLegKm:0} km quanh các bữa khác của ngày" + (x.NearestKm is { } leg ? $", gần nhất cách {leg:0.#} km" : "")) +
                 ". Bữa này để trống: không đặt món nào vào đó, nói rõ điều này với người dùng và hỏi họ có muốn thêm bữa này ở chỗ khác không.")];
         }
@@ -586,6 +588,21 @@ public sealed class AgentToolExecutor(IDishRepository dishes, ITagRepository tag
         var options = new Dictionary<(short, string), IReadOnlyList<AgentDayClustering.Option>>();
         var budgetPerMeal = AgentScopedPlanning.BudgetPerMeal(state);
         ScopedRanking? Owner(short day, string meal) => rankings.FirstOrDefault(ranking => ranking.Scope.Covers(new AgentScope(day, meal)) && ranking.Pools?.ContainsKey(meal) == true);
+        // Without an itinerary (no place named per day, no zone of several places) every day stays around one area: the days kept outside this fetch, else the
+        // first day arranged now. A day of an itinerary follows its own place instead.
+        var oneArea = state.DayAreas is not { Length: > 0 } && !AgentScopedPlanning.HasZoneOrigin(state);
+        var keptDays = (context.Source?.Items ?? []).Where(item => !scope.Contains(item)).Select(item => item.DayNumber).ToHashSet();
+        var center = !oneArea ? null : AgentDayClustering.Centroid((context.Source?.Items ?? [])
+            .Where(item => !scope.Contains(item) && item.Latitude.HasValue && item.Longitude.HasValue).Select(item => ((double)item.Latitude!.Value, (double)item.Longitude!.Value))
+            .Concat(context.ArrangedPoints.Where(pair => !days.Contains(pair.Key) && !keptDays.Contains(pair.Key)).SelectMany(pair => pair.Value.Select(point => (point.Latitude, point.Longitude))))
+            .ToArray());
+        short? centerDay = null;
+        // Món giữ nguyên ở các ngày ngoài phạm vi không được lặp lại ở ngày đang xếp.
+        // Dishes arranged earlier in this turn for the days outside this fetch count too: they replace the old draft's dishes on those days.
+        var used = (context.Source?.Items ?? []).Where(item => !scope.Contains(item)).Select(item => AgentScopedPlanning.Normalize(item.DishName))
+            .OfType<string>().Concat(context.ArrangedNames.Where(pair => !days.Contains(pair.Key.DayNumber)).Select(pair => pair.Value))
+            .ToHashSet(StringComparer.Ordinal);
+        var widenedMeals = new HashSet<(short Day, string Meal)>();
         IReadOnlyList<AgentDayClustering.Option> Candidates(short day, string meal)
         {
             if (options.TryGetValue((day, meal), out var known)) return known;
@@ -595,14 +612,28 @@ public sealed class AgentToolExecutor(IDishRepository dishes, ITagRepository tag
                 var (latitude, longitude) = Position(dish)!.Value;
                 return new AgentDayClustering.Option(dish.Id, AgentScopedPlanning.Normalize(dish.Name)!, latitude, longitude);
             }).ToArray();
+            if (center is { } middle && day != centerDay && list.Length > 0)
+            {
+                list = AgentDayClustering.AroundCenter(list, middle, out var widened, out var nearestKm, used);
+                if (list.Length == 0 && !context.FarMeals.Any(x => x.DayNumber == day && x.MealSlot == meal))
+                    context.FarMeals.Add(new(day, meal, nearestKm, state.NamedAreaLabel, AgentFarMeal.FromTrip));
+                else if (widened) widenedMeals.Add((day, meal));
+            }
             return options[(day, meal)] = list;
         }
-        // Món giữ nguyên ở các ngày ngoài phạm vi không được lặp lại ở ngày đang xếp.
-        // Dishes arranged earlier in this turn for the days outside this fetch count too: they replace the old draft's dishes on those days.
-        var used = (context.Source?.Items ?? []).Where(item => !scope.Contains(item)).Select(item => AgentScopedPlanning.Normalize(item.DishName))
-            .OfType<string>().Concat(context.ArrangedNames.Where(pair => !days.Contains(pair.Key.DayNumber)).Select(pair => pair.Value))
-            .ToHashSet(StringComparer.Ordinal);
-        var plans = AgentDayClustering.Arrange(days, meals, Candidates, legKm, used, day => StartPoint(state, day));
+        // Day by day (Arrange walks the days in order with the same used names), so the first day arranged can set the trip's center for the rest.
+        var arranged = new List<AgentDayClustering.DayPlan>();
+        foreach (var day in days)
+        {
+            var dayPlans = AgentDayClustering.Arrange([day], meals, Candidates, legKm, used, at => StartPoint(state, at));
+            arranged.AddRange(dayPlans);
+            if (oneArea && center is null && dayPlans is [{ Meals.Length: > 0 } first, ..])
+            {
+                center = AgentDayClustering.Centroid([.. first.Meals.Select(pick => (pick.Dish.Latitude, pick.Dish.Longitude))]);
+                centerDay = day;
+            }
+        }
+        var plans = arranged.ToArray();
         // The even per-meal share alone can leave the total a little over a budget the trip can meet; cheaper dishes of the same meal close the gap.
         var keptOutside = (context.Source?.Items ?? []).Where(item => !scope.Contains(item)).Sum(item => item.Price);
         if (state.BudgetAmount is { } tripBudget)
@@ -624,8 +655,9 @@ public sealed class AgentToolExecutor(IDishRepository dishes, ITagRepository tag
                 {
                     var owner = Owner(plan.DayNumber, skip.MealSlot);
                     var template = context.Grants.Concat(context.ReserveGrants).LastOrDefault(grant => grant.MealSlot == skip.MealSlot && grant.DayNumber == owner?.Scope.DayNumber);
-                    var wider = (owner?.Wider?.GetValueOrDefault(skip.MealSlot) ?? []).Where(dish => Position(dish) is not null &&
-                        !takenNames.Contains(AgentScopedPlanning.Normalize(dish.Name)!)).OrderBy(dish => dish.Price).ToArray();
+                    var wider = (owner?.Wider?.GetValueOrDefault(skip.MealSlot) ?? []).Where(dish => Position(dish) is { } at &&
+                        !takenNames.Contains(AgentScopedPlanning.Normalize(dish.Name)!) && (center is not { } middle || plan.DayNumber == centerDay ||
+                            AgentDayClustering.Km(middle.Latitude, middle.Longitude, at.Latitude, at.Longitude) <= AgentDayClustering.HardLegKm)).OrderBy(dish => dish.Price).ToArray();
                     var adjacent = AgentDayClustering.Adjacent(skip.MealSlot, picks.Select(pick => (pick.MealSlot, pick.Dish.Latitude, pick.Dish.Longitude)).ToList());
                     var close = AgentDayClustering.WithinHardLeg(wider, Position, adjacent, out _);
                     var dish = close.FirstOrDefault(candidate => state.BudgetAmount is not { } budget || running + candidate.Price <= budget);
@@ -654,8 +686,12 @@ public sealed class AgentToolExecutor(IDishRepository dishes, ITagRepository tag
                 if (owner.Picked.All(other => other.Id != dish.Id)) owner.Picked.Add(dish);
                 Promote(context, owner.Scope.DayNumber, pick.MealSlot, dish.Id);
             }
-        var warnings = input.MaxLegKm is null ? [] : plans.Where(plan => plan.LegsKm.Any(leg => leg > legKm))
-            .Select(plan => $"Ngày {plan.DayNumber}: có chặng {plan.LegsKm.Max()} km, xa hơn maxLegKm vì không còn món phù hợp gần hơn.").ToArray();
+        // Distances beyond the usual limit are told to the user: a leg between meals past legKm, and a meal taken farther than DefaultLegKm from the trip's area.
+        string[] warnings = [.. plans.Where(plan => plan.LegsKm.Any(leg => leg > legKm)).Select(plan => $"Ngày {plan.DayNumber}: có chặng {plan.LegsKm.Max():0.#} km giữa hai bữa vì " +
+                $"không có món phù hợp trong {legKm:0.#} km, nên đã lấy món trong {AgentDayClustering.HardLegKm:0} km. Nói rõ điều này với người dùng."),
+            .. plans.SelectMany(plan => plan.Meals.Where(pick => widenedMeals.Contains((plan.DayNumber, pick.MealSlot))).Select(pick =>
+                $"Ngày {plan.DayNumber}, {AgentReplyBuilder.Meal(pick.MealSlot)}: không có món phù hợp trong {AgentDayClustering.DefaultLegKm:0} km quanh khu vực các ngày khác của chuyến đi, " +
+                $"nên đã lấy món trong {AgentDayClustering.HardLegKm:0} km. Nói rõ điều này với người dùng."))];
         // Facts about distance for the model to tell the user, so a day far from its place is never shown without saying so: how far each picked dish and the
         // nearest dish of its meal are from the place named for the day, and whether the day is far from that place or has a long leg. Only coordinates are
         // read; the model writes the words.
@@ -1124,21 +1160,30 @@ public sealed class AgentToolExecutor(IDishRepository dishes, ITagRepository tag
             var replacedName = op.Op == "replace" && op.DishId is null && name is null ? AgentScopedPlanning.Normalize(target!.DishName) : null;
             bool Fresh(ANGI.Domain.Entities.Dish dish) => !inMeal.Contains(dish.Id) && (replacedName is null || AgentScopedPlanning.Normalize(dish.Name) != replacedName);
             double? nearestKm = null;
+            string? distanceNote = null;
             if (op.DishId is null && name is null)
             {
                 var points = DayPoints(context, dayNumber, mealSlot, true, target?.ItemKey);
-                // A dish we choose beside the meal's other dishes (a drink with lunch, a new drink in place of the old one) is eaten at that meal, so it stays
-                // within DefaultLegKm of them. A meal with nothing else in it keeps the day's hard leg to the meals before and after it.
+                // A dish we choose stays within DefaultLegKm of the meal's other dishes (a drink with lunch is eaten at lunch), or of the meals before and
+                // after it when the meal has nothing else. With nothing that close it may reach HardLegKm, and the reply says so; beyond that the meal is kept.
                 var beside = points.Where(point => point.MealSlot == mealSlot).Select(point => (point.Latitude, point.Longitude)).ToArray();
-                var (adjacent, limitKm, around) = beside.Length > 0
-                    ? (beside, AgentDayClustering.DefaultLegKm, "quanh các món khác của bữa này")
-                    : (AgentDayClustering.Adjacent(mealSlot, points), AgentDayClustering.HardLegKm, "quanh các bữa khác của ngày này");
+                var (adjacent, around) = beside.Length > 0
+                    ? (beside, "quanh các món khác của bữa này")
+                    : (AgentDayClustering.Adjacent(mealSlot, points), "quanh các bữa khác của ngày này");
                 var pool = (ranking.Pools?.GetValueOrDefault(mealSlot) ?? []).Concat(ranking.Picked).DistinctBy(dish => dish.Id).Where(Fresh).ToArray();
-                offered = AgentDayClustering.NearNeighbours(AgentDayClustering.WithinHardLeg(pool, DishPosition, adjacent, out nearestKm, limitKm), DishPosition, adjacent, AgentDayClustering.DefaultLegKm);
+                offered = AgentDayClustering.WithinHardLeg(pool, DishPosition, adjacent, out nearestKm, AgentDayClustering.DefaultLegKm);
+                if (offered.Count == 0)
+                {
+                    offered = AgentDayClustering.NearNeighbours(AgentDayClustering.WithinHardLeg(pool, DishPosition, adjacent, out nearestKm, AgentDayClustering.HardLegKm),
+                        DishPosition, adjacent, AgentDayClustering.DefaultLegKm);
+                    if (offered.Count > 0)
+                        distanceNote = $"Không có món nào hợp trong {AgentDayClustering.DefaultLegKm:0} km {around}, nên đã lấy món trong {AgentDayClustering.HardLegKm:0} km" +
+                            (nearestKm is { } near ? $" (gần nhất cách {near:0.#} km)" : "") + ". Nói rõ điều này với người dùng.";
+                }
                 if (offered.Count == 0 && pool.Length > 0)
                 {
                     waiting = true;
-                    results.Add(new { op = index, status = "no_dish", dayNumber, mealSlot, reason = $"Không có món nào hợp trong {limitKm:0} km {around}" +
+                    results.Add(new { op = index, status = "no_dish", dayNumber, mealSlot, reason = $"Không có món nào hợp trong {AgentDayClustering.DefaultLegKm:0} km, kể cả nới tới {AgentDayClustering.HardLegKm:0} km {around}" +
                         (nearestKm is { } km ? $" (gần nhất cách {km:0.#} km)" : "") + "; bữa này giữ nguyên. Nói rõ khoảng cách với người dùng và hỏi họ có muốn chọn món ở chỗ khác không." });
                     continue;
                 }
@@ -1167,7 +1212,7 @@ public sealed class AgentToolExecutor(IDishRepository dishes, ITagRepository tag
             changes.Add(op.Op == "replace"
                 ? new AgentChange("replace", target!.ItemKey, target with { DishId = chosen.Id, SourceItemId = null, RequestId = null, RankingFingerprint = null })
                 : new AgentChange("add", null, new AgentItem("", null, dayNumber, mealSlot, (short)inMeal.Length, chosen.Id)));
-            results.Add(new { op = index, status = "ready", change = op.Op, dayNumber, mealSlot, replaced = target?.DishName, dishId = chosen.Id, chosen.Name, restaurantName = chosen.Restaurant.Name, chosen.Price });
+            results.Add(new { op = index, status = "ready", change = op.Op, dayNumber, mealSlot, replaced = target?.DishName, dishId = chosen.Id, chosen.Name, restaurantName = chosen.Restaurant.Name, chosen.Price, distanceNote });
         }
         // STEP-10: Prepare the draft only when every op is ready; otherwise nothing changes and the model asks what is missing.
         if (waiting) context.State = start;

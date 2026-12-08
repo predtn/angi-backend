@@ -3,7 +3,7 @@ namespace ANGI.Application.Services.Agent.Places;
 /// <summary>
 /// Keeps the meals of one day close together. Reco ranks every meal on its own, so the top dish of breakfast, lunch and dinner can sit
 /// at opposite ends of a province. For each day this picks one dish per meal, walking from meal to meal: the next meal takes its
-/// best-ranked dish within <c>legKm</c> of the previous one, else its nearest dish within <see cref="HardLegKm"/>; a meal with no dish that
+/// best-ranked dish within <c>legKm</c> (5 km unless the user said otherwise) of the previous one, else its nearest dish within <see cref="HardLegKm"/>, which the reply reports; a meal with no dish that
 /// close stays empty (nobody rides 20 km between breakfast and lunch). Only catalog coordinates and rank order
 /// are read, never the user's words.
 /// </summary>
@@ -170,6 +170,27 @@ public static class AgentDayClustering
         return result;
     }
 
+    /// <summary>The middle of some points (the average of their coordinates, close enough within one city); null when there are none.</summary>
+    public static (double Latitude, double Longitude)? Centroid(IReadOnlyCollection<(double Latitude, double Longitude)> points) =>
+        points.Count == 0 ? null : (points.Average(point => point.Latitude), points.Average(point => point.Longitude));
+
+    /// <summary>
+    /// Keeps a trip without an itinerary in one area: a meal's dishes within <see cref="DefaultLegKm"/> of the trip's center, in rank order; with none that close,
+    /// those within <see cref="HardLegKm"/> (<paramref name="widened"/>); with none of those either, nothing. A dish not yet in the trip (<paramref name="usedNames"/>)
+    /// is looked for first at each distance, so a day reaches 10 km before repeating another day's dishes. <paramref name="nearestKm"/> is the nearest dish's distance.
+    /// </summary>
+    public static Option[] AroundCenter(IReadOnlyList<Option> options, (double Latitude, double Longitude) center, out bool widened, out double? nearestKm,
+        ISet<string>? usedNames = null)
+    {
+        double From(Option option) => Km(center.Latitude, center.Longitude, option.Latitude, option.Longitude);
+        nearestKm = options.Count == 0 ? null : Math.Round(options.Min(From), 1);
+        var near = options.Where(option => From(option) <= DefaultLegKm).ToArray();
+        var wider = options.Where(option => From(option) <= HardLegKm).ToArray();
+        bool Fresh(Option option) => usedNames is null || !usedNames.Contains(option.Name);
+        widened = !near.Any(Fresh) && wider.Any(Fresh) || near.Length == 0 && wider.Length > 0;
+        return widened ? wider : near;
+    }
+
     public static double Km(double lat1, double lng1, double lat2, double lng2)
     {
         static double Rad(double degrees) => degrees * Math.PI / 180;
@@ -190,7 +211,8 @@ public static class AgentDayClustering
             var usable = Usable(candidates(day, meal), usedNames, picks.Select(pick => pick.Dish.Name).ToHashSet()).ToArray();
             var options = usable.Take(Depth).ToArray();
             if (options.Length == 0) continue;
-            var close = options.FirstOrDefault(option => Distance(previous, option) <= legKm);
+            // Within legKm first, from the top dishes and then deeper in the list: a closer dish beats a better-ranked one farther away.
+            var close = options.FirstOrDefault(option => Distance(previous, option) <= legKm) ?? usable.Skip(Depth).FirstOrDefault(option => Distance(previous, option) <= legKm);
             // Beyond legKm: the nearest of the top dishes, else the best-ranked dish deeper in the list, still within HardLegKm; none means the meal stays empty.
             var next = close ?? options.Where(option => Distance(previous, option) <= HardLegKm).MinBy(option => Distance(previous, option))
                 ?? usable.Skip(Depth).FirstOrDefault(option => Distance(previous, option) <= HardLegKm);
