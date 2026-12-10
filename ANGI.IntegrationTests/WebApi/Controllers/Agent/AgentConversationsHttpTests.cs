@@ -1570,7 +1570,8 @@ public sealed class AgentConversationsHttpTests(PostgresApiFactory factory) : IC
         });
     }
 
-    // TEST-49: Content-only planning and a chat save keep the same atomic, idempotent roadmap writer: a retry replays the commit and a second save wish writes nothing more.
+    // TEST-49: Content-only planning and a chat save keep the same atomic, idempotent roadmap writer: a retry replays the commit and a second save wish returns
+    // the same commit and writes nothing more.
     /// <summary>Verifies retrying the returned message ID calls no provider, and neither the retry nor a later save wish creates a second roadmap.</summary>
     [PostgresEndToEndFact]
     public async Task PromptOnly_PreviewAndSave_ProducesOneRoadmap()
@@ -1590,9 +1591,9 @@ public sealed class AgentConversationsHttpTests(PostgresApiFactory factory) : IC
         // STEP-05: Obtain replay through SendAsync; assert replay.Replayed is true and replay.Commit is equivalent to saved.Commit.
         var replay = await SendAsync(client, conversation.ConversationId, new() { ClientMessageId = saved.ClientMessageId, Content = "lưu lịch trình này" });
         replay.Replayed.Should().BeTrue(); replay.Commit.Should().BeEquivalentTo(saved.Commit);
-        // STEP-06: Obtain again through SendPromptAsync; assert again.ClientMessageId is not saved.ClientMessageId and again.Commit is null, as the proposal is already committed.
+        // STEP-06: Obtain again through SendPromptAsync; assert again.ClientMessageId is not saved.ClientMessageId and again.Commit is saved.Commit, as the save button would return.
         var again = await SendPromptAsync(client, conversation.ConversationId, "lưu lịch trình này");
-        again.ClientMessageId.Should().NotBe(saved.ClientMessageId); again.Commit.Should().BeNull();
+        again.ClientMessageId.Should().NotBe(saved.ClientMessageId); again.Commit.Should().BeEquivalentTo(saved.Commit);
         // STEP-07: Assert scenario.Llm.Calls is two more, for the two save wishes; the replay calls nothing.
         scenario.Llm.Calls.Should().Be(calls + 2);
         // STEP-08: Assert in the database factory.ExecuteDbAsync(filtered) is 1.
@@ -1880,11 +1881,11 @@ public sealed class AgentConversationsHttpTests(PostgresApiFactory factory) : IC
         });
         // STEP-15: Declare commit to capture a call argument.
         AgentCommitDto commit;
-        // STEP-16: Save once by chat or by confirm; a second chat save returns no commit since the proposal is already saved, and a second confirm replays the commit.
+        // STEP-16: Save once by chat or by confirm; a second save of either kind returns the same commit.
         if (saveViaChat)
         {
             var saved = await SendPromptAsync(client, conversation.ConversationId, "lưu lịch trình này"); commit = saved.Commit!;
-            (await SendPromptAsync(client, conversation.ConversationId, "lưu lịch trình này")).Commit.Should().BeNull();
+            (await SendPromptAsync(client, conversation.ConversationId, "lưu lịch trình này")).Commit.Should().BeEquivalentTo(commit);
         }
         else
         {
