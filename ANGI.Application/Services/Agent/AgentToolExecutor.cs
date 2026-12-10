@@ -1084,6 +1084,8 @@ public sealed class AgentToolExecutor(IDishRepository dishes, ITagRepository tag
         var changes = new List<AgentChange>();
         var results = new List<object>();
         var touched = new HashSet<string>(StringComparer.Ordinal);
+        // Dishes this call has already picked: two replacements in one call never land on the same dish.
+        var chosenNames = new HashSet<string>(StringComparer.Ordinal);
         var waiting = false;
         for (var index = 0; index < ops.Length; index++)
         {
@@ -1097,8 +1099,20 @@ public sealed class AgentToolExecutor(IDishRepository dishes, ITagRepository tag
             // STEP-02: Check the op's shape: add and replace name at most one new dish (none: the backend picks one for that meal, as for "thêm 1 món do bạn
             // đề xuất"), remove names at most the dish to remove; tags are real; a kind written as a dish name is pointed back to its tag (compared with
             // catalog tag names, not with the user's wording, so "đồ uống" is never searched as a dish).
-            if (op.Op is not ("add" or "replace" or "remove"))
-                return ArgumentError(context, $"ops[{index}]: op là add, replace hoặc remove.");
+            if (op.Op is not ("add" or "replace" or "remove" or "swap"))
+                return ArgumentError(context, $"ops[{index}]: op là add, replace, remove hoặc swap.");
+            // A swap ("đổi bữa trưa với bữa tối ngày 1") trades the dishes of two meals as they are; replacing both would rank new dishes instead.
+            if (op.Op == "swap")
+            {
+                var swap = await SwapAsync(context, source, state, op, touched, ct);
+                if (swap.Error is { } error) return ArgumentError(context, $"ops[{index}]: {error}");
+                if (swap.Changes is not { } moved) { waiting = true; results.Add(new { op = index, status = swap.Status, reason = swap.Reason }); continue; }
+                changes.AddRange(moved);
+                results.Add(new { op = index, status = "ready", change = "swap", swapped = moved.Select(change => new { change.Item!.DayNumber, change.Item.MealSlot, dishId = change.Item.DishId }).ToArray() });
+                continue;
+            }
+            if (op.ToDayNumber is not null || op.ToMealSlot is not null)
+                return ArgumentError(context, $"ops[{index}]: toDayNumber và toMealSlot chỉ dùng cho op=swap.");
             if (op.Op is "add" or "replace" && named > 1 || op.Op == "remove" && (named > 1 || wish is not null) ||
                 op.Whole && (op.Op != "remove" || named > 0 || op.TargetItemKey is not null) || wish?.Length > MaxPlaceName * 2)
                 return ArgumentError(context, $"ops[{index}]: add và replace điền tối đa một trong dishId, dishName, kindTagIds (để trống là backend tự chọn món hợp bữa đó); remove điền tối đa một để chỉ món cần bỏ, hoặc whole=true để bỏ cả bữa/cả ngày (khi đó không điền món).");
@@ -1231,7 +1245,14 @@ public sealed class AgentToolExecutor(IDishRepository dishes, ITagRepository tag
             // A replacement the user did not name never brings back the dish it replaces from another restaurant: the same name under another id is the
             // same dish to the user. A dish the user named is theirs to choose, so it is not filtered.
             var replacedName = op.Op == "replace" && op.DishId is null && name is null ? AgentScopedPlanning.Normalize(target!.DishName) : null;
+            // A dish the backend chooses is preferably not one this call already picked, nor one another meal of the same day keeps; only when nothing else is
+            // left does it repeat one, so a thin area still gets its edit.
+            var takenNames = op.DishId is null && name is null
+                ? chosenNames.Concat(source.Items.Where(item => item.DayNumber == dayNumber && !touched.Contains(item.ItemKey) && item.DishName is not null)
+                    .Select(item => AgentScopedPlanning.Normalize(item.DishName)!)).ToHashSet(StringComparer.Ordinal)
+                : [];
             bool Fresh(ANGI.Domain.Entities.Dish dish) => !inMeal.Contains(dish.Id) && (replacedName is null || AgentScopedPlanning.Normalize(dish.Name) != replacedName);
+            bool Unused(ANGI.Domain.Entities.Dish dish) => Fresh(dish) && !takenNames.Contains(AgentScopedPlanning.Normalize(dish.Name)!);
             double? nearestKm = null;
             string? distanceNote = null;
             if (op.DishId is null)
@@ -1274,9 +1295,9 @@ public sealed class AgentToolExecutor(IDishRepository dishes, ITagRepository tag
                 requiresMain = AgentScopedPlanning.RequiresMain(ranked, dayNumber, mealSlot, catalogTags), wishShort = context.WishShortMeals.Contains(mealSlot),
                 ranked = ranking.Picked.Count, offered = offered.Count, nearestKm,
                 firstOffered = offered.Where(Fresh).Take(5).Select(dish => new { dish.Id, dish.Name }).ToArray(),
-                chosen = offered.FirstOrDefault(Fresh) is { } taken ? new { taken.Id, taken.Name } : null
+                chosen = (offered.FirstOrDefault(Unused) ?? offered.FirstOrDefault(Fresh)) is { } taken ? new { taken.Id, taken.Name } : null
             });
-            if (offered.FirstOrDefault(Fresh) is not { } chosen)
+            if ((offered.FirstOrDefault(Unused) ?? offered.FirstOrDefault(Fresh)) is not { } chosen)
             {
                 waiting = true;
                 results.Add(new { op = index, status = "no_dish", dayNumber, mealSlot, reason = "Không có món nào đáp ứng cho bữa này (giờ mở cửa, khu vực, giá hoặc loại món)." });
@@ -1286,6 +1307,7 @@ public sealed class AgentToolExecutor(IDishRepository dishes, ITagRepository tag
             // ngày 2 sang phở"). An addition, or a replacement of a side dish (a drink), never becomes a condition of the meal: a stored drink request made
             // every replan give that meal only the drink.
             if (op.Op == "replace" && named > 0 && await IsMainAsync(target!.DishId, ct)) state = ranked;
+            chosenNames.Add(AgentScopedPlanning.Normalize(chosen.Name)!);
             var issuedGrant = issued.LastOrDefault(grant => grant.DishIds.Contains(chosen.Id));
             context.Grants.Add(new AgentCandidateGrant(dayNumber, mealSlot, [chosen.Id], issuedGrant?.RequestId, state, issuedGrant?.Basis));
             changes.Add(op.Op == "replace"
@@ -1304,6 +1326,36 @@ public sealed class AgentToolExecutor(IDishRepository dishes, ITagRepository tag
                 ? "Chưa sửa gì. Hỏi người dùng đúng phần còn thiếu: needs_day thì hỏi ngày nào, needs_meal thì hỏi bữa nào (nêu các bữa trong meals), needs_target thì hỏi đổi món nào (nêu các món trong dishes), nothing_there thì nói bữa đó chưa có món, no_dish thì nói lý do và đề nghị bữa khác hoặc món khác."
                 : "Lịch đã được sửa đúng các lệnh, mọi món khác giữ nguyên. Trả patch_proposal; reply là một hai câu có {changes} và {total}. {changes} đã gồm tên món và bữa, nên đừng viết lại bữa hay tên món quanh nó (ví dụ: 'Mình đổi {changes} nhé, tổng giờ khoảng {total}.')."
         };
+    }
+
+    /// <summary>
+    /// The moves of one swap op: every dish of the first meal goes to the second and back, unchanged. A meal named with no day on a longer trip is asked
+    /// about; a dish that is not served at the other meal keeps both meals as they are and says why.
+    /// </summary>
+    private async Task<(string? Error, string Status, string? Reason, AgentChange[]? Changes)> SwapAsync(AgentContext context, AgentSnapshot source, AgentState state,
+        AgentEditOp op, HashSet<string> touched, CancellationToken ct)
+    {
+        var keyed = op.TargetItemKey is { } key ? source.Items.SingleOrDefault(item => item.ItemKey == key) : null;
+        if (op.TargetItemKey is not null && keyed is null) return ("targetItemKey phải là itemKey có trong source.items.", "", null, null);
+        var fromMeal = keyed?.MealSlot ?? op.MealSlot;
+        if (fromMeal is null || op.ToMealSlot is null) return ("swap cần mealSlot (hoặc targetItemKey) và toMealSlot.", "", null, null);
+        if (!AgentStateValidator.Meals.Contains(fromMeal) || !AgentStateValidator.Meals.Contains(op.ToMealSlot))
+            return ("mealSlot và toMealSlot là breakfast, lunch, dinner, snack hoặc late_night.", "", null, null);
+        short? fromDay = keyed?.DayNumber ?? op.DayNumber ?? (state.NumDays == 1 ? (short)1 : null);
+        if (fromDay is not { } dayA) return (null, "needs_day", "Chưa rõ ngày nào: hỏi người dùng đổi chỗ hai bữa của ngày nào.", null);
+        var dayB = op.ToDayNumber ?? dayA;
+        if (dayA < 1 || dayA > state.NumDays || dayB < 1 || dayB > state.NumDays) return ($"dayNumber và toDayNumber phải trong 1–{state.NumDays}.", "", null, null);
+        if (dayA == dayB && fromMeal == op.ToMealSlot) return ("swap cần hai bữa khác nhau.", "", null, null);
+        var first = source.Items.Where(item => item.DayNumber == dayA && item.MealSlot == fromMeal).ToArray();
+        var second = source.Items.Where(item => item.DayNumber == dayB && item.MealSlot == op.ToMealSlot).ToArray();
+        if (first.Length == 0 && second.Length == 0) return (null, "nothing_there", "Cả hai bữa đều chưa có món nên không có gì để đổi chỗ.", null);
+        if (first.Concat(second).Any(item => !touched.Add(item.ItemKey))) return ("một món trong hai bữa này đã có lệnh khác trong lần gọi này.", "", null, null);
+        foreach (var (items, day, meal) in new[] { (first, dayB, op.ToMealSlot), (second, dayA, fromMeal) })
+            foreach (var item in items)
+                if (await FittingMealsAsync(context, state, new AgentMealRequest(day, null, null, null, [], DishId: item.DishId), ct) is { } fits && !fits.Contains(meal))
+                    return (null, "not_for_meal", $"Món {AgentReplyBuilder.Safe(item.DishName ?? "")} không phục vụ vào {AgentReplyBuilder.Meal(meal)}, nên hai bữa giữ nguyên. Nói lý do này với người dùng.", null);
+        return (null, "ready", null, [.. first.Select(item => new AgentChange("move", item.ItemKey, item with { DayNumber = dayB, MealSlot = op.ToMealSlot })),
+            .. second.Select(item => new AgentChange("move", item.ItemKey, item with { DayNumber = dayA, MealSlot = fromMeal }))]);
     }
 
     /// <summary>True when the dish carries the main-dish tag (or no catalog row says otherwise); drinks, desserts and sides are not main.</summary>
@@ -3143,11 +3195,12 @@ public sealed class AgentToolExecutor(IDishRepository dishes, ITagRepository tag
 public sealed record AgentEditInput(AgentEditOp[]? Ops = null);
 
 /// <summary>
-/// One change: add, replace or remove; the dish of the plan it targets (by key, or by day and meal); for add exactly one, for replace at most one,
-/// of a dish id, a dish name or a kind of dish as catalog tags.
+/// One change: add, replace, remove or swap; the dish of the plan it targets (by key, or by day and meal); for add exactly one, for replace at most one,
+/// of a dish id, a dish name or a kind of dish as catalog tags. A swap trades the dishes of the meal it targets with those of
+/// <paramref name="ToDayNumber"/>/<paramref name="ToMealSlot"/> (no day: the same day).
 /// </summary>
 public sealed record AgentEditOp(string Op = "add", short? DayNumber = null, string? MealSlot = null, string? TargetItemKey = null, int? DishId = null,
-    string? DishName = null, int[]? KindTagIds = null, string? Wish = null, bool Whole = false);
+    string? DishName = null, int[]? KindTagIds = null, string? Wish = null, bool Whole = false, short? ToDayNumber = null, string? ToMealSlot = null);
 
 /// <summary>Allowlisted recommendation arguments; caller identity is deliberately absent.</summary>
 public sealed record AgentRecommendationInput(AgentState? State = null, string? Province = null, string Scope = "full",

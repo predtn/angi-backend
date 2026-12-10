@@ -492,8 +492,12 @@ public sealed class AgentOrchestrator(IAgentLlmService llm, AgentToolExecutor to
                 // Ở đây không kiểm levelQuote/budgetQuote; hai bằng chứng này chỉ được kiểm trên đường gọi get_recommendation.
                 // Model chỉ hỏi lại và không đề xuất state nào: chưa có gì để áp.
                 // AcceptRaw áp cả điều kiện bị nới (Guard báo, AcceptRaw ghi log state_change_unstaged rồi áp luôn); cờ constraintsChangeConfirmed model gửi không được đọc.
+                var titleBefore = context.State.Title;
                 if (!context.ReplanAfterConfirmation && !(output.Action == "clarify" && output.State is null))
                     context.State = AcceptRaw(context, output.State);
+                // A question or answer over a plan names no new plan yet: the plan keeps its title, so a trip asked about elsewhere ("đi Sài Gòn mấy ngày?",
+                // a place ANGI has no data for) never renames the plan of another province.
+                if (output.Action is "clarify" or "answer" && AgentIntakePolicy.HasPlan(context)) context.State = context.State with { Title = titleBefore };
                 // STEP-25: When output.Action is "clarify" or "answer", check whether output.Items.Length is not 0 or output.Changes.Length is not 0 and more.
                 if (output.Action is "clarify" or "answer")
                 {
