@@ -213,7 +213,8 @@ public sealed class SendAgentMessageUseCase(IValidator<SendAgentMessageRequestDt
                     //   (model được báo saveNeedsStartDate=true). Người dùng nói "để sau" thì vẫn lưu được, không cần ngày.
                     // - Không khớp: không ghi gì, giữ câu model viết. Model đã được báo planMatchesTrip=false nên tự giải thích
                     //   là lịch chưa theo điều kiện mới, thay vì người dùng nhận lỗi 409.
-                    if (AgentConfirmationPolicy.PlanMatchesTrip(context.State, context.CurrentProposal))
+                    // - Đã lưu rồi: lưu lại trả đúng kết quả lần lưu trước, giống bấm nút lưu lần hai.
+                    if (context.CurrentProposal is { Status: "committed" } || AgentConfirmationPolicy.PlanMatchesTrip(context.State, context.CurrentProposal))
                         prepared = await SaveTurnAsync(conversation, userId, context, AgentConfirmationPolicy.SaveWish(context, today), ct, prepared.Reply);
                     else telemetry.Record("save_skipped", id, message.TurnId, attemptId, new { reason = context.CurrentProposal?.Status == "ready" ? "plan_mismatch" : "no_ready_plan" });
                 }
