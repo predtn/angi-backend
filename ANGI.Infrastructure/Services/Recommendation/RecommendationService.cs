@@ -250,8 +250,10 @@ namespace ANGI.Infrastructure.Services.Recommendation
                 return null;
             }
             var snapshot = await ReadAsync<UserPreferenceSnapshot>(response, "RECO-PREFERENCES", ct);
-            return snapshot is not null && snapshot.UserId == userId && snapshot.OntologyVersion == 1 &&
-                (snapshot.Vec is null || snapshot.Vec.Length == 12 && snapshot.Vec.All(double.IsFinite)) ? snapshot : null;
+            if (snapshot is null || snapshot.UserId != userId || snapshot.OntologyVersion != 1 ||
+                snapshot.Vec is not null && (snapshot.Vec.Length != 12 || !snapshot.Vec.All(double.IsFinite))) return null;
+            // A centre that is not a finite 12-value vector is dropped, so the vector is built for the plain cosine rather than not at all.
+            return snapshot.Center is null || snapshot.Center.Length == 12 && snapshot.Center.All(double.IsFinite) ? snapshot : snapshot with { Center = null };
         }
 
         /// <summary>

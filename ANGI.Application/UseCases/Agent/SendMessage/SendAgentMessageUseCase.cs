@@ -206,8 +206,8 @@ public sealed class SendAgentMessageUseCase(IValidator<SendAgentMessageRequestDt
                 // Nhánh 2: người dùng chủ động muốn lưu ("lưu lịch này cho tôi") mà backend chưa hỏi.
                 else if (prepared.Action == "request_save")
                 {
-                    // Muốn lưu thì câu hỏi làm rõ đang mở (nếu có) không cần nữa: quay về đúng điều kiện của bản nháp.
-                    context.State = context.AwaitedAnswer == AgentConfirmationPolicy.AwaitingQuestion ? context.CurrentProposal!.Snapshot.State with { PendingQuestion = null } : asked;
+                    // Muốn lưu là lưu đúng lịch đang hiển thị: câu hỏi đang mở, thay đổi đang chờ hay điều kiện đã đổi sau bản nháp đều bỏ, quay về điều kiện của bản nháp.
+                    context.State = AgentConfirmationPolicy.SaveBasis(asked, context.CurrentProposal);
                     // Chỉ chuẩn bị lưu khi bản nháp còn khớp điều kiện chuyến đi.
                     // - Khớp: SaveTurnAsync chuẩn bị lệnh ghi roadmap. Đã có ngày bắt đầu thì lưu luôn; chưa có thì model tự hỏi ngày
                     //   (model được báo saveNeedsStartDate=true). Người dùng nói "để sau" thì vẫn lưu được, không cần ngày.
@@ -244,6 +244,20 @@ public sealed class SendAgentMessageUseCase(IValidator<SendAgentMessageRequestDt
                 prepared = prepared with { State = prepared.State with { CatalogChoices = [.. (prepared.State.CatalogChoices ?? []).Concat(context.AmbiguousNames).Distinct().TakeLast(10)] } };
             // STEP-33: The web search ends within its own timeout (a failure, timeout or used-up daily limit gives a short notice, not an error); on a web turn
             // its block is the whole reply.
+            // A dish ANGI holds under no name this turn: the reply gets what the web knows about where to eat it, within the user's daily web searches (when
+            // they are used up, the block says so instead).
+            if (context is { MissingDish: { } missing, WebTask: null, WebStarter: not null } && prepared.Snapshot is null && prepared.Action != AgentOrchestrator.WebOnly)
+            {
+                context.StartWeb($"Quán {missing.Dish} ngon ở {missing.Province ?? "Việt Nam"}: tên quán, địa chỉ cụ thể và món nên gọi.");
+                telemetry.Record("missing_dish_web", id, message.TurnId, attemptId, new { missing.Dish });
+            }
+            // A plan day whose place has no ANGI restaurant keeps the nearest ANGI ones; the reply also gets what the web knows about eating in that place.
+            if (context is { EmptyPlaces.Count: > 0, WebTask: null, WebStarter: not null } && prepared.Snapshot is not null)
+            {
+                var places = string.Join(", ", context.EmptyPlaces.Values.Select(place => place.Label).Distinct());
+                context.StartWeb($"Quán ăn ngon ở {places}{(context.State.Province is { } province ? $", {province}" : "")}: tên quán, địa chỉ cụ thể và món nên gọi.");
+                telemetry.Record("empty_place_web", id, message.TurnId, attemptId, new { places });
+            }
             if (context?.WebTask is { } webTask)
             {
                 var found = await webTask;
@@ -271,10 +285,10 @@ public sealed class SendAgentMessageUseCase(IValidator<SendAgentMessageRequestDt
     {
         // STEP-01: Return the new result early when the step does not commit.
         if (!save.Commit) return new(Spoken(modelReply), context.State with { PendingSave = save.Pending }, null, null);
-        // STEP-02: Prepare proposal and commit through committer.PrepareAsync, checked against the state this turn ends in.
+        // STEP-02: Prepare proposal and commit through committer.PrepareAsync.
         var proposal = context.CurrentProposal!;
         var commit = await committer.PrepareAsync(conversation, userId, new ConfirmAgentProposalRequestDto
-            { ProposalId = proposal.ProposalId, ProposalVersion = proposal.Version, StartDate = save.StartDate }, true, ct, context.State);
+            { ProposalId = proposal.ProposalId, ProposalVersion = proposal.Version, StartDate = save.StartDate }, true, ct);
         // STEP-03: Return the new result.
         return new(Spoken(modelReply), context.State, null, null, "confirm", commit);
     }
@@ -363,8 +377,7 @@ public sealed class SendAgentMessageUseCase(IValidator<SendAgentMessageRequestDt
         // STEP-07: When prepared.Commit exists, prepare committed through committer.CommitLockedAsync, set commitResult and 1 more action(s).
         if (prepared.Commit is { } commit)
         {
-            // Kiểm tra theo state lượt này kết thúc: muốn lưu có thể đã đóng câu hỏi làm rõ mà state đã lưu vẫn còn mở.
-            var committed = await committer.CommitLockedAsync(conversation, commit, userId, true, ct, prepared.State);
+            var committed = await committer.CommitLockedAsync(conversation, commit, userId, true, ct);
             commitResult = committed.Result;
             prepared = prepared with { State = AgentJson.Read<AgentState>(conversation.State) };
         }

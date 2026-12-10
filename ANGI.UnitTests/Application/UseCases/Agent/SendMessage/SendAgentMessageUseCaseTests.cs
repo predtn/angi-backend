@@ -471,8 +471,8 @@ public sealed class SendAgentMessageUseCaseTests
     }
 
     // TEST-19: A web turn answers with the web result alone: no ANGI plan or suggestion. The read step runs even with the web switch on, and the web gets the
-    // model's webQuery exactly as written, with no place or trip length added by the backend (conversation 232: "Sài Gòn có gì ăn" during a Hà Nội plan was
-    // searched as a 3-day Hà Nội plan). A read with no webQuery sends the user's own message.
+    // model's webQuery exactly as written, with no place or trip length added by the backend, so a question about another city is not searched as
+    // the current plan. A read with no webQuery sends the user's own message.
     /// <summary>The web switch or words like "tìm trên mạng" cost only the read step; the web gets the model's query as is. The draft card and state stay.</summary>
     [Theory]
     [InlineData(true, null, "món ngon ở Sài Gòn")]
@@ -480,7 +480,7 @@ public sealed class SendAgentMessageUseCaseTests
     [InlineData(true, null, null)]
     public async Task ExecuteAsync_WebTurn_AnswersWithTheWebResultAlone(bool webSwitch, bool? readWebSearch, string? webQuery)
     {
-        // STEP-01: Create fixture with a ready Hà Nội proposal, a web search that finds one place, and a read step that writes the web query.
+        // STEP-01: Create fixture with a ready Hanoi proposal, a web search that finds one place, and a read step that writes the web query.
         var fixture = new AgentUseCaseFixture();
         fixture.Conversation.CurrentProposalId = 9;
         var proposal = ReadyProposal(9, AgentTestData.Snapshot(AgentTestData.Item()));
@@ -510,6 +510,7 @@ public sealed class SendAgentMessageUseCaseTests
         result.Proposal!.ProposalId.Should().Be(9);
         AgentJson.Read<AgentState>(fixture.Conversation.State).Should().BeEquivalentTo(AgentJson.Read<AgentState>(stateBefore));
     }
+
 
     /// <summary>Builds the use case over the fixture with the given web search.</summary>
     private static SendAgentMessageUseCase Create(AgentUseCaseFixture fixture, IAgentWebSearch web) => new(new SendAgentMessageRequestDtoValidator(fixture.Limits),

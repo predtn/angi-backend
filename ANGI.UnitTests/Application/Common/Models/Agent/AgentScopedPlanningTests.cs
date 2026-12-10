@@ -32,10 +32,10 @@ public sealed class AgentScopedPlanningTests
         var baseline = Enumerable.Repeat(.25d, 12).ToArray();
         var state = AgentTestData.State() with { Preferences = new() { Initialized = true, BaselineVector = baseline },
             TasteTargets = [new("sweet", .5)], TasteOverrides = [new(1, null, [new("spicy", 1)]), new(1, "dinner", [new("spicy", 0)])] };
-        // STEP-02: Assert AgentScopedPlanning.Vector()[5] is 1, AgentScopedPlanning.Vector()[5] is 0, AgentScopedPlanning.Vector()[5] is .25 and 2 more.
+        // STEP-02: Assert spicy is 1 at day-1 lunch, -1 at day-1 dinner, a tenth of the profile on day 2, sweet is .5 and the profile is unchanged.
         AgentScopedPlanning.Vector(state, 1, "lunch")![5].Should().Be(1);
-        AgentScopedPlanning.Vector(state, 1, "dinner")![5].Should().Be(0);
-        AgentScopedPlanning.Vector(state, 2, "lunch")![5].Should().Be(.125); // unstated tastes count half once another is stated
+        AgentScopedPlanning.Vector(state, 1, "dinner")![5].Should().Be(-1);
+        AgentScopedPlanning.Vector(state, 2, "lunch")![5].Should().BeApproximately(.025, 1e-9);
         AgentScopedPlanning.Vector(state, 2, "lunch")![0].Should().Be(.5);
         baseline.Should().OnlyContain(x => x == .25);
     }
@@ -575,5 +575,102 @@ public sealed class AgentScopedPlanningTests
         AgentScopedPlanning.HasZoneOrigin(AgentTestData.ZoneState()).Should().BeTrue();
         AgentScopedPlanning.HasZoneOrigin(moved).Should().BeFalse("a point picked later replaces the zone");
         AgentScopedPlanning.Area(moved, 1)!.Circles().Should().ContainSingle();
+    }
+
+    // TEST-25: A taste the model leaves out is kept and a taste it sends replaces the one of the same dimension; sending the same change twice gives the same list.
+    /// <summary>Ensures the backend keeps the running taste list so a later message adds to earlier tastes instead of losing them.</summary>
+    [Fact]
+    public void MergeTastes_KeepsOmittedReplacesSameDimensionAndIsIdempotent()
+    {
+        // STEP-01: Prepare current with spicy and sour, and proposed sending only sweet and a new spicy level.
+        var current = new AgentState { TasteTargets = [new("spicy", .75), new("sour", .5)] };
+        var proposed = new AgentState { TasteTargets = [new("spicy", 1), new("sweet", .5)] };
+
+        // STEP-02: Merge once, then merge the same proposal into the result.
+        var merged = AgentScopedPlanning.MergeTastes(proposed, current);
+        var again = AgentScopedPlanning.MergeTastes(proposed, merged);
+
+        // STEP-03: Assert sour is kept, spicy is 1, sweet is added and the second merge is the same.
+        merged.TasteTargets.Should().BeEquivalentTo(new AgentTasteTarget[] { new("spicy", 1), new("sour", .5), new("sweet", .5) });
+        again.TasteTargets.Should().BeEquivalentTo(merged.TasteTargets);
+    }
+
+    // TEST-26: A removal without a day drops the taste from the trip and from every day and meal; with a day or meal it drops only there; an emptied scope goes.
+    /// <summary>Ensures "thôi không ăn cay nữa" clears the taste everywhere, while a scoped removal touches only its own day or meal.</summary>
+    [Theory]
+    [InlineData(null, null, 0, 0)]
+    [InlineData((short)1, null, 1, 0)]
+    [InlineData((short)1, "dinner", 1, 1)]
+    public void MergeTastes_RemoveByScope(short? day, string? meal, int tripSpicy, int scopesLeft)
+    {
+        // STEP-01: Prepare current with trip spicy, a day-1 spicy and a day-1 dinner spicy, and proposed removing spicy in the given scope.
+        var current = new AgentState { TasteTargets = [new("spicy", .75)],
+            TasteOverrides = [new(1, null, [new("spicy", 1)]), new(1, "dinner", [new("spicy", 1)])] };
+        var proposed = new AgentState { TasteRemove = [new("spicy", day, meal)] };
+
+        // STEP-02: Merge the removal.
+        var merged = AgentScopedPlanning.MergeTastes(proposed, current);
+
+        // STEP-03: Assert the trip spicy count and the scopes left.
+        merged.TasteTargets.Count(target => target.Dimension == "spicy").Should().Be(tripSpicy);
+        merged.TasteOverrides.Should().HaveCount(scopesLeft);
+    }
+
+    // TEST-27: A reset drops every earlier trip and scoped taste and keeps only what this message sends.
+    /// <summary>Ensures an explicit change of taste for the whole trip replaces the old list instead of adding to it.</summary>
+    [Fact]
+    public void MergeTastes_ResetKeepsOnlySent()
+    {
+        // STEP-01: Prepare current with trip spicy and a day-2 sour, and proposed resetting with sweet.
+        var current = new AgentState { TasteTargets = [new("spicy", .75)], TasteOverrides = [new(2, null, [new("sour", .5)])] };
+        var proposed = new AgentState { TasteReset = true, TasteTargets = [new("sweet", .25)] };
+
+        // STEP-02: Merge the reset.
+        var merged = AgentScopedPlanning.MergeTastes(proposed, current);
+
+        // STEP-03: Assert only sweet is left and no scoped taste remains.
+        merged.TasteTargets.Should().ContainSingle(target => target.Dimension == "sweet");
+        merged.TasteOverrides.Should().BeEmpty();
+    }
+
+    // TEST-28: A scoped taste is put into its existing scope in place of the same dimension, and a new scope is added when there is none.
+    /// <summary>Ensures day and meal tastes merge per scope without touching other scopes.</summary>
+    [Fact]
+    public void MergeTastes_OverrideUpsertAndNewScope()
+    {
+        // STEP-01: Prepare current with a day-1 spicy and sour, and proposed sending day-1 spicy 0 and a day-2 lunch sweet.
+        var current = new AgentState { TasteOverrides = [new(1, null, [new("spicy", 1), new("sour", .5)])] };
+        var proposed = new AgentState { TasteOverrides = [new(1, null, [new("spicy", 0)]), new(2, "lunch", [new("sweet", .5)])] };
+
+        // STEP-02: Merge the overrides.
+        var merged = AgentScopedPlanning.MergeTastes(proposed, current);
+
+        // STEP-03: Assert day 1 holds spicy 0 and sour, and day-2 lunch holds sweet.
+        merged.TasteOverrides.Single(entry => entry.DayNumber == 1).Targets.Should().BeEquivalentTo(new AgentTasteTarget[] { new("sour", .5), new("spicy", 0) });
+        merged.TasteOverrides.Single(entry => entry.DayNumber == 2).Should().Match<AgentTasteOverride>(entry => entry.MealSlot == "lunch" && entry.Targets.Single().Dimension == "sweet");
+    }
+
+    // TEST-29: Without day 2 a 3-day trip has 2 days: day 2's place, taste, request and skipped meal go, day 3's move to day 2, day 1 and trip-wide ones stay.
+    /// <summary>Ensures removing a day keeps every later day's own conditions with its dishes.</summary>
+    [Fact]
+    public void WithoutDay_DropsTheDayAndShiftsLaterOnes()
+    {
+        // STEP-01: Prepare a 3-day state with day-scoped values on days 1, 2 and 3 and a trip-wide request.
+        var state = new AgentState { NumDays = 3, FocusDay = 2,
+            DayAreas = [new(1, "Hoàn Kiếm", 21m, 105m, 3m), new(2, "Tây Hồ", 21.1m, 105.8m, 3m), new(3, "Ba Đình", 21.03m, 105.83m, 3m)],
+            TasteOverrides = [new(2, null, [new("spicy", 1)]), new(3, "lunch", [new("sweet", .75)])],
+            MealRequests = [new(null, "breakfast", "phở", null, []), new(2, "dinner", "lẩu", null, []), new(3, "dinner", "bún chả", null, [])],
+            SkippedMeals = [new(2, "breakfast"), new(3, "snack")] };
+
+        // STEP-02: Remove day 2.
+        var shorter = AgentScopedPlanning.WithoutDay(state, 2);
+
+        // STEP-03: Assert two days remain with day 3's values on day 2 and the rest unchanged.
+        shorter.NumDays.Should().Be(2);
+        shorter.DayAreas!.Select(area => (area.DayNumber, area.Label)).Should().Equal(((short)1, "Hoàn Kiếm"), ((short)2, "Ba Đình"));
+        shorter.TasteOverrides.Should().ContainSingle().Which.Should().Match<AgentTasteOverride>(entry => entry.DayNumber == 2 && entry.MealSlot == "lunch");
+        shorter.MealRequests.Select(request => (request.DayNumber, request.DishName)).Should().Equal(((short?)null, "phở"), ((short?)2, "bún chả"));
+        shorter.SkippedMeals.Should().Equal(new AgentScope(2, "snack"));
+        shorter.FocusDay.Should().BeNull();
     }
 }

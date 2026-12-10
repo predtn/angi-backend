@@ -46,7 +46,7 @@ public sealed class AgentOrchestratorTests
         llm.Verify(x => x.RunAsync(context, It.IsAny<bool>(), It.IsAny<CancellationToken>()), Times.Exactly(3));
     }
 
-    // TEST-81: The model asked for the same spicy plan three times, changing only the quoted words ("ăn cay", "đi cay"); quotes are evidence, not part
+    // TEST-02: The model asked for the same spicy plan three times, changing only the quoted words ("ăn cay", "đi cay"); quotes are evidence, not part
     // of the request, so the call key ignores them (TEST-01 covers what a repeated key does).
     /// <summary>Arguments differing only in levelQuote or budgetQuote give the same key; any other value gives another.</summary>
     [Fact]
@@ -63,7 +63,7 @@ public sealed class AgentOrchestratorTests
         AgentOrchestrator.WithoutQuotes(first).Should().NotContain("Quote");
     }
 
-    // TEST-02: The same arguments after the trip state changed are a new request: the result from before locate_places set the day areas
+    // TEST-03: The same arguments after the trip state changed are a new request: the result from before locate_places set the day areas
     // would not fit the new state.
     /// <summary>A repeated call runs again when the state changed in between and does not close tools.</summary>
     [Fact]
@@ -76,7 +76,7 @@ public sealed class AgentOrchestratorTests
             Roadmap = new ANGI.Domain.Entities.Roadmap { Id = 88 } };
         llm.SetupSequence(x => x.RunAsync(context, It.IsAny<bool>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(new AgentLlmStep([new("a", "get_roadmap", arguments)], null))
-            .ReturnsAsync(() => { context.State = context.State with { NumDays = (short)(context.State.NumDays + 1) }; return new AgentLlmStep([new("b", "get_roadmap", arguments)], null); })
+            .ReturnsAsync(() => { context.State = context.State with { NumDays = (short)((context.State.NumDays ?? 0) + 1) }; return new AgentLlmStep([new("b", "get_roadmap", arguments)], null); })
             .ReturnsAsync(new AgentLlmStep([], AgentTestData.Answer()));
 
         // STEP-02: Call Create().RunAsync.
@@ -87,7 +87,7 @@ public sealed class AgentOrchestratorTests
         context.Exchanges.Should().HaveCount(2);
     }
 
-    // TEST-03: The invalid-output notice and schema path are sent only on the call after a schema failure, not after a successful tool round.
+    // TEST-04: The invalid-output notice and schema path are sent only on the call after a schema failure, not after a successful tool round.
     /// <summary>The invalid-output notice applies to the call right after a schema failure, not to every later tool round.</summary>
     [Fact]
     public async Task RunAsync_SchemaRepairThenTool_StopsSendingRepairNotice()
@@ -109,7 +109,7 @@ public sealed class AgentOrchestratorTests
         context.RepairFeedback.Should().Contain("$.state.preferences");
     }
 
-    // TEST-04: After tools are closed by a duplicate request, a further tool request fails the turn without executing it.
+    // TEST-05: After tools are closed by a duplicate request, a further tool request fails the turn without executing it.
     /// <summary>Enforces the closed-tools state even if a provider ignores tool_choice=none.</summary>
     [Fact]
     public async Task RunAsync_ToolRequestAfterToolsClosed_FailsWithoutExecuting()
@@ -134,7 +134,7 @@ public sealed class AgentOrchestratorTests
         llm.Verify(x => x.RunAsync(context, It.IsAny<bool>(), It.IsAny<CancellationToken>()), Times.Exactly(3));
     }
 
-    // TEST-05: Two identical calls in one provider step execute once; the second gets the same result and tools close.
+    // TEST-06: Two identical calls in one provider step execute once; the second gets the same result and tools close.
     /// <summary>Covers duplicates inside a single step, not only across rounds.</summary>
     [Fact]
     public async Task RunAsync_IdenticalCallsInOneStep_ExecuteOnce()
@@ -159,8 +159,9 @@ public sealed class AgentOrchestratorTests
         context.ToolsClosed.Should().BeTrue();
     }
 
-    // A call refused for its arguments runs again when the model sends it unchanged: a landmark not found by its name is sent back once for its ward
+    // TEST-07: A call refused for its arguments runs again when the model sends it unchanged: a landmark not found by its name is sent back once for its ward
     // (areaParts), and the same call sent again means "I do not know where it is", so it must reach the tool, not the stored refusal.
+    /// <summary>A repeated identical call after an argument refusal reaches the tool instead of the stored refusal.</summary>
     [Fact]
     public async Task RunAsync_RefusedCallSentAgainUnchanged_RunsOnce()
     {
@@ -179,7 +180,7 @@ public sealed class AgentOrchestratorTests
         context.Exchanges[1].Results[0].GetProperty("status").GetString().Should().NotBe("invalid_arguments");
     }
 
-    // TEST-06: Explanation and clarification use existing context without calling ranking or routes.
+    // TEST-08: Explanation and clarification use existing context without calling ranking or routes.
     /// <summary>Checks the no-reranking path for ordinary conversational answers.</summary>
     [Theory]
     [InlineData("answer")][InlineData("clarify")]
@@ -197,7 +198,7 @@ public sealed class AgentOrchestratorTests
         llm.Verify(x => x.RunAsync(It.IsAny<AgentContext>(), It.IsAny<bool>(), It.IsAny<CancellationToken>()), Times.Once);
     }
 
-    // TEST-07: Repair one invalid schema response and reject a second invalid response.
+    // TEST-09: Repair one invalid schema response and reject a second invalid response.
     /// <summary>Checks both successful repair and the single-repair ceiling.</summary>
     [Theory]
     [InlineData(true)][InlineData(false)]
@@ -215,7 +216,7 @@ public sealed class AgentOrchestratorTests
         llm.Verify(x => x.RunAsync(It.IsAny<AgentContext>(), It.IsAny<bool>(), It.IsAny<CancellationToken>()), Times.Exactly(2));
     }
 
-    // TEST-08: Context size and cancellation prevent uncontrolled provider work.
+    // TEST-10: Context size and cancellation prevent uncontrolled provider work.
     /// <summary>Checks resource caps before an LLM request and preserves caller cancellation.</summary>
     [Fact]
     public async Task RunAsync_OversizedContextAndCancellation_StopBeforeProvider()
@@ -236,7 +237,7 @@ public sealed class AgentOrchestratorTests
         llm.VerifyNoOtherCalls();
     }
 
-    // TEST-09: A turn over the context limit only because of old chat leaves the oldest messages out of the prompt and still runs.
+    // TEST-11: A turn over the context limit only because of old chat leaves the oldest messages out of the prompt and still runs.
     /// <summary>The model reads the recent messages; the full history stays for the backend's evidence checks and the user's screen.</summary>
     [Fact]
     public async Task RunAsync_LongHistoryOverLimit_ShrinksPromptInsteadOfFailing()
@@ -257,7 +258,7 @@ public sealed class AgentOrchestratorTests
         context.History.Should().HaveCount(10);
     }
 
-    // TEST-10: The total backend timeout cancels a slow provider and reports a controlled unavailable result.
+    // TEST-12: The total backend timeout cancels a slow provider and reports a controlled unavailable result.
     /// <summary>Verifies processing is bounded independently of provider HTTP timeouts.</summary>
     [Fact]
     public async Task RunAsync_TotalTimeout_CancelsSlowProvider()
@@ -272,7 +273,7 @@ public sealed class AgentOrchestratorTests
         (await act.Should().ThrowAsync<ServiceUnavailableException>()).Which.ErrorCode.Should().Be("AGENT_UNAVAILABLE");
     }
 
-    // TEST-11: Repeated tools stop at the round, aggregate-call and total-LLM-call caps.
+    // TEST-13: Repeated tools stop at the round, aggregate-call and total-LLM-call caps.
     /// <summary>Verifies backend execution limits against a provider that never returns a final answer.</summary>
     [Theory]
     [InlineData("rounds", 2)][InlineData("calls", 1)][InlineData("llm", 2)]
@@ -300,7 +301,7 @@ public sealed class AgentOrchestratorTests
         llm.Verify(x => x.RunAsync(It.IsAny<AgentContext>(), It.IsAny<bool>(), It.IsAny<CancellationToken>()), Times.Exactly(expectedCalls));
     }
 
-    // TEST-12: A model may request draft controls but cannot use those actions to also mutate state or items.
+    // TEST-14: A model may request draft controls but cannot use those actions to also mutate state or items.
     /// <summary>Checks the chat intent allowlist and keeps backend lifecycle effects separate from proposal deltas.</summary>
     [Theory]
     [InlineData("discard_proposal", "discard")]
@@ -317,7 +318,7 @@ public sealed class AgentOrchestratorTests
         result.Action.Should().Be(expected); result.Snapshot.Should().BeNull(); result.Commit.Should().BeNull();
     }
 
-    // TEST-13: Non-schema failures never enter repair, including quota, transport, refusal and truncated output.
+    // TEST-15: Non-schema failures never enter repair, including quota, transport, refusal and truncated output.
     /// <summary>Protects free provider quota while retaining a reason-specific API failure.</summary>
     [Theory]
     [InlineData(AgentLlmFailureKind.Configuration)][InlineData(AgentLlmFailureKind.Authentication)]
@@ -341,7 +342,7 @@ public sealed class AgentOrchestratorTests
         llm.Verify(x => x.RunAsync(It.IsAny<AgentContext>(), true, It.IsAny<CancellationToken>()), Times.Never);
     }
 
-    // TEST-14: An unclassified missing response cannot be assumed to contain repairable model output.
+    // TEST-16: An unclassified missing response cannot be assumed to contain repairable model output.
     /// <summary>Fails closed without spending another provider request on an unknown failure.</summary>
     [Fact]
     public async Task RunAsync_NullResult_DoesNotRepair()
@@ -357,7 +358,7 @@ public sealed class AgentOrchestratorTests
         llm.Verify(x => x.RunAsync(It.IsAny<AgentContext>(), It.IsAny<bool>(), It.IsAny<CancellationToken>()), Times.Once);
     }
 
-    // TEST-15: Persistent provider 503 responses stop after two retries and surface a provider error.
+    // TEST-17: Persistent provider 503 responses stop after two retries and surface a provider error.
     /// <summary>Caps transient retries so an outage cannot consume the LLM call budget.</summary>
     [Fact]
     public async Task RunAsync_Repeated503_StopsAfterTwoRetries()
@@ -373,7 +374,7 @@ public sealed class AgentOrchestratorTests
         llm.Verify(x => x.RunAsync(It.IsAny<AgentContext>(), false, It.IsAny<CancellationToken>()), Times.Exactly(3));
     }
 
-    // TEST-16: A short per-minute 429 is retried once while a daily quota 429 fails immediately; covers rate_limit and daily_quota_exceeded.
+    // TEST-18: A short per-minute 429 is retried once while a daily quota 429 fails immediately; covers rate_limit and daily_quota_exceeded.
     /// <summary>Distinguishes recoverable rate limits from exhausted quota before spending another provider call.</summary>
     [Theory]
     [InlineData("daily_quota_exceeded", false)]
@@ -392,7 +393,7 @@ public sealed class AgentOrchestratorTests
         llm.Verify(x => x.RunAsync(It.IsAny<AgentContext>(), false, It.IsAny<CancellationToken>()), Times.Exactly(recover ? 2 : 1));
     }
 
-    // TEST-17: A complete create_proposal selection over an existing proposal updates it with fresh ranking provenance and no repair call.
+    // TEST-19: A complete create_proposal selection over an existing proposal updates it with fresh ranking provenance and no repair call.
     /// <summary>Accepts create_proposal in update mode as a scoped snapshot instead of forcing a patch repair.</summary>
     [Fact]
     public async Task RunAsync_CompleteSelectionOverExistingProposal_UpdatesWithoutActionRepair()
@@ -416,7 +417,7 @@ public sealed class AgentOrchestratorTests
         llm.Verify(x => x.RunAsync(context, It.IsAny<bool>(), It.IsAny<CancellationToken>()), Times.Once);
     }
 
-    // TEST-18: Caller cancellation during a provider call propagates without repair or an availability fallback.
+    // TEST-20: Caller cancellation during a provider call propagates without repair or an availability fallback.
     /// <summary>Keeps the UI Stop action distinct from server or provider timeouts.</summary>
     [Fact]
     public async Task RunAsync_CallerCancellationDuringProvider_Propagates()
@@ -433,7 +434,7 @@ public sealed class AgentOrchestratorTests
         llm.Verify(x => x.RunAsync(It.IsAny<AgentContext>(), It.IsAny<bool>(), It.IsAny<CancellationToken>()), Times.Once);
     }
 
-    // TEST-19: Failure telemetry includes safe diagnostic categories and timing without leaking prompt content.
+    // TEST-21: Failure telemetry includes safe diagnostic categories and timing without leaking prompt content.
     /// <summary>Makes future provider failures distinguishable without logging raw requests or upstream bodies.</summary>
     [Fact]
     public async Task RunAsync_ProviderFailure_RecordsSafeDiagnostics()
@@ -461,7 +462,7 @@ public sealed class AgentOrchestratorTests
         AgentJson.Write(captured).Should().NotContain("private-prompt");
     }
 
-    // TEST-20: A dish repeated on day 2 is swapped for an unused authorized dish without another LLM call, and a repeat with no unused alternative stays and is disclosed by the repeat note; covers both cases.
+    // TEST-22: A dish repeated on day 2 is swapped for an unused authorized dish without another LLM call, and a repeat with no unused alternative stays and is disclosed by the repeat note; covers both cases.
     /// <summary>Keeps multi-day plans varied for free while never blocking a plan whose ranked candidates cannot avoid a repeat.</summary>
     [Theory]
     [InlineData(false)]
@@ -488,7 +489,7 @@ public sealed class AgentOrchestratorTests
         llm.Verify(x => x.RunAsync(context, It.IsAny<bool>(), It.IsAny<CancellationToken>()), Times.Once);
     }
 
-    // TEST-21: A whole-day taste proposed for "bữa 2 ngày 1" is stored as lunch of day 1, while an override already in state is not
+    // TEST-23: A whole-day taste proposed for "bữa 2 ngày 1" is stored as lunch of day 1, while an override already in state is not
     // narrowed by later edit wording such as "bữa 1 ngày 1"; covers both.
     /// <summary>Checks final-output narrowing applies only to the taste scope the model proposes from the user's taste wording this turn.</summary>
     [Theory]
@@ -516,7 +517,7 @@ public sealed class AgentOrchestratorTests
             .Should().Equal(((short)1, newTaste ? "lunch" : null));
     }
 
-    // TEST-22: An answer closes any older question, because the model read the message and moved on; covers an offer and a taste question.
+    // TEST-24: An answer closes any older question, because the model read the message and moved on; covers an offer and a taste question.
     /// <summary>A question left open would be repeated and would block saving the plan.</summary>
     [Theory]
     [InlineData("Bạn có muốn xem lựa chọn khác không?")]
@@ -538,7 +539,7 @@ public sealed class AgentOrchestratorTests
         result.State.PendingQuestion.Should().BeNull();
     }
 
-    // TEST-23: A question answered by the model no longer dumps the plan; when the model reads a wish to see a saved plan and writes {plan}, the backend lists it.
+    // TEST-25: A question answered by the model no longer dumps the plan; when the model reads a wish to see a saved plan and writes {plan}, the backend lists it.
     /// <summary>Verifies the end-to-end behaviour of the answer action for both kinds of message; the user's wording is read by the model, not by a regex.</summary>
     [Theory]
     [InlineData("Vì sao chọn món này?", "Bạn nói rõ hơn giúp mình nhé.", false)]
@@ -561,7 +562,7 @@ public sealed class AgentOrchestratorTests
         if (!listed) result.Reply.Should().Be(reply);
     }
 
-    // TEST-24: Keeping the plan after the budget offer saves the same dishes under the offered budget; any other new amount changes no draft.
+    // TEST-26: Keeping the plan after the budget offer saves the same dishes under the offered budget; any other new amount changes no draft.
     /// <summary>Fixes "Chốt đi" being refused as "lịch chưa theo ngân sách mới" after the user took the raise but kept the dishes (S1).</summary>
     [Theory]
     [InlineData(370000, true)]
@@ -593,7 +594,7 @@ public sealed class AgentOrchestratorTests
         else result.Snapshot.Should().BeNull();
     }
 
-    // TEST-25: Items attached to a question are dropped rather than failing the turn, and never reach a proposal.
+    // TEST-27: Items attached to a question are dropped rather than failing the turn, and never reach a proposal.
     /// <summary>A clarify or answer can never edit a plan, so its stray items are simply ignored.</summary>
     [Fact]
     public async Task RunAsync_QuestionWithItems_IgnoresItems()
@@ -612,7 +613,7 @@ public sealed class AgentOrchestratorTests
         result.Reply.Should().NotBeNullOrWhiteSpace();
     }
 
-    // TEST-26: Answering the preference question closes the intake and plans in the same turn; "không" reaches the model marked as adding no requirement.
+    // TEST-28: Answering the preference question closes the intake and plans in the same turn; "không" reaches the model marked as adding no requirement.
     /// <summary>Ensures "không" is not read as a dismissal and that the plan is not blocked as an unrequested change on an empty roadmap.</summary>
     [Fact]
     public async Task RunAsync_PreferenceAnswer_ClosesIntakeAndPlans()
@@ -637,7 +638,7 @@ public sealed class AgentOrchestratorTests
         result.State.PendingQuestion.Should().BeNull();
     }
 
-    // TEST-27: With no plan to disturb, the user's own answer is applied without asking them to confirm what they just said; a budget already set is still protected.
+    // TEST-29: With no plan to disturb, the user's own answer is applied without asking them to confirm what they just said; a budget already set is still protected.
     /// <summary>Answering the questions with a new duration or "no limit", including slang, moves straight on, because the model read it.</summary>
     [Theory]
     [InlineData("lập lịch Hà Nội 5 ngày", 5, false)]
@@ -658,7 +659,7 @@ public sealed class AgentOrchestratorTests
         result.State.Province.Should().Be("Hà Nội");
     }
 
-    // TEST-28: A plan already on screen skips the questions without reading provinces or places; only the reply check reads dish names.
+    // TEST-30: A plan already on screen skips the questions without reading provinces or places; only the reply check reads dish names.
     /// <summary>Ensures edits keep their existing path and ask nothing extra.</summary>
     [Fact]
     public async Task RunAsync_ExistingPlan_SkipsIntake()
@@ -679,7 +680,7 @@ public sealed class AgentOrchestratorTests
         llm.Verify(x => x.RunAsync(context, false, It.IsAny<CancellationToken>()), Times.Once);
     }
 
-    // TEST-29: Over a plan a day moves through locate_places only as far as the plan allows; covers a whole-trip area, a day past the trip, and a place the day already has.
+    // TEST-31: Over a plan a day moves through locate_places only as far as the plan allows; covers a whole-trip area, a day past the trip, and a place the day already has.
     /// <summary>The model reads "ngày 5 ở Hoàn Kiếm"; the backend decides what it may change, and an unchanged itinerary forces no replan. A whole-trip area
     /// over a plan is the place of every day, never refused.</summary>
     [Theory]
@@ -707,7 +708,7 @@ public sealed class AgentOrchestratorTests
         if (area == "past") context.Exchanges.Single().Results[0].GetProperty("outsideTrip")[0].GetInt16().Should().Be(5);
     }
 
-    // TEST-30: A place the model read over an existing plan moves that day through locate_places, and the proposal for it is accepted.
+    // TEST-32: A place the model read over an existing plan moves that day through locate_places, and the proposal for it is accepted.
     /// <summary>Ensures "ngày 1 tôi ở Hoàn Kiếm" changes the plan in whatever wording the model understood it.</summary>
     [Fact]
     public async Task RunAsync_ItineraryOnExistingPlan_MovesDayAndAcceptsProposal()
@@ -740,7 +741,7 @@ public sealed class AgentOrchestratorTests
         result.Snapshot.Items.Single().DishId.Should().Be(2);
     }
 
-    // TEST-31: Complaints about a dish, and any plan without itinerary places, keep the model's normal edit flow.
+    // TEST-33: Complaints about a dish, and any plan without itinerary places, keep the model's normal edit flow.
     /// <summary>Guards the rule that the new correction case does not take over edits handled before.</summary>
     [Theory]
     [InlineData("bữa trưa ngày 1 sai vị rồi", true)]
@@ -763,7 +764,7 @@ public sealed class AgentOrchestratorTests
         context.ItineraryChanged.Should().BeFalse();
     }
 
-    // TEST-32: Changing taste after a proposal replans with the new taste, keeps the itinerary places although the model's state cannot carry them, and accepts the new dishes.
+    // TEST-34: Replacing the taste after a proposal (tasteReset) replans with only the new taste, keeps the itinerary places although the model's state cannot carry them, and accepts the new dishes.
     /// <summary>Covers the question "người dùng bỗng đổi khẩu vị khi đã có đề xuất": every changed position needs a fresh search under the new taste.</summary>
     [Fact]
     public async Task RunAsync_TasteChangedOnProposalWithItinerary_ReplansAndKeepsPlaces()
@@ -779,7 +780,7 @@ public sealed class AgentOrchestratorTests
         var llm = new Mock<IAgentLlmService>();
         llm.Setup(x => x.RunAsync(context, It.IsAny<bool>(), It.IsAny<CancellationToken>())).Returns(() =>
         {
-            var changed = context.State with { TasteTargets = [new("sweet", .25, "ngọt nhẹ")], DayAreas = null };
+            var changed = context.State with { TasteTargets = [new("sweet", .25, "ngọt nhẹ")], TasteReset = true, DayAreas = null };
             context.Grants.Clear();
             context.Grants.Add(new(1, "lunch", [2], Guid.NewGuid(), context.State with { TasteTargets = [new("sweet", .25)] }));
             return Task.FromResult<AgentLlmStep?>(new AgentLlmStep([], new AgentOutput { Action = "create_proposal", Reply = "Xong rồi", State = changed, Scope = new(1, null), Items = [AgentTestData.Item(2, "a")] }))!;
@@ -796,7 +797,7 @@ public sealed class AgentOrchestratorTests
         result.Snapshot.Notes.Should().Contain(note => note.Contains("ngọt mức nhẹ"));
     }
 
-    // TEST-33: The current location shared at the scope question keeps its coordinates and radius through the model's next question.
+    // TEST-35: The current location shared at the scope question keeps its coordinates and radius through the model's next question.
     /// <summary>Ensures the location button works at this question, where the province is already known.</summary>
     [Fact]
     public async Task RunAsync_ScopeAnsweredByLocation_KeepsCoordinates()
@@ -813,7 +814,7 @@ public sealed class AgentOrchestratorTests
         result.State.Should().Match<AgentState>(x => x.OriginMode == "gps" && x.RadiusKm == 10m && x.PlanningIntake == AgentIntakePolicy.Details);
     }
 
-    // TEST-34: A trip that already has a province keeps its search as it is, so a user who widened the search is not narrowed again.
+    // TEST-36: A trip that already has a province keeps its search as it is, so a user who widened the search is not narrowed again.
     /// <summary>Only the first contact with a pin fills the circle.</summary>
     [Fact]
     public async Task RunAsync_PinWithProvince_KeepsSearch()
@@ -828,7 +829,7 @@ public sealed class AgentOrchestratorTests
         result.State.RadiusKm.Should().BeNull();
     }
 
-    // TEST-35: A dish suggested in the middle of the planning questions keeps the trip values and the questions' step; the old question is not glued onto the model's reply.
+    // TEST-37: A dish suggested in the middle of the planning questions keeps the trip values and the questions' step; the old question is not glued onto the model's reply.
     /// <summary>
     /// One wrong reading ("tôi không biết" taken as asking for a dish) must not cost the user the plan being built. The step lives in the state and the
     /// question in the history the model reads, so it is not repeated under every suggestion.
@@ -860,7 +861,7 @@ public sealed class AgentOrchestratorTests
         return llm;
     }
 
-    // TEST-36: A chat message is read with no tools, a named tool is then the only one, and following calls have all tools again.
+    // TEST-38: A chat message is read with no tools, a named tool is then the only one, and following calls have all tools again.
     /// <summary>A model holding tools calls one even when none fits: "1 + 1 bằng mấy" once became a dish suggestion.</summary>
     [Fact]
     public async Task RunAsync_ChatMessage_ReadsThenForcesTheNamedTool()
@@ -879,7 +880,7 @@ public sealed class AgentOrchestratorTests
         context.Exchanges.Should().ContainSingle();
     }
 
-    // TEST-37: A trip-details question about a trip whose place and duration are known is dropped and the turn plans, with or without a budget:
+    // TEST-39: A trip-details question about a trip whose place and duration are known is dropped and the turn plans, with or without a budget:
     // a missing budget plans with none and the reply invites one.
     /// <summary>After "lập lịch luôn" the model kept asking for the start date, so no plan was made (AI-D04, AI-D05).</summary>
     [Theory]
@@ -887,7 +888,7 @@ public sealed class AgentOrchestratorTests
     [InlineData(false)]
     public async Task RunAsync_TripDetailsQuestionOnKnownTrip_PlansInstead(bool budgetKnown)
     {
-        // STEP-01: Script a read that asks for the start date of a 2-day Hà Nội trip, then a final question, recording each call's phase.
+        // STEP-01: Script a read that asks for the start date of a 2-day Hanoi trip, then a final question, recording each call's phase.
         var context = IntakeContext("không, lập lịch luôn nhé", new AgentState());
         var read = new AgentState { Province = "Hà Nội", NumDays = 2, BudgetAmount = budgetKnown ? 1000000 : null };
         var seen = new List<(AgentTurnPhase Phase, string? Tool)>();
@@ -901,7 +902,7 @@ public sealed class AgentOrchestratorTests
         result.Reply.Should().NotBe("Bạn muốn bắt đầu ngày nào?");
     }
 
-    // TEST-38: An area question over a province alone (place_scope, "khu nào ở Hà Nội?") is dropped like a trip-details one, and a read that left
+    // TEST-40: An area question over a province alone (place_scope, "khu nào ở Hà Nội?") is dropped like a trip-details one, and a read that left
     // the province out plans in the province of the suggestion just shown; with no province anywhere the question stays.
     /// <summary>The model may still ask both although the prompt says a province alone is the whole province.</summary>
     [Theory]
@@ -933,7 +934,7 @@ public sealed class AgentOrchestratorTests
         else seen.Should().NotContain((AgentTurnPhase.Forced, "get_recommendation"));
     }
 
-    // TEST-39: "1 ngày ở Sơn Tây": the read heard one day and located the place; asked "mấy ngày?" after locating, the turn plans with the duration the read
+    // TEST-41: "1 ngày ở Sơn Tây": the read heard one day and located the place; asked "mấy ngày?" after locating, the turn plans with the duration the read
     // heard instead of asking.
     /// <summary>The duration heard by the read outlives the read state.</summary>
     [Fact]
@@ -959,7 +960,7 @@ public sealed class AgentOrchestratorTests
         reads[3]!.NumDays.Should().Be((short)1);
     }
 
-    // TEST-40: The state the read step gave reaches the forced call and is gone once the tool has run.
+    // TEST-42: The state the read step gave reaches the forced call and is gone once the tool has run.
     /// <summary>Without that reading the forced call cannot see the dishes the read step put in mealRequests.</summary>
     [Fact]
     public async Task RunAsync_ChatMessage_ForcedCallSeesTheReadState()
@@ -985,7 +986,7 @@ public sealed class AgentOrchestratorTests
         seen[2].Should().BeNull();
     }
 
-    // TEST-41: The steps that already know the work skip the read; covers a button command, a submitted form and a replan after confirmation.
+    // TEST-43: The steps that already know the work skip the read; covers a button command, a submitted form and a replan after confirmation.
     /// <summary>Reading again would only spend a call on a message that carries no new meaning.</summary>
     [Theory]
     [InlineData("button")][InlineData("form")][InlineData("replan")]
@@ -1006,7 +1007,7 @@ public sealed class AgentOrchestratorTests
         seen.Should().Equal((AgentTurnPhase.Act, null));
     }
 
-    // TEST-42: Agreeing with nothing waiting never reaches the user as a claim: with a ready plan it becomes a wish to save, which only asks; with no plan it stays an answer;
+    // TEST-44: Agreeing with nothing waiting never reaches the user as a claim: with a ready plan it becomes a wish to save, which only asks; with no plan it stays an answer;
     // with a clarification waiting it answers that question and the model's reply is shown.
     /// <summary>"chốt đi" never gets "Chốt nhé!" with nothing saved, and "giữ nguyên" to "muốn đổi món nào?" is not taken as the save question.</summary>
     [Theory]
@@ -1028,7 +1029,7 @@ public sealed class AgentOrchestratorTests
         if (awaited is not null) result.Reply.Should().Be("Chốt nhé!");
     }
 
-    // TEST-43: A tool asked for outside the read step is refused with the usual question, not run.
+    // TEST-45: A tool asked for outside the read step is refused with the usual question, not run.
     /// <summary>Stops the use_tool action from becoming a way round the tool limits.</summary>
     [Fact]
     public async Task RunAsync_UseToolOutsideRead_IsNotRun()
@@ -1046,7 +1047,7 @@ public sealed class AgentOrchestratorTests
         result.Snapshot.Should().BeNull();
     }
 
-    // TEST-44: A dish already suggested in this conversation is left out, so asking again gives another one.
+    // TEST-46: A dish already suggested in this conversation is left out, so asking again gives another one.
     /// <summary>"Bất kì" must not repeat the same dish forever.</summary>
     [Fact]
     public async Task RunAsync_RepeatedSuggestion_GivesAnotherDish()
@@ -1063,7 +1064,7 @@ public sealed class AgentOrchestratorTests
         result.State.DishOffered.Should().BeTrue();
     }
 
-    // TEST-45: Each suggestion list is kept with its conditions, the oldest dropped past five, and a doubly escaped "\n" in the reply becomes a real line break.
+    // TEST-47: Each suggestion list is kept with its conditions, the oldest dropped past five, and a doubly escaped "\n" in the reply becomes a real line break.
     /// <summary>Stores the new list with a fresh id and shows line breaks, not "\n" as text.</summary>
     [Fact]
     public async Task RunAsync_Suggestion_KeepsListWithConditions_AndRealLineBreaks()
@@ -1083,7 +1084,7 @@ public sealed class AgentOrchestratorTests
         result.State.OfferedLists[^1].Dishes.Should().NotBeEmpty();
     }
 
-    // TEST-46: While a lunch suggestion is still the topic and no plan exists, "nâng ngân sách lên 500k mỗi ngày" changes the trip budget
+    // TEST-48: While a lunch suggestion is still the topic and no plan exists, "nâng ngân sách lên 500k mỗi ngày" changes the trip budget
     // and suggests lunch again at the new price per meal, instead of planning; the suggestion's conditions stay remembered.
     /// <summary>The trip budget carries over from the read step into the suggestion turn, and the backend works out the price per meal.</summary>
     [Fact]
@@ -1113,7 +1114,7 @@ public sealed class AgentOrchestratorTests
         result.Reply.Should().Contain("Dish");
     }
 
-    // TEST-47: A one-day suggestion is worded by the model like any suggestion: its reply can answer a question about the meals
+    // TEST-49: A one-day suggestion is worded by the model like any suggestion: its reply can answer a question about the meals
     // ("100k có ăn được cả sáng và tối không", conversation 232 turn 11), and the backend fills {dishes} with the list grouped by meal. No plan is written.
     /// <summary>The model words a suggestion for several meals; the list under {dishes} is grouped by meal and the meals are remembered.</summary>
     [Fact]
@@ -1140,7 +1141,7 @@ public sealed class AgentOrchestratorTests
         llm.Verify(x => x.RunAsync(context, It.IsAny<bool>(), It.IsAny<CancellationToken>()), Times.Exactly(3));
     }
 
-    // TEST-48: A price for one dish answered during a suggestion suggests again under it and leaves the trip budget alone.
+    // TEST-50: A price for one dish answered during a suggestion suggests again under it and leaves the trip budget alone.
     /// <summary>"Tầm 50k" is a dish price, never the trip budget.</summary>
     [Fact]
     public async Task RunAsync_DishPriceDuringSuggestion_KeepsTripBudget()
@@ -1165,7 +1166,7 @@ public sealed class AgentOrchestratorTests
         result.State.LastSuggestion.BudgetShare.Should().BeFalse();
     }
 
-    // TEST-49: The model reads every message that used to get a backend reply, and its own wording is shown; covers greetings, thanks, help, vague edits, a bare "ok", tastes, novelty and a missing meal, with no trip, over an empty roadmap and over a plan.
+    // TEST-51: The model reads every message that used to get a backend reply, and its own wording is shown; covers greetings, thanks, help, vague edits, a bare "ok", tastes, novelty and a missing meal, with no trip, over an empty roadmap and over a plan.
     /// <summary>The user asked for the model to hold the conversation, with the backend guarding from behind.</summary>
     [Theory]
     [InlineData("none", "alo")]
@@ -1207,7 +1208,7 @@ public sealed class AgentOrchestratorTests
         llm.Verify(x => x.RunAsync(context, It.IsAny<bool>(), It.IsAny<CancellationToken>()), Times.Once);
     }
 
-    // TEST-50: The model's question is shown and stays open. Before any plan, a taste question is a planning step and is recorded, so "cay vừa"
+    // TEST-52: The model's question is shown and stays open. Before any plan, a taste question is a planning step and is recorded, so "cay vừa"
     // next turn plans instead of suggesting one dish ("Lập lịch hộ tôi, tôi thích ăn cay"); a vague edit or novelty question records nothing.
     /// <summary>The answer to a taste question asked while planning stays part of that plan.</summary>
     [Theory]
@@ -1235,7 +1236,7 @@ public sealed class AgentOrchestratorTests
         (result.State.PendingPlanningRequest is not null).Should().Be(planning);
     }
 
-    // TEST-51: Planning starts only with a plan, a planning question or a request being clarified; trip values from the roadmap alone do not count.
+    // TEST-53: Planning starts only with a plan, a planning question or a request being clarified; trip values from the roadmap alone do not count.
     /// <summary>In a chat opened on a roadmap, "tôi thích ăn cay" is still a dish idea.</summary>
     [Fact]
     public void PlanningStarted_IgnoresRoadmapValues()
@@ -1250,7 +1251,7 @@ public sealed class AgentOrchestratorTests
         AgentIntakePolicy.PlanningStarted(context).Should().BeTrue();
     }
 
-    // TEST-52: A suggestion with conditions costs two provider calls: the model reads the conditions, then words the reply from the tool's facts; a state it returns is ignored.
+    // TEST-54: A suggestion with conditions costs two provider calls: the model reads the conditions, then words the reply from the tool's facts; a state it returns is ignored.
     /// <summary>The user reads the model's own sentence while the plan and trip values stay untouched.</summary>
     [Fact]
     public async Task RunAsync_ConditionedSuggestion_ShowsModelWordingAndKeepsState()
@@ -1275,7 +1276,7 @@ public sealed class AgentOrchestratorTests
         context.ToolsClosed.Should().BeTrue();
     }
 
-    // TEST-53: A long trip of a roadmap stored before the 7-day limit is assembled by the backend after the one search: one provider call and no paid route requests; covers just past the threshold and 30 days.
+    // TEST-55: A long trip of a roadmap stored before the 7-day limit is assembled by the backend after the one search: one provider call and no paid route requests; covers just past the threshold and 30 days.
     /// <summary>A model reply cannot hold hundreds of items, so these trips would otherwise end in a truncated output.</summary>
     [Theory]
     [InlineData(15)]
@@ -1317,7 +1318,7 @@ public sealed class AgentOrchestratorTests
             It.IsAny<ANGI.Application.Common.Models.Roadmap.RouteProfile>(), It.IsAny<CancellationToken>()), Times.Never);
     }
 
-    // TEST-54: A duration up to the 7-day maximum is kept and one just above it is not; covers 1 (min), 7 (max) and 8 (max + 1).
+    // TEST-56: A duration up to the 7-day maximum is kept and one just above it is not; covers 1 (min), 7 (max) and 8 (max + 1).
     /// <summary>The team keeps trips to a week, so the agent asks again instead of planning a longer one.</summary>
     [Theory]
     [InlineData("lập lịch Hà Nội 1 ngày", 1, true)]
@@ -1335,7 +1336,7 @@ public sealed class AgentOrchestratorTests
         if (accepted) result.Reply.Should().NotContain("Số ngày phải");
     }
 
-    // TEST-55: The model's question about missing trip details is shown when backed, and replaced by the fixed one when it invents a figure; the question stays open in both.
+    // TEST-57: The model's question about missing trip details is shown when backed, and replaced by the fixed one when it invents a figure; the question stays open in both.
     /// <summary>The wording may answer what the user said, while the facts stay checked.</summary>
     [Theory]
     [InlineData("Không sao đâu, bạn ước chừng một mức cho mỗi người được không?", true)]
@@ -1356,7 +1357,7 @@ public sealed class AgentOrchestratorTests
         result.State.PlanningIntake.Should().Be(AgentIntakePolicy.Details);
     }
 
-    // TEST-56: An off-topic or social reply during the budget question keeps the whole request, so the next message continues where the user left off;
+    // TEST-58: An off-topic or social reply during the budget question keeps the whole request, so the next message continues where the user left off;
     // only the backend's refusal repeats the question, while a social reply is the model's own words.
     /// <summary>Passing the reply to the model must not lose the user's place in the questions.</summary>
     [Theory]
@@ -1380,7 +1381,7 @@ public sealed class AgentOrchestratorTests
         else result.Reply.Should().Be("Dạ bạn.");
     }
 
-    // TEST-57: A turn timeout during the wording call still gives the dish; the caller's own cancellation is rethrown instead.
+    // TEST-59: A turn timeout during the wording call still gives the dish; the caller's own cancellation is rethrown instead.
     /// <summary>Only the backend's deadline falls back; a client that left must not get a reply stored for it.</summary>
     [Theory]
     [InlineData(true)]
@@ -1404,7 +1405,7 @@ public sealed class AgentOrchestratorTests
         else (await act()).Reply.Should().StartWith("Mình gợi ý Dish 1 ở Real restaurant");
     }
 
-    // TEST-58: With no dish found the model words it, unless it names a dish nothing backs or the call fails; covers a plain sentence, an invented dish and a failure.
+    // TEST-60: With no dish found the model words it, unless it names a dish nothing backs or the call fails; covers a plain sentence, an invented dish and a failure.
     /// <summary>The one case with no facts is where a model could offer a dish ANGI does not have.</summary>
     [Theory]
     [InlineData("Trên ANGI chưa có món nào hợp, bạn thử bỏ bớt điều kiện nhé.", true)]
@@ -1424,7 +1425,7 @@ public sealed class AgentOrchestratorTests
         result.Reply.Should().Be(shown ? reply : AgentDishSuggestionPolicy.NothingFound);
     }
 
-    // TEST-59: When the wording call fails or returns an empty reply after dishes were found, the turn shows the backend's fixed reply for those dishes, never an empty message.
+    // TEST-61: When the wording call fails or returns an empty reply after dishes were found, the turn shows the backend's fixed reply for those dishes, never an empty message.
     /// <summary>Before this fix one dish gave an empty reply and several dishes a bare list with no sentence.</summary>
     [Theory]
     [InlineData(null)]
@@ -1448,7 +1449,7 @@ public sealed class AgentOrchestratorTests
         result.State.DishOffered.Should().BeTrue();
     }
 
-    // TEST-60: A question about the user's own favourites is worded by the model; in an answer, a guess at a dish in lower case is replaced because an answer states facts of the plan.
+    // TEST-62: A question about the user's own favourites is worded by the model; in an answer, a guess at a dish in lower case is replaced because an answer states facts of the plan.
     /// <summary>A social reply may mention food, so the prompt carries the rule there; an answer with no plan behind it still cannot name one.</summary>
     [Theory]
     [InlineData("chat", "Mình chưa biết món bạn thích nhất, để mình gợi ý theo khẩu vị của bạn nhé?", true)]
@@ -1473,7 +1474,7 @@ public sealed class AgentOrchestratorTests
         catalog.Verify(x => x.GetDishNamesAsync(It.IsAny<CancellationToken>()), action == "answer" ? Times.Once() : Times.Never());
     }
 
-    // TEST-61: Over a plan even a request with no conditions goes to the model, leaves out the plan's dish, invites adding the suggestion, marks the offer and changes nothing else.
+    // TEST-63: Over a plan even a request with no conditions goes to the model, leaves out the plan's dish, invites adding the suggestion, marks the offer and changes nothing else.
     /// <summary>"Vừa lập xong, gợi ý 1 món bất kì" used to repeat a dish of the plan and offer no way to add it.</summary>
     [Fact]
     public async Task RunAsync_PlainSuggestionOverPlan_InvitesAddingAnotherDish()
@@ -1495,7 +1496,7 @@ public sealed class AgentOrchestratorTests
         llm.Verify(x => x.RunAsync(context, It.IsAny<bool>(), It.IsAny<CancellationToken>()), Times.Exactly(2));
     }
 
-    // TEST-62: A question from the model drops a guessed level without a repair, and a level the user stated is stored without its quote.
+    // TEST-64: A question from the model drops a guessed level without a repair, and a level the user stated is stored without its quote.
     /// <summary>A question costs no second call, and the quote must never reach stored state or a comparison of constraints.</summary>
     [Theory]
     [InlineData("answer", "cay nhẹ", true)]
@@ -1518,7 +1519,7 @@ public sealed class AgentOrchestratorTests
         llm.Verify(x => x.RunAsync(context, It.IsAny<bool>(), It.IsAny<CancellationToken>()), Times.Once);
     }
 
-    // TEST-63: A preview shows the model's sentence filled with the final plan's total; a sentence that fails its check falls back to the fixed summary and logs the replacement.
+    // TEST-65: A preview shows the model's sentence filled with the final plan's total; a sentence that fails its check falls back to the fixed summary and logs the replacement.
     /// <summary>Makes previews read naturally at no extra provider call, since the slots are filled after the backend's checks.</summary>
     [Theory]
     [InlineData("Lịch xong rồi nè, tổng khoảng {total}, bạn xem rồi chốt nhé!", true)]
@@ -1548,7 +1549,7 @@ public sealed class AgentOrchestratorTests
         telemetry.Verify(x => x.Record("reply_replaced", context.ConversationId, context.TurnId, context.AttemptId, It.IsAny<object>()), shown ? Times.Never : Times.Once);
     }
 
-    // TEST-64: A draft the builder cannot use gets one repair call with the reason; a usable repair is shown, a second unusable draft fails with the
+    // TEST-66: A draft the builder cannot use gets one repair call with the reason; a usable repair is shown, a second unusable draft fails with the
     // controlled error, and the unfilled template reply is never returned.
     /// <summary>Keeps "{total}" and "{changes}" from reaching the user when a draft is rejected.</summary>
     [Theory]
@@ -1581,7 +1582,7 @@ public sealed class AgentOrchestratorTests
         context.RepairFeedback.Should().NotBeNullOrEmpty();
     }
 
-    // TEST-65: A broken plan shape (meals sent as day 0) is never shown; the model fixes it once from the named items,
+    // TEST-67: A broken plan shape (meals sent as day 0) is never shown; the model fixes it once from the named items,
     // and a second broken draft ends with the controlled error.
     /// <summary>A structure error is repaired once with the item named, never ignored like a soft plan rule.</summary>
     [Theory]
@@ -1606,7 +1607,7 @@ public sealed class AgentOrchestratorTests
         context.RepairFeedback.Should().Contain("itemKey d1-l có dayNumber 0").And.Contain("từ 1 đến 1");
     }
 
-    // TEST-66: A dish no tool issued is sent back once with the reason; a corrected draft is shown, and one still made up after that is replaced by the dish issued for its meal.
+    // TEST-68: A dish no tool issued is sent back once with the reason; a corrected draft is shown, and one still made up after that is replaced by the dish issued for its meal.
     /// <summary>Hallucination guard: a made-up dish never reaches the user, and the user is never asked anything about it.</summary>
     [Theory]
     [InlineData(true)]
@@ -1631,7 +1632,7 @@ public sealed class AgentOrchestratorTests
         result.Snapshot!.Items.Select(item => item.DishId).Should().Equal(1);
     }
 
-    // TEST-67: A dish kept from the saved plan that no longer passes (here gone from the catalog) is replaced by the dish issued for its meal, with no repair call;
+    // TEST-69: A dish kept from the saved plan that no longer passes (here gone from the catalog) is replaced by the dish issued for its meal, with no repair call;
     // with nothing issued for that meal it stays, so the plan never loses a meal.
     /// <summary>Kept dishes that no longer fit after an itinerary change are neither shown as made up nor left out.</summary>
     [Theory]
@@ -1657,7 +1658,7 @@ public sealed class AgentOrchestratorTests
         result.Snapshot!.Items.Select(item => item.DishId).Should().Equal(issued ? 1 : 3);
     }
 
-    // TEST-68: In an edit the draft is exactly the edit_plan changes: a kept dish of the same meal that no longer passes is never swapped for the dish issued
+    // TEST-70: In an edit the draft is exactly the edit_plan changes: a kept dish of the same meal that no longer passes is never swapped for the dish issued
     // for that meal. Replacing one of two dinner dishes swapped the other for the same new dish, twice.
     /// <summary>The replaced dish changes, the other dish of the meal stays as it was.</summary>
     [Fact]
@@ -1682,7 +1683,7 @@ public sealed class AgentOrchestratorTests
         result.Snapshot!.Items.OrderBy(item => item.ItemKey).Select(item => item.DishId).Should().Equal(3, 1);
     }
 
-    // TEST-69: When the edit is ready and the model answers with a line of its own that names no change, the line is shown as the model wrote it
+    // TEST-71: When the edit is ready and the model answers with a line of its own that names no change, the line is shown as the model wrote it
     // and the draft still holds exactly the edit.
     /// <summary>The backend keeps the model's reply instead of its edit sentence; the draft is the prepared change.</summary>
     [Fact]
@@ -1710,7 +1711,7 @@ public sealed class AgentOrchestratorTests
         result.Snapshot!.Items.OrderBy(item => item.ItemKey).Select(item => item.DishId).Should().Equal(3, 1);
     }
 
-    // TEST-70: A tool call after a ready edit runs nothing and never turns the turn into a dish suggestion: one more model call, with tools closed,
+    // TEST-72: A tool call after a ready edit runs nothing and never turns the turn into a dish suggestion: one more model call, with tools closed,
     // words the edit. Covers the model wording it (its reply, {changes} filled) and the model asking for a tool again (the backend's edit sentence).
     /// <summary>The draft holds the change, the model was called twice, and the reply is the model's when it wrote one.</summary>
     [Theory]
@@ -1744,7 +1745,7 @@ public sealed class AgentOrchestratorTests
         llm.Verify(x => x.RunAsync(context, It.IsAny<bool>(), It.IsAny<CancellationToken>()), Times.Exactly(2));
     }
 
-    // TEST-71: An edit that swaps in a made-up dish with nothing issued for that meal keeps the meal's dish from the saved plan instead of leaving it empty.
+    // TEST-73: An edit that swaps in a made-up dish with nothing issued for that meal keeps the meal's dish from the saved plan instead of leaving it empty.
     /// <summary>The draft never shows the made-up dish, and a plan the user already has never loses a meal because of it.</summary>
     [Fact]
     public async Task RunAsync_MadeUpDishInEdit_KeepsSavedDish()
@@ -1765,7 +1766,7 @@ public sealed class AgentOrchestratorTests
         result.Snapshot!.Items.Select(item => item.DishId).Should().Equal(1);
     }
 
-    // TEST-72: A new plan whose model output repeats an item key keeps every meal, giving the repeat a fresh key.
+    // TEST-74: A new plan whose model output repeats an item key keeps every meal, giving the repeat a fresh key.
     /// <summary>An item key is only a technical identity, so a repeated one never discards the whole plan.</summary>
     [Fact]
     public void Build_RepeatedItemKey_GetsFreshKey()
@@ -1780,7 +1781,7 @@ public sealed class AgentOrchestratorTests
         result.Items.Select(item => item.ItemKey).Should().OnlyHaveUniqueItems().And.Contain("a");
     }
 
-    // TEST-73: An empty reply is sent back once for the model to write; a written repair is shown as the model wrote it, a second empty reply fails
+    // TEST-75: An empty reply is sent back once for the model to write; a written repair is shown as the model wrote it, a second empty reply fails
     // with the controlled error, and the backend never puts its own sentence in its place.
     /// <summary>Keeps every chat reply in the model's words without ever showing an empty message.</summary>
     [Theory]
@@ -1903,7 +1904,7 @@ public sealed class AgentOrchestratorTests
         return new(llm, tools, state, new(), fixture.Validator, limits, telemetry, intakeCatalog, places);
     }
 
-    // TEST-74: A short trip whose model asks for the same ranking again instead of drafting gets the draft the backend arranged from that ranking, so the
+    // TEST-76: A short trip whose model asks for the same ranking again instead of drafting gets the draft the backend arranged from that ranking, so the
     // fetched plan reaches the user. One more model call words that draft: covers the model writing the reply (its words, slots
     // filled) and the model asking for the ranking yet again (the backend's new-plan sentence).
     /// <summary>The repeated get_recommendation ends in a valid draft of every meal with no dish twice, worded by the model when it can.</summary>
@@ -1946,7 +1947,7 @@ public sealed class AgentOrchestratorTests
         else result.Reply.Should().StartWith("Lịch 2 ngày").And.NotContain("{");
     }
 
-    // TEST-82: "Bỏ lịch này, lập lịch 3 ngày khác": the ranking laid out the new plan, then the model called suggest_dish for the earlier specialties and
+    // TEST-77: "Bỏ lịch này, lập lịch 3 ngày khác": the ranking laid out the new plan, then the model called suggest_dish for the earlier specialties and
     // the turn ended as that list, losing the plan. A suggestion after this turn's ranking does not run; the plan is drafted from the ranking.
     /// <summary>suggest_dish after a get_recommendation that returned days is skipped and the turn ends in a draft of every meal.</summary>
     [Fact]
@@ -1984,13 +1985,13 @@ public sealed class AgentOrchestratorTests
         result.Reply.Should().StartWith("Lịch mới 2 ngày");
     }
 
-    // TEST-83: A tool that started the web search for a province without ANGI data ends the turn as a web turn: the fixed opening, the trip as it was,
+    // TEST-78: A tool that started the web search for a province without ANGI data ends the turn as a web turn: the fixed opening, the trip as it was,
     // and no further model call.
     /// <summary>NoDataWeb with a running web search returns web_only with the opening sentence after one tool round.</summary>
     [Fact]
     public async Task RunAsync_NoDataWebSearch_EndsAsWebTurn()
     {
-        // STEP-01: Prepare a Hà Nội trip, a web starter, and a model that plans in Hồ Chí Minh.
+        // STEP-01: Prepare a Hanoi trip, a web starter, and a model that plans in Ho Chi Minh City.
         var state = new AgentState { Province = "Da Nang", NumDays = 2, MealSlots = ["breakfast", "lunch", "dinner"] };
         var context = IntakeContext("lập lịch ăn ở Thành phố Hồ Chí Minh 2 ngày", state);
         context.IntakeComplete = true;
@@ -2019,7 +2020,7 @@ public sealed class AgentOrchestratorTests
     private static AgentItem Item(string meal, int dishId, string name, decimal lat, decimal lng) =>
         new($"1-{meal}", null, 1, meal, 0, dishId, DishName: name, Latitude: lat, Longitude: lng);
 
-    // TEST-75: Hoài Đức → Sơn Tây → Hoài Đức on a day arranged with 1–4 km legs reports both long legs with names and km.
+    // TEST-79: Hoài Đức → Sơn Tây → Hoài Đức on a day arranged with 1–4 km legs reports both long legs with names and km.
     /// <summary>A draft that zigzags between far places on a day the backend arranged with short legs names each long leg.</summary>
     [Fact]
     public void LongLegs_ReportsZigzagOnArrangedDay()
@@ -2041,7 +2042,7 @@ public sealed class AgentOrchestratorTests
         legs[1].Should().Contain("bữa trưa (Chả ốc hấp lá bưởi) tới bữa tối (Tiết Canh Dê)");
     }
 
-    // TEST-76: The same draft passes when the backend's own arrangement already had a leg that long (no closer dish existed).
+    // TEST-80: The same draft passes when the backend's own arrangement already had a leg that long (no closer dish existed).
     /// <summary>A leg the arrangement itself needed is not reported against the draft.</summary>
     [Fact]
     public void LongLegs_AllowsLegNoLongerThanArrangement()
@@ -2054,10 +2055,10 @@ public sealed class AgentOrchestratorTests
         };
 
         // STEP-02: Assert the result of AgentOrchestrator.LongLegs.
-        AgentOrchestrator.LongLegs(items, new Dictionary<short, double> { [1] = 30 }).Should().BeEmpty();
+        AgentOrchestrator.LongLegs(items, new Dictionary<short, double> { [1] = 35 }).Should().BeEmpty();
     }
 
-    // TEST-77: A day the backend did not arrange this turn (an edit the user asked for) is never checked.
+    // TEST-81: A day the backend did not arrange this turn (an edit the user asked for) is never checked.
     /// <summary>Only days arranged in this turn are checked for long legs.</summary>
     [Fact]
     public void LongLegs_IgnoresDaysNotArrangedThisTurn()
@@ -2073,7 +2074,7 @@ public sealed class AgentOrchestratorTests
         AgentOrchestrator.LongLegs(items, new Dictionary<short, double>()).Should().BeEmpty();
     }
 
-    // TEST-78: A draft that keeps an old lunch about 25 km from Sơn Tây after the refetch arranged one 8 km away is caught.
+    // TEST-82: A draft that keeps an old lunch about 25 km from Sơn Tây after the refetch arranged one 8 km away is caught.
     // The same draft passes when the arrangement itself started that far, or when the day has no named place.
     /// <summary>A draft meal far from the day's place, farther than the arrangement started, is caught; otherwise it passes.</summary>
     [Fact]
@@ -2090,7 +2091,7 @@ public sealed class AgentOrchestratorTests
         AgentOrchestrator.FarStarts(items, new Dictionary<short, double> { [1] = 8.2 }, _ => null).Should().BeEmpty();
     }
 
-    // TEST-79: Breakfast is taken out of mealSlots and day 1 arranged again; the old breakfast row copied into the draft is dropped,
+    // TEST-83: Breakfast is taken out of mealSlots and day 1 arranged again; the old breakfast row copied into the draft is dropped,
     // while a breakfast the model newly chose, a meal still listed, or a day not arranged this turn stays.
     /// <summary>Only old rows of a meal taken out of mealSlots on a re-arranged day are dropped.</summary>
     [Fact]
@@ -2110,7 +2111,7 @@ public sealed class AgentOrchestratorTests
         AgentOrchestrator.LeftoverRows(source, source.State, [oldBreakfast, oldLunch], [1]).Should().BeEmpty();
     }
 
-    // TEST-80: Close meals on an arranged day pass.
+    // TEST-84: Close meals on an arranged day pass.
     /// <summary>Meals close together on an arranged day give no long leg.</summary>
     [Fact]
     public void LongLegs_AllowsCloseMeals()

@@ -25,8 +25,8 @@ public sealed class AgentPlaceResolverTests
     public void IsProvince_NameWithoutPrefix_IsTheCatalogProvince(string place, bool expected) =>
         AgentPlaceResolver.IsProvince(place, ["Thành phố Hà Nội", "Tỉnh Lào Cai"]).Should().Be(expected);
 
-    // TEST-02: The reported itinerary resolves without asking for the province; districts come from addresses, the landmark from its alias, and the far place from the map with the widest radius allowed (12 km).
-    /// <summary>Ensures the failed test message now yields a place for each day, the map being called only for the name addresses cannot answer.</summary>
+    // TEST-02: The reported itinerary resolves without asking for the province; districts come from addresses, the landmark from the official name the model gave in parts, and the far place from the map with the widest radius allowed (12 km).
+    /// <summary>Ensures the failed test message now yields a place for each day, the map being called only for the names addresses cannot answer.</summary>
     [Fact]
     public async Task LocateAsync_ReportedItinerary_ResolvesEachDay()
     {
@@ -34,9 +34,14 @@ public sealed class AgentPlaceResolverTests
         var search = new Mock<IPlaceSearchService>();
         search.Setup(x => x.SearchAsync("Hòa Lạc, Hà Nội", It.IsAny<decimal?>(), It.IsAny<decimal?>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync([new AgentPlaceCandidate("Hoa Lac", "Hà Nội, Việt Nam", "locality", 21.0445m, 105.50493m)]);
+        search.Setup(x => x.SearchAsync("lăng bác, Hà Nội", It.IsAny<decimal?>(), It.IsAny<decimal?>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync([new AgentPlaceCandidate("Hàng Bạc", "Hoàn Kiếm, Hà Nội, Việt Nam", "neighborhood", 21.0341m, 105.8530m)]);
+        search.Setup(x => x.SearchAsync("Lăng Chủ tịch Hồ Chí Minh, Hà Nội", It.IsAny<decimal?>(), It.IsAny<decimal?>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync([new AgentPlaceCandidate("Lăng Chủ Tịch Hồ Chí Minh", "1 Hùng Vương, Hà Nội", "poi", 21.0368m, 105.8347m)]);
+        AgentLocateStop[] stops = [new([1], "Hoàn kiếm"), new([2], "lăng bác", "landmark", ["Lăng Chủ tịch Hồ Chí Minh", "Ba Đình"]), new([3], "Hòa Lạc")];
 
         // STEP-02: Locate the stops; assert trip.Province is the expected text, trip.Unresolved is empty, trip.LastDay is 3 and 6 more.
-        var trip = await Locate(Resolver(search.Object), null, (1, "Hoàn kiếm"), (2, "lăng bác"), (3, "Hòa Lạc"));
+        var trip = await Resolver(search.Object).LocateAsync(null, stops, new AgentState(), Provinces, default);
 
         trip!.Province.Should().Be("Hà Nội");
         trip.Unresolved.Should().BeEmpty();
@@ -44,11 +49,11 @@ public sealed class AgentPlaceResolverTests
         trip.DayAreas.Select(area => area.Label).Should().Equal("Hoàn Kiếm", "Lăng Bác", "Hòa Lạc");
         trip.DayAreas[0].Latitude.Should().Be(21.03m);
         trip.DayAreas[0].RadiusKm.Should().Be(3m);
-        trip.DayAreas[1].Latitude.Should().Be(21.0368m, "the landmark uses its own position, not the middle of its district");
+        trip.DayAreas[1].Latitude.Should().Be(21.0368m, "the landmark uses the map's point for its official name, not the neighbourhood its popular name resembles");
         trip.DayAreas[1].Longitude.Should().Be(105.8347m);
         trip.DayAreas[2].RadiusKm.Should().Be(AgentPlaceResolver.WideRadiusKm, "a far place with few restaurants is searched no wider than 12 km (user decision 2026-12-02)");
-        // STEP-03: Verify SearchAsync is called once.
-        search.Verify(x => x.SearchAsync(It.IsAny<string>(), It.IsAny<decimal?>(), It.IsAny<decimal?>(), It.IsAny<CancellationToken>()), Times.Once);
+        // STEP-03: Verify the district found in addresses never reached the map.
+        search.Verify(x => x.SearchAsync(It.Is<string>(query => query.StartsWith("Hoàn")), It.IsAny<decimal?>(), It.IsAny<decimal?>(), It.IsAny<CancellationToken>()), Times.Never);
     }
 
     // TEST-03: "Công viên Yên Sở": the map has no such park, only parks with other names and the ward "Yên Sở", so the park is located at
@@ -107,15 +112,15 @@ public sealed class AgentPlaceResolverTests
     [InlineData("Ký túc xá gần Đại học FPT", false)]
     public async Task LocateAsync_SoleBusinessStartingWithTheName_IsTrusted(string name, bool found)
     {
-        // STEP-01: Mock the map to return one business at Hòa Lạc.
+        // STEP-01: Mock the map to return one business at Hoa Lac.
         var search = new Mock<IPlaceSearchService>();
         search.Setup(x => x.SearchAsync(It.IsAny<string>(), It.IsAny<decimal?>(), It.IsAny<decimal?>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync([new AgentPlaceCandidate(name, "high tech park, Hà Nội, Việt Nam", "poi", 21.0142m, 105.5251m)]);
 
-        // STEP-02: Locate day 2 at "Đại học FPT".
+        // STEP-02: Locate day 2 at "FPT University".
         var trip = await Locate(Resolver(search.Object), "Hà Nội", (2, "Đại học FPT"));
 
-        // STEP-03: Assert the day is placed at Hòa Lạc only when the name starts with the phrase.
+        // STEP-03: Assert the day is placed at Hoa Lac only when the name starts with the phrase.
         if (found)
         {
             trip.DayAreas.Single().DayNumber.Should().Be(2);
@@ -205,21 +210,21 @@ public sealed class AgentPlaceResolverTests
     }
 
     // TEST-11: Stops the model read are located day by day; a stop with no place is a day with no fixed place, the province comes from the first place known, and a place the map cannot confirm is unresolved.
-    /// <summary>Replays "ngày 1 Hồ Gươm, ngày 2 Lăng Bác, ngày 3 tự do" as the model passes it, with no map request for known landmarks.</summary>
+    /// <summary>Replays "ngày 1 Hoàn Kiếm, ngày 2 Ba Đình, ngày 3 tự do" as the model passes it, the districts found in restaurant addresses.</summary>
     [Fact]
     public async Task LocateAsync_Stops_LocatesEachDay()
     {
         // STEP-01: Mock IPlaceSearchService with no results.
         var search = new Mock<IPlaceSearchService>();
         search.Setup(x => x.SearchAsync(It.IsAny<string>(), It.IsAny<decimal?>(), It.IsAny<decimal?>(), It.IsAny<CancellationToken>())).ReturnsAsync([]);
-        AgentLocateStop[] stops = [new([1], "Hồ Gươm"), new([2], "Lăng Bác"), new([3], null), new([4], "abcde xyz")];
+        AgentLocateStop[] stops = [new([1], "Hoàn Kiếm"), new([2], "Ba Đình"), new([3], null), new([4], "abcde xyz")];
 
         // STEP-02: Locate the stops.
         var trip = await Resolver(search.Object).LocateAsync(null, stops, new AgentState(), Provinces, default);
 
         // STEP-03: Assert the days, the open day, the province and the unresolved place.
-        trip.DayAreas.Select(area => (area.DayNumber, area.Label)).Should().Equal(((short)1, "Hồ Gươm"), ((short)2, "Lăng Bác"));
-        trip.DayAreas[0].Latitude.Should().Be(21.0287m);
+        trip.DayAreas.Select(area => (area.DayNumber, area.Label)).Should().Equal(((short)1, "Hoàn Kiếm"), ((short)2, "Ba Đình"));
+        trip.DayAreas[0].Latitude.Should().Be(21.03m);
         trip.WholeProvinceDays.Should().Equal((short)3);
         trip.Unresolved.Should().Equal("abcde xyz");
         trip.Province.Should().Be("Hà Nội");
@@ -370,22 +375,28 @@ public sealed class AgentPlaceResolverTests
         trip!.DayAreas.Single().Latitude.Should().Be((decimal)latitude);
     }
 
-    // TEST-19: Known landmarks and a free day never reach the map, with or without accents.
-    /// <summary>Ensures Hồ Gươm is at the lake however the map answers, and "đi tự do" means the whole province.</summary>
+    // TEST-19: No landmark has a fixed position in code: a popular name the map misreads is placed by the official name the model gave first in parts,
+    // and without parts it stays unresolved rather than taking a business that borrows the name.
+    /// <summary>Ensures Hồ Gươm is at the lake through the model's official name, never at "Hồ Gươm Plaza" in Hà Đông.</summary>
     [Theory]
-    [InlineData("Hồ Gươm", 21.0287)]
-    [InlineData("ho guom", 21.0287)]
-    [InlineData("Hồ Hoàn Kiếm", 21.0287)]
-    [InlineData("Phố Cổ", 21.0341)]
-    public async Task LocateAsync_KnownLandmark_UsesItsPosition(string place, double latitude)
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task LocateAsync_PopularLandmarkName_PlacedByOfficialNameInParts(bool withParts)
     {
-        // STEP-01: Mock IPlaceSearchService.
-        var search = new Mock<IPlaceSearchService>(MockBehavior.Strict);
+        // STEP-01: Stub the map: the popular name only finds a business borrowing it, the official name finds the lake.
+        var search = new Mock<IPlaceSearchService>();
+        search.Setup(x => x.SearchAsync("Hồ Gươm, Hà Nội", It.IsAny<decimal?>(), It.IsAny<decimal?>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync([new AgentPlaceCandidate("Hồ Gươm Plaza", "110 Trần Phú, Hà Đông, Hà Nội", "poi", 20.9800m, 105.7900m)]);
+        search.Setup(x => x.SearchAsync("Hồ Hoàn Kiếm, Hà Nội", It.IsAny<decimal?>(), It.IsAny<decimal?>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync([new AgentPlaceCandidate("Hồ Hoàn Kiếm", "Đinh Tiên Hoàng, Hà Nội", "poi", 21.0287m, 105.8524m)]);
+        string[]? parts = withParts ? ["Hồ Hoàn Kiếm", "Hoàn Kiếm"] : null;
 
-        // STEP-02: Locate the stops; assert trip.DayAreas.Single().Latitude is latitude.
-        var trip = await Locate(Resolver(search.Object), "Hà Nội", (1, place));
+        // STEP-02: Locate the stop.
+        var trip = await Resolver(search.Object).LocateAsync(null, [new AgentLocateStop([1], "Hồ Gươm", "landmark", parts)], new AgentState { Province = "Hà Nội" }, Provinces, default);
 
-        trip!.DayAreas.Single().Latitude.Should().Be((decimal)latitude);
+        // STEP-03: Assert the lake with parts and an unresolved place without them.
+        if (withParts) trip.DayAreas.Single().Latitude.Should().Be(21.0287m);
+        else trip.Unresolved.Should().Equal("Hồ Gươm");
     }
 
     // TEST-20: A free day is the whole province and still counts as a day of the trip; covers several wordings.
@@ -414,11 +425,11 @@ public sealed class AgentPlaceResolverTests
     [Fact]
     public async Task LocateAsync_District_ShownOnlyWhenItAddsSomething()
     {
-        // STEP-01: Read landmark from the response and 1 more; assert landmark.DayAreas.Single().District is the expected text and 1 more.
-        var landmark = await Locate(Resolver(null), "Hà Nội", (1, "Lăng Bác"));
+        // STEP-01: Read street from the response and 1 more; assert street.DayAreas.Single().District is the expected text and 1 more.
+        var street = await Locate(Resolver(null), "Hà Nội", (1, "Đội Cấn"));
         var district = await Locate(Resolver(null), "Hà Nội", (1, "Hoàn Kiếm"));
 
-        landmark!.DayAreas.Single().District.Should().Be("Ba Đình");
+        street!.DayAreas.Single().District.Should().Be("Ba Đình");
         district!.DayAreas.Single().District.Should().BeNull();
     }
 
@@ -466,7 +477,7 @@ public sealed class AgentPlaceResolverTests
     [Fact]
     public async Task LocateAsync_ZoneStop_StoresTheDayWithItsCircles()
     {
-        // STEP-01: Locate day 1 in Cầu Giấy and day 2 in a zone of two districts.
+        // STEP-01: Locate day 1 in Cau Giay and day 2 in a zone of two districts.
         var trip = await Resolver(null).LocateAsync(null, [new AgentLocateStop([1], "Cầu Giấy"), new AgentLocateStop([2], "trung tâm", "zone", ["Hoàn Kiếm", "Ba Đình"])],
             new AgentState { Province = "Hà Nội" }, Provinces, default);
         var state = AgentPlaceResolver.Apply(new AgentState { Province = "Hà Nội" }, trip);
@@ -489,7 +500,7 @@ public sealed class AgentPlaceResolverTests
         catalog.Setup(x => x.GetPublicPlacesAsync(It.IsAny<CancellationToken>())).ReturnsAsync(places);
         var resolver = new AgentPlaceResolver(catalog.Object, new Mock<IPlaceSearchService>(MockBehavior.Strict).Object);
 
-        // STEP-02: Locate day 1 at Kim Liên.
+        // STEP-02: Locate day 1 at Kim Lien.
         var trip = await resolver.LocateAsync(null, [new AgentLocateStop([1], "Kim Liên")], new AgentState { Province = "Thành phố Hà Nội" }, ["Thành phố Hà Nội"], default);
 
         // STEP-03: Assert it was located at the restaurants of that ward.
@@ -522,10 +533,10 @@ public sealed class AgentPlaceResolverTests
     [Fact]
     public async Task LocateAsync_PlaceEndingWithShortProvince_IsFoundInFullProvince()
     {
-        // STEP-01: Locate "Cầu Giấy Hà Nội" on a trip in "Thành phố Hà Nội", with no map service.
+        // STEP-01: Locate "Cau Giay, Hanoi" on a trip in "Hanoi City", with no map service.
         var trip = await Resolver(null).LocateAsync(null, [new AgentLocateStop([1], "Cầu Giấy Hà Nội")], new AgentState { Province = "Thành phố Hà Nội" }, ["Thành phố Hà Nội"], default);
 
-        // STEP-02: Assert it was located at Cầu Giấy.
+        // STEP-02: Assert it was located at Cau Giay.
         trip.DayAreas.Single().Longitude.Should().Be(105.79m);
     }
 
@@ -537,7 +548,7 @@ public sealed class AgentPlaceResolverTests
     [InlineData("gps", true)]
     public async Task Apply_NewPlaceNotFound_DropsTheEarlierNamedPlace(string originMode, bool originKept)
     {
-        // STEP-01: A trip around Cầu Giấy (named, or a GPS point there) with day 2 at Hoàn Kiếm.
+        // STEP-01: A trip around Cau Giay (named, or a GPS point there) with day 2 at Hoan Kiem.
         var state = new AgentState { Province = "Hà Nội", NumDays = 2, OriginMode = originMode, OriginLatitude = 21.03m, OriginLongitude = 105.79m, RadiusKm = 3m,
             OriginLabel = originMode == "pinned" ? "Cầu Giấy" : null, NamedAreaLabel = originMode == "pinned" ? "Cầu Giấy" : null,
             DayAreas = [new AgentDayArea(2, "Hoàn Kiếm", 21.03m, 105.85m, 3m)] };
@@ -566,7 +577,7 @@ public sealed class AgentPlaceResolverTests
         string[]? parts = withParts ? ["Không Có Phường", "Hoàn Kiếm"] : null;
         var trip = await Resolver(null).LocateAsync(null, [new AgentLocateStop([1], "Bảo tàng Lịch sử Quốc gia", "landmark", parts)], new AgentState { Province = "Hà Nội" }, Provinces, default);
 
-        // STEP-02: Assert the day sits in Hoàn Kiếm under the museum's name only when parts were given.
+        // STEP-02: Assert the day sits in Hoan Kiem under the museum's name only when parts were given.
         if (!withParts)
         {
             trip.DayAreas.Should().BeEmpty();
@@ -585,7 +596,7 @@ public sealed class AgentPlaceResolverTests
     [Fact]
     public async Task LocateAsync_TownReadAsProvinceWithWardParts_IsPlacedByTheWard()
     {
-        // STEP-01: Locate day 1 at "thị xã Sơn Tây" read as a province, with the ward the model gave and no map service.
+        // STEP-01: Locate day 1 at "Son Tay town" read as a province, with the ward the model gave and no map service.
         var trip = await Resolver(null).LocateAsync(null, [new AgentLocateStop([1], "Thị xã Sơn Tây", "province", ["Phường Hoàn Kiếm"])],
             new AgentState { Province = "Hà Nội" }, Provinces, default);
 
@@ -617,7 +628,7 @@ public sealed class AgentPlaceResolverTests
     private static Task<AgentTripPlaces> Locate(AgentPlaceResolver resolver, string? province, params (short Day, string? Place)[] stops) =>
         resolver.LocateAsync(null, stops.Select(stop => new AgentLocateStop([stop.Day], stop.Place)).ToArray(), new AgentState { Province = province }, Provinces, default);
 
-    // TEST-30: A new itinerary keeps other days, replaces restated days, clears days set to the whole province and grows the trip only when it must.
+    // TEST-31: A new itinerary keeps other days, replaces restated days, clears days set to the whole province and grows the trip only when it must.
     /// <summary>Ensures later messages refine the itinerary rather than replacing all of it.</summary>
     [Fact]
     public void Apply_MergesDaysAndGrowsTripOnlyWhenNeeded()
@@ -633,7 +644,7 @@ public sealed class AgentPlaceResolverTests
         AgentPlaceResolver.Apply(new AgentState(), new("Hà Nội", [Area(3, "X")], null, [], [], 3)).Should().Match<AgentState>(x => x.NumDays == 3 && x.Province == "Hà Nội");
     }
 
-    // TEST-31: Moving a day drops the wider radius found for its old place, other days keep theirs, and a new whole-trip area drops them all.
+    // TEST-32: Moving a day drops the wider radius found for its old place, other days keep theirs, and a new whole-trip area drops them all.
     /// <summary>Ensures a radius widened for one place never carries over to the next.</summary>
     [Fact]
     public void Apply_MovedDay_DropsItsWidenedMeals()
@@ -646,7 +657,7 @@ public sealed class AgentPlaceResolverTests
         AgentPlaceResolver.Apply(state, new("Hà Nội", [], new("Hà Nội", "Cầu Giấy", 21.03m, 105.79m, 3m), [], [], 0)).WidenedMeals.Should().BeNull();
     }
 
-    // TEST-32: One area for the trip becomes a pinned origin with its radius, the same fields a roadmap keeps.
+    // TEST-33: One area for the trip becomes a pinned origin with its radius, the same fields a roadmap keeps.
     /// <summary>Ensures a whole-trip area reuses the existing origin and radius path, including commit.</summary>
     [Fact]
     public void Apply_TripArea_BecomesPinnedOrigin()
@@ -658,7 +669,7 @@ public sealed class AgentPlaceResolverTests
         applied.Should().Match<AgentState>(x => x.OriginMode == "pinned" && x.OriginLabel == "Cầu Giấy" && x.OriginLatitude == 21.03m && x.RadiusKm == 3m && x.Province == "Hà Nội" && x.NamedAreaLabel == "Cầu Giấy");
     }
 
-    // TEST-33: A known place is recognized without case or accents, from a day or the trip origin; other names are not.
+    // TEST-34: A known place is recognized without case or accents, from a day or the trip origin; other names are not.
     /// <summary>Ensures the catalog search guard only stops names the itinerary already holds.</summary>
     [Theory]
     [InlineData("hoàn kiếm", true)][InlineData("HOAN KIEM", true)][InlineData("Cầu Giấy", true)][InlineData("Phở Thìn", false)]
@@ -671,7 +682,7 @@ public sealed class AgentPlaceResolverTests
         AgentPlaceResolver.IsKnownPlace(state, name).Should().Be(expected);
     }
 
-    // TEST-34: A district is shown beside the place's name when known.
+    // TEST-35: A district is shown beside the place's name when known.
     /// <summary>Ensures a wrongly located place is visible in the first reply.</summary>
     [Fact]
     public void Describe_District_IsShown() =>

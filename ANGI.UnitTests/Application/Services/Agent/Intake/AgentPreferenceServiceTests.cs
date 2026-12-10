@@ -27,10 +27,10 @@ public sealed class AgentPreferenceServiceTests
         var service = new AgentPreferenceService(reco.Object);
         // STEP-04: Run service.EnsureAsync and keep state.
         var state = await service.EnsureAsync(new() { TasteTargets = [new("spicy", .75)] }, 3, default);
-        // STEP-05: Assert state.Preferences.EffectiveVector[5] is .75, state.Preferences.EffectiveVector[8] is 1.4 and 2 more.
+        // STEP-05: Assert the stated taste is .75, unstated tastes keep a tenth of the profile and the profile itself is unchanged.
         state.Preferences!.EffectiveVector![5].Should().Be(.75);
-        state.Preferences.EffectiveVector[8].Should().Be(.7); // unstated tastes count half once another is stated
-        state.Preferences.EffectiveVector[10].Should().Be(-.1);
+        state.Preferences.EffectiveVector[8].Should().BeApproximately(.14, 1e-9);
+        state.Preferences.EffectiveVector[10].Should().BeApproximately(-.02, 1e-9);
         profile[5].Should().Be(.25);
         // STEP-06: Set profile[5] to 1 and set state to service.EnsureAsync().
         profile[5] = 1;
@@ -77,9 +77,9 @@ public sealed class AgentPreferenceServiceTests
         var proposed = current with { TasteTargets = [new("sweet", .5)], Preferences = new()
             { Initialized = true, BaselineVector = Enumerable.Repeat(1d, 12).ToArray() } };
         var accepted = new AgentConstraintGuard().Accept(current, proposed);
-        // STEP-02: Assert accepted.Preferences.EffectiveVector[0] is .5, accepted.Preferences.EffectiveVector[5] is .25 and 1 more.
+        // STEP-02: Assert the stated taste is .5, the unstated baseline keeps a tenth and the trusted baseline is kept.
         accepted.Preferences!.EffectiveVector![0].Should().Be(.5);
-        accepted.Preferences.EffectiveVector[5].Should().Be(.125);
+        accepted.Preferences.EffectiveVector[5].Should().BeApproximately(.025, 1e-9);
         accepted.Preferences.BaselineVector.Should().BeSameAs(baseline);
     }
 
@@ -107,8 +107,8 @@ public sealed class AgentPreferenceServiceTests
         state.TasteTargets.Should().ContainSingle();
     }
 
-    // TEST-05: An empty reco profile initializes preferences with a null effective vector and records when the profile was read.
-    /// <summary>Ensures a user without a profile is marked initialized without inventing a vector.</summary>
+    // TEST-05: An empty reco profile initializes preferences with a null effective vector, records when the profile was read, and a later unwanted taste becomes a negative-only vector.
+    /// <summary>Ensures a user without a profile is marked initialized without inventing a vector, and an unwanted taste still steers ranking away from it.</summary>
     [Fact]
     public async Task EnsureAsync_EmptyProfileProducesNullEffectiveVectorAndRecordsReadTime()
     {
@@ -123,8 +123,9 @@ public sealed class AgentPreferenceServiceTests
         state.Preferences.ProfileReadAt.Should().BeOnOrAfter(before);
         // STEP-04: Set state to EnsureAsync().
         state = await new AgentPreferenceService(reco.Object).EnsureAsync(state with { TasteTargets = [new("spicy", 0)] }, 3, default);
-        // STEP-05: Assert state.Preferences.EffectiveVector is null.
-        state.Preferences!.EffectiveVector.Should().BeNull();
+        // STEP-05: Assert spicy is -1 and every other dimension is 0.
+        state.Preferences!.EffectiveVector![5].Should().Be(-1);
+        state.Preferences.EffectiveVector.Where((_, i) => i != 5).Should().OnlyContain(x => x == 0);
     }
 
     // TEST-06: The state validator rejects unknown taste dimensions and unsupported target values; covers an unknown dimension, an off-step target (0.4) and a target above 1.
@@ -138,5 +139,25 @@ public sealed class AgentPreferenceServiceTests
         // STEP-01: Assert the validator.Validate().IsValid is false.
         new AgentStateValidator().Validate(new AgentState { TasteTargets = [new(dimension, target)] })
             .IsValid.Should().BeFalse();
+    }
+
+    // TEST-07: The centre reco sends with the profile is kept once for the conversation and used as the neutral point; a centre of the wrong length is ignored.
+    /// <summary>Ensures the chat vector follows the active reco scoring (config 7 compares v − centre) and a broken centre falls back to the plain cosine.</summary>
+    [Theory]
+    [InlineData(12, true)]
+    [InlineData(11, false)]
+    public async Task EnsureAsync_KeepsAValidCenter(int length, bool kept)
+    {
+        // STEP-01: Mock IRecommendationService to return an empty profile with a centre of 0.3 of the given length.
+        var reco = new Mock<IRecommendationService>();
+        reco.Setup(x => x.GetPreferencesAsync(3, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new UserPreferenceSnapshot(3, 1, null, null, Enumerable.Repeat(0.3, length).ToArray()));
+
+        // STEP-02: Run EnsureAsync with spicy 0.75 and keep state.
+        var state = await new AgentPreferenceService(reco.Object).EnsureAsync(new() { TasteTargets = [new("spicy", .75)] }, 3, default);
+
+        // STEP-03: Assert the centre is kept or dropped and the unstated tastes sit on it or on zero.
+        (state.Preferences!.CenterVector is not null).Should().Be(kept);
+        state.Preferences.EffectiveVector![0].Should().BeApproximately(kept ? 0.3 : 0, 1e-9);
     }
 }
