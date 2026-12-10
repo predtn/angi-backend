@@ -113,16 +113,17 @@ public static class AgentLlmSchema
             ["wish"] = Nullable(Scalar("string")), ["mixed"] = Scalar("boolean"),
             ["specialties"] = Nullable(ArrayOf(Obj(new() { ["name"] = Scalar("string"), ["reason"] = Scalar("string"), ["aliases"] = ArrayOf(Scalar("string")) })))
         }),
-        // Adds, replaces or removes dishes of the plan. Each op targets a dish by itemKey or by day and meal, and names the new dish (add: exactly one,
+        // Adds, replaces, removes or swaps dishes of the plan (a swap trades two meals' dishes). Each op targets a dish by itemKey or by day and meal, and names the new dish (add: exactly one,
         // replace: at most one) by id from a list the chat showed, by name, or as a kind by catalog tags. The backend finds and checks every dish.
         ["edit_plan"] = Obj(new()
         {
             ["ops"] = ArrayOf(Obj(new()
             {
-                ["op"] = Choice("add", "replace", "remove"), ["targetItemKey"] = Nullable(Scalar("string")),
+                ["op"] = Choice("add", "replace", "remove", "swap"), ["targetItemKey"] = Nullable(Scalar("string")),
                 ["dayNumber"] = Nullable(Scalar("integer")), ["mealSlot"] = Nullable(Choice("breakfast", "lunch", "dinner", "snack", "late_night")),
                 ["dishId"] = Nullable(Scalar("integer")), ["dishName"] = Nullable(Scalar("string")), ["kindTagIds"] = ArrayOf(Scalar("integer")),
-                ["wish"] = Nullable(Scalar("string")), ["whole"] = Scalar("boolean")
+                ["wish"] = Nullable(Scalar("string")), ["whole"] = Scalar("boolean"),
+                ["toDayNumber"] = Nullable(Scalar("integer")), ["toMealSlot"] = Nullable(Choice("breakfast", "lunch", "dinner", "snack", "late_night"))
             }))
         }),
         ["locate_places"] = Obj(new()

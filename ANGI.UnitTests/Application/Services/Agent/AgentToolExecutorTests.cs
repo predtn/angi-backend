@@ -4291,12 +4291,13 @@ public sealed class AgentToolExecutorTests
 
     /// <summary>A two-day trip with breakfast 1, lunch 2 (a main dish) and dinner 3 on day 1; dish 5 is a drink, dish 6 a main dish serving lunch and dinner.
     /// With <paramref name="farCandidates"/> the restaurants of dishes 1 and 6 are about 39 km north of the default one.</summary>
-    private static (AgentToolExecutor Tools, AgentContext Context) Setup(bool withPlan = true, AgentItem? extra = null, IAgentDishPicker? picker = null, bool farCandidates = false,
+    private static (AgentToolExecutor Tools, AgentContext Context) Setup(bool withPlan = true, AgentItem? extra = null, IAgentDishPicker? picker = null, bool farCandidates = false, bool firstIsMain = false,
         ANGI.Application.Common.Interfaces.Repositories.Agent.IAgentCatalogRepository? catalog = null)
     {
         var drink = AgentTestData.Dish(5); drink.Name = "Trà đá"; drink.DishTags.Add(new() { TagId = Drink.Id, Tag = Drink });
         var main = AgentTestData.Dish(6); main.Name = "Cơm thố"; main.DishTags.Add(new() { TagId = Main.Id, Tag = Main });
         var first = AgentTestData.Dish(1);
+        if (firstIsMain) first.DishTags.Add(new() { TagId = Main.Id, Tag = Main });
         if (farCandidates) { main.Restaurant.Latitude = 16.40m; first.Restaurant.Latitude = 16.40m; }
         var lunch = AgentTestData.Dish(2); lunch.DishTags.Add(new() { TagId = Main.Id, Tag = Main });
         var fixture = AgentTestData.Validator(first, lunch, AgentTestData.Dish(3), drink, main);
@@ -4316,7 +4317,7 @@ public sealed class AgentToolExecutorTests
     /// <summary>Serializes the strict edit_plan call: every op field present, kindTagIds an empty array when unused.</summary>
     private static AgentToolCall Call(params AgentEditOp[] ops) => new("e", "edit_plan", JsonSerializer.SerializeToElement(new
     {
-        ops = ops.Select(op => new { op = op.Op, targetItemKey = op.TargetItemKey, dayNumber = op.DayNumber, mealSlot = op.MealSlot, dishId = op.DishId, dishName = op.DishName, kindTagIds = op.KindTagIds ?? [], wish = op.Wish, whole = op.Whole })
+        ops = ops.Select(op => new { op = op.Op, targetItemKey = op.TargetItemKey, dayNumber = op.DayNumber, mealSlot = op.MealSlot, dishId = op.DishId, dishName = op.DishName, kindTagIds = op.KindTagIds ?? [], wish = op.Wish, whole = op.Whole, toDayNumber = op.ToDayNumber, toMealSlot = op.ToMealSlot })
     }));
 
     private static readonly AgentOfferedDish[] Shown = Enumerable.Range(1, 10).Select(id => new AgentOfferedDish(id, $"Món {id}", id, $"Quán {id}", "community")).ToArray();
@@ -4611,5 +4612,57 @@ public sealed class AgentToolExecutorTests
         result.GetProperty("status").GetString().Should().Be("invalid_arguments");
         result.GetProperty("warnings")[0].GetString().Should().Contain("gửi riêng một lệnh");
         (context.PreparedChanges ?? []).Should().BeEmpty();
+    }
+
+    // TEST-170: Two replacements in one call never land on the same dish: the second takes the next candidate.
+    /// <summary>Lunch and dinner are both replaced with nothing named; the two new dishes differ.</summary>
+    [Fact]
+    public async Task Replace_TwoMealsInOneCall_NeverPickTheSameDish()
+    {
+        // STEP-01: Prepare tools where both candidates (dishes 1 and 6) are main dishes.
+        var (tools, context) = Setup(firstIsMain: true);
+
+        // STEP-02: Replace lunch and dinner of day 1, as the model sent "đổi bữa trưa với bữa tối" before swap existed.
+        var result = await tools.ExecuteAsync(context, Call(new AgentEditOp("replace", 1, "lunch"), new AgentEditOp("replace", 1, "dinner")), CancellationToken.None);
+
+        // STEP-03: Assert both are ready and the two dishes differ.
+        result.GetProperty("status").GetString().Should().Be("ready");
+        context.PreparedChanges.Should().HaveCount(2);
+        context.PreparedChanges!.Select(change => change.Item!.DishId).Should().OnlyHaveUniqueItems();
+    }
+
+    // TEST-171: A swap trades two meals' dishes as they are, without ranking new ones.
+    /// <summary>Swapping lunch and dinner of day 1 moves dish 2 to dinner and dish 3 to lunch, keeping their keys.</summary>
+    [Fact]
+    public async Task Swap_TradesTheDishesOfTwoMeals()
+    {
+        // STEP-01: Prepare tools.
+        var (tools, context) = Setup();
+
+        // STEP-02: Swap lunch with dinner of day 1.
+        var result = await tools.ExecuteAsync(context, Call(new AgentEditOp("swap", 1, "lunch", ToMealSlot: "dinner")), CancellationToken.None);
+
+        // STEP-03: Assert two moves, each dish now on the other meal.
+        result.GetProperty("status").GetString().Should().Be("ready");
+        context.PreparedChanges.Should().HaveCount(2).And.OnlyContain(change => change.Type == "move");
+        context.PreparedChanges!.Single(change => change.TargetItemKey == "l").Item!.Should().Match<AgentItem>(item => item.MealSlot == "dinner" && item.DishId == 2);
+        context.PreparedChanges!.Single(change => change.TargetItemKey == "d").Item!.Should().Match<AgentItem>(item => item.MealSlot == "lunch" && item.DishId == 3);
+    }
+
+    // TEST-172: A swap that would put a dish on a meal it is not served at changes nothing and says why.
+    /// <summary>Dish 2 serves only lunch and dinner in this fixture, so swapping it to breakfast is refused without a change.</summary>
+    [Fact]
+    public async Task Swap_DishNotServedAtTheOtherMeal_ChangesNothing()
+    {
+        // STEP-01: Prepare tools.
+        var (tools, context) = Setup();
+
+        // STEP-02: Swap breakfast with lunch of day 1.
+        var result = await tools.ExecuteAsync(context, Call(new AgentEditOp("swap", 1, "breakfast", ToMealSlot: "lunch")), CancellationToken.None);
+
+        // STEP-03: Assert nothing is prepared and the op reports not_for_meal.
+        result.GetProperty("status").GetString().Should().Be("needs_input");
+        result.GetProperty("results")[0].GetProperty("status").GetString().Should().Be("not_for_meal");
+        context.PreparedChanges.Should().BeNull();
     }
 }
