@@ -44,8 +44,6 @@ public sealed class AgentConversationsHttpTests(PostgresApiFactory factory) : IC
     private const string SaveReply = "Mình lưu lịch này cho bạn nhé.";
     /// <summary>The reply the scripted model writes with its reading of an answer to an open question.</summary>
     private const string AnswerReply = "Mình hiểu rồi nhé.";
-    /// <summary>The reply the scripted model writes for a save wish when it is told the plan no longer matches the trip.</summary>
-    private const string StalePlanReply = "Lịch hiện tại chưa theo ngân sách mới. Bạn muốn mình cập nhật lịch trước rồi mới lưu không?";
     private static long _nextClientMessageId;
 
     // TEST-01: A trip prompt with an unscoped taste gets the model's question and no ranking, with no target saved; covers 3-day sour and 5-day spicy prompts.
@@ -135,10 +133,10 @@ public sealed class AgentConversationsHttpTests(PostgresApiFactory factory) : IC
         state.PlanningIntake.Should().BeNull();
     }
 
-    // TEST-04: An unresolved taste keeps the previous preview as current but blocks confirming or chat-saving it.
-    /// <summary>An unresolved taste preserves the durable preview without attaching it as a fresh turn result.</summary>
+    // TEST-04: An unresolved taste keeps the previous preview as current, and the save button saves that preview as shown.
+    /// <summary>An unresolved taste preserves the durable preview without attaching it as a fresh turn result, and does not block saving it.</summary>
     [PostgresEndToEndFact]
-    public async Task UnscopedTaste_KeepsPreviousPreviewButBlocksSaving()
+    public async Task UnscopedTaste_KeepsPreviousPreviewAndSaveTakesIt()
     {
         // STEP-01: Create vectors as List<double[]?>, get scenario from SetupAsync, derive host from scenario.Host and derive client from scenario.Client.
         var vectors = new List<double[]?>();
@@ -160,15 +158,13 @@ public sealed class AgentConversationsHttpTests(PostgresApiFactory factory) : IC
         scenario.Llm.Calls.Should().Be(calls + 1); vectors.Should().HaveCount(rankingCalls);
         // STEP-07: Assert in the database factory.ExecuteDbAsync(filtered) is 1.
         (await factory.ExecuteDbAsync(db => db.AgentProposals.CountAsync())).Should().Be(1);
-        // STEP-08: Send POST {Path}/{conversation.ConversationId}/confirm with a body of proposalId and proposalVersion and keep blocked.
-        using var blocked = await client.PostAsJsonAsync($"{Path}/{conversation.ConversationId}/confirm",
+        // STEP-08: Send POST {Path}/{conversation.ConversationId}/confirm with a body of proposalId and proposalVersion and keep saved.
+        using var saved = await client.PostAsJsonAsync($"{Path}/{conversation.ConversationId}/confirm",
             new { proposalId = preview.Proposal.ProposalId, proposalVersion = preview.Proposal.Version });
-        // STEP-09: Assert ErrorAsync confirms PROPOSAL_NOT_COMMITTABLE, SendPromptAsync succeeds and SendPromptAsync().Commit is null.
-        await ErrorAsync(blocked, HttpStatusCode.Conflict, "PROPOSAL_NOT_COMMITTABLE");
-        (await SendPromptAsync(client, conversation.ConversationId, "Lưu lịch trình này")).Commit.Should().BeNull();
-        // STEP-10: Assert in the database factory.ExecuteDbAsync(filtered) is 0.
-        (await factory.ExecuteDbAsync(db => db.Roadmaps.CountAsync())).Should().Be(0);
-        (await factory.ExecuteDbAsync(db => db.OutboxMessages.CountAsync(x => x.EventType == OutboxEventType.AgentImpressionRecorded))).Should().Be(0);
+        // STEP-09: Assert saved.StatusCode is OK.
+        saved.StatusCode.Should().Be(HttpStatusCode.OK);
+        // STEP-10: Assert in the database one roadmap exists.
+        (await factory.ExecuteDbAsync(db => db.Roadmaps.CountAsync())).Should().Be(1);
     }
 
     // TEST-05: The trip stays unchanged while taste questions are open, and the four-day daily-budget request the model read across the answers is applied as written, with no staged confirmation and no ranking.
@@ -1040,10 +1036,10 @@ public sealed class AgentConversationsHttpTests(PostgresApiFactory factory) : IC
         });
     }
 
-    // TEST-31: Clarification always records a pending question and blocks confirmation of an older ready snapshot.
-    /// <summary>Verifies ambiguous references cannot accidentally turn a conversational yes into a commit.</summary>
+    // TEST-31: Clarification records a pending question, and the save button still saves the ready plan on screen.
+    /// <summary>Verifies an open question is recorded without blocking an explicit save of the plan shown.</summary>
     [PostgresEndToEndFact]
-    public async Task AmbiguousReference_RequiresClarificationBeforeCommit()
+    public async Task AmbiguousReference_RecordsQuestionAndSaveTakesThePlanShown()
     {
         // STEP-01: Get scenario from SetupAsync, derive host from scenario.Host and derive client from scenario.Client.
         var scenario = await SetupAsync(); using var host = scenario.Host; using var client = scenario.Client;
@@ -1055,12 +1051,12 @@ public sealed class AgentConversationsHttpTests(PostgresApiFactory factory) : IC
         // STEP-04: Assert SendAsync succeeds, GetAsync succeeds and GetAsync().State.PendingQuestion has a value.
         await SendAsync(client, conversation.ConversationId, request);
         (await GetAsync(client, conversation.ConversationId)).State.PendingQuestion.Should().NotBeNullOrWhiteSpace();
-        // STEP-05: Send POST {Path}/{conversation.ConversationId}/confirm with a body of proposalId and proposalVersion and keep blocked.
-        using var blocked = await client.PostAsJsonAsync($"{Path}/{conversation.ConversationId}/confirm", new { proposalId = first.Proposal!.ProposalId, proposalVersion = 1 });
-        // STEP-06: Assert ErrorAsync confirms PROPOSAL_NOT_COMMITTABLE.
-        await ErrorAsync(blocked, HttpStatusCode.Conflict, "PROPOSAL_NOT_COMMITTABLE");
-        // STEP-07: Assert in the database factory.ExecuteDbAsync(filtered) is 0.
-        (await factory.ExecuteDbAsync(db => db.Roadmaps.CountAsync())).Should().Be(0);
+        // STEP-05: Send POST {Path}/{conversation.ConversationId}/confirm with a body of proposalId and proposalVersion and keep saved.
+        using var saved = await client.PostAsJsonAsync($"{Path}/{conversation.ConversationId}/confirm", new { proposalId = first.Proposal!.ProposalId, proposalVersion = 1 });
+        // STEP-06: Assert saved.StatusCode is OK.
+        saved.StatusCode.Should().Be(HttpStatusCode.OK);
+        // STEP-07: Assert in the database one roadmap exists.
+        (await factory.ExecuteDbAsync(db => db.Roadmaps.CountAsync())).Should().Be(1);
     }
 
     // TEST-32: Idle expiry preserves the last business timestamp and cleanup leaves an unexpired processing lease alone.
@@ -1256,10 +1252,10 @@ public sealed class AgentConversationsHttpTests(PostgresApiFactory factory) : IC
     }
 
     // TEST-39: A budget change the model reads is applied at once with nothing staged; a save wish over the plan made for the old budget then gets the model's
-    // own reply instead of a 409, and no roadmap is written.
-    /// <summary>Checks over HTTP and PostgreSQL that a constraint the model read is trusted as written, and that a plan which no longer matches the trip is never saved.</summary>
+    // own reply and saves the plan as shown.
+    /// <summary>Checks over HTTP and PostgreSQL that a constraint the model read is trusted as written, and that a save takes the plan on screen even when the trip values moved after it was made.</summary>
     [PostgresEndToEndFact]
-    public async Task ChatOnly_ConstraintChange_AppliesAndStalePlanIsNotSaved()
+    public async Task ChatOnly_ConstraintChange_AppliesAndSaveTakesThePlanShown()
     {
         // STEP-01: Get scenario from SetupAsync, derive host from scenario.Host, derive client from scenario.Client and call EnableChatPlanning.
         var scenario = await SetupAsync(); using var host = scenario.Host; using var client = scenario.Client;
@@ -1276,18 +1272,13 @@ public sealed class AgentConversationsHttpTests(PostgresApiFactory factory) : IC
         // STEP-05: Assert changed.Reply is the model's reply, changed.Commit is null, state.BudgetAmount is 700000 and nothing is staged.
         changed.Reply.Should().Be("Mình tăng ngân sách lên 700000 đồng nhé."); changed.Commit.Should().BeNull();
         state.BudgetAmount.Should().Be(700000); state.PendingStateChange.Should().BeNull();
-        // STEP-06: Set scenario.Llm.Override to a save wish whose reply follows planMatchesTrip, the value the real model is sent, and record that value.
-        bool? matched = null;
-        scenario.Llm.Override = context =>
-        {
-            matched = AgentConfirmationPolicy.PlanMatchesTrip(context.State, context.CurrentProposal);
-            return new([], new AgentOutput { Action = "request_save", Reply = matched.Value ? SaveReply : StalePlanReply });
-        };
-        // STEP-07: Obtain stale through SendChatAsync; assert it succeeds with the model's reply, no commit, and the model was told the plan no longer matches.
-        var stale = await SendChatAsync(client, conversation.ConversationId, changed.ConversationVersion, "ok lưu lại giúp mình");
-        stale.Reply.Should().Be(StalePlanReply); stale.Commit.Should().BeNull(); matched.Should().BeFalse();
-        // STEP-08: Assert in the database no roadmap exists.
-        (await factory.ExecuteDbAsync(db => db.Roadmaps.CountAsync())).Should().Be(0);
+        // STEP-06: Set scenario.Llm.Override to a save wish.
+        scenario.Llm.Override = _ => new([], new AgentOutput { Action = "request_save", Reply = SaveReply });
+        // STEP-07: Obtain saved through SendChatAsync; assert it carries a commit.
+        var saved = await SendChatAsync(client, conversation.ConversationId, changed.ConversationVersion, "ok lưu lại giúp mình");
+        saved.Commit.Should().NotBeNull();
+        // STEP-08: Assert in the database one roadmap exists.
+        (await factory.ExecuteDbAsync(db => db.Roadmaps.CountAsync())).Should().Be(1);
     }
 
     // TEST-40: Discard and reset operate through text alone, preserve the official roadmap and fence old chat context from the model but not from the chat.
@@ -1857,9 +1848,9 @@ public sealed class AgentConversationsHttpTests(PostgresApiFactory factory) : IC
         var preview = await SendAsync(client, conversation.ConversationId, request);
         // STEP-07: Derive snapshot from preview.Proposal.Snapshot and derive requestId from snapshot.Items.First().RequestId.
         var snapshot = preview.Proposal!.Snapshot; var requestId = snapshot.Items.First().RequestId;
-        // STEP-08: Assert requestId is not null, snapshot.State.Preferences.BaselineVector[0] is 1, snapshot.State.Preferences.EffectiveVector[5] is 1 and 1 more.
+        // STEP-08: Assert requestId is not null, the baseline keeps the profile, spicy is 1 and sweet, stated as none, is -1.
         requestId.Should().NotBeNull(); snapshot.State.Preferences!.BaselineVector![0].Should().Be(1);
-        snapshot.State.Preferences.EffectiveVector![5].Should().Be(1); snapshot.State.Preferences.EffectiveVector[0].Should().Be(0);
+        snapshot.State.Preferences.EffectiveVector![5].Should().Be(1); snapshot.State.Preferences.EffectiveVector[0].Should().Be(-1);
         // STEP-09: Assert in the database factory.ExecuteDbAsync(filtered) is 0.
         (await factory.ExecuteDbAsync(db => db.OutboxMessages.CountAsync(x => x.EventType == OutboxEventType.AgentImpressionRecorded))).Should().Be(0);
         // STEP-10: Send POST /api/v1/impressions with a body of requestId, dishIds and agentProposalId and keep publicPreview.
@@ -1889,11 +1880,11 @@ public sealed class AgentConversationsHttpTests(PostgresApiFactory factory) : IC
         });
         // STEP-15: Declare commit to capture a call argument.
         AgentCommitDto commit;
-        // STEP-16: Assert depending on saveViaChat, SendPromptAsync succeeds, SendPromptAsync succeeds, SendPromptAsync().Commit is equivalent to commit and 2 more.
+        // STEP-16: Save once by chat or by confirm; a second chat save returns no commit since the proposal is already saved, and a second confirm replays the commit.
         if (saveViaChat)
         {
             var saved = await SendPromptAsync(client, conversation.ConversationId, "lưu lịch trình này"); commit = saved.Commit!;
-            (await SendPromptAsync(client, conversation.ConversationId, "lưu lịch trình này")).Commit.Should().BeEquivalentTo(commit);
+            (await SendPromptAsync(client, conversation.ConversationId, "lưu lịch trình này")).Commit.Should().BeNull();
         }
         else
         {
@@ -1951,7 +1942,7 @@ public sealed class AgentConversationsHttpTests(PostgresApiFactory factory) : IC
         // STEP-03: Derive calls from scenario.Llm.Calls.
         var calls = scenario.Llm.Calls;
 
-        // STEP-04: Obtain edit through SendPromptAsync, current through GetAsync and saved through SendPromptAsync with the model reading "ưng rồi đó" as a save wish.
+        // STEP-04: Obtain edit through SendPromptAsync, current through GetAsync and saved through SendPromptAsync with the model reading a casual approval as a save wish.
         scenario.Llm.Override = _ => new([], new AgentOutput { Action = "clarify", Clarification = "edit_scope", Reply = "Bạn muốn đổi món nào, hay cả lịch?" });
         var edit = await SendPromptAsync(client, conversation.ConversationId, "đổi cái đó đi");
         var current = await GetAsync(client, conversation.ConversationId);
@@ -2114,7 +2105,7 @@ public sealed class AgentConversationsHttpTests(PostgresApiFactory factory) : IC
         // STEP-03: Assert in the database factory.ExecuteDbAsync(filtered) is 0.
         (await factory.ExecuteDbAsync(db => db.Roadmaps.CountAsync())).Should().Be(0);
 
-        // STEP-04: Obtain saved through SendPromptAsync with the model reading "chốt đi" as a save wish; assert saved.Commit is not null.
+        // STEP-04: Obtain saved through SendPromptAsync with the model reading a short "lock it in" message as a save wish; assert saved.Commit is not null.
         scenario.Llm.Override = _ => new([], new AgentOutput { Action = "request_save", Reply = SaveReply });
         var saved = await SendPromptAsync(client, conversation.ConversationId, "chốt đi");
         saved.Commit.Should().NotBeNull();

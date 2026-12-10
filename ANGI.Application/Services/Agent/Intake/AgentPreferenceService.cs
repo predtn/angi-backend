@@ -16,7 +16,7 @@ public sealed class AgentPreferenceService(IRecommendationService recommendation
             var snapshot = await recommendation.GetPreferencesAsync(userId, ct);
             if (snapshot is null || snapshot.UserId != userId || snapshot.OntologyVersion != 1 || !AgentTasteOntology.ValidVector(snapshot.Vec))
                 return state with { Preferences = preferences ?? new() };
-            preferences = new() { Initialized = true, BaselineVector = snapshot.Vec?.ToArray(), ProfileUpdatedAt = snapshot.UpdatedAt,
+            preferences = new() { Initialized = true, BaselineVector = snapshot.Vec?.ToArray(), CenterVector = AgentTasteOntology.ValidVector(snapshot.Center) ? snapshot.Center?.ToArray() : null, ProfileUpdatedAt = snapshot.UpdatedAt,
                 ProfileReadAt = (clock ?? TimeProvider.System).GetUtcNow().UtcDateTime };
         }
         // STEP-03: Return a copy of state with updated fields.

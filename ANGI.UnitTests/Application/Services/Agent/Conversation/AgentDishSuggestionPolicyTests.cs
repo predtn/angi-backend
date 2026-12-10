@@ -113,7 +113,7 @@ public sealed class AgentDishSuggestionPolicyTests
         return context;
     }
 
-    // A suggestion by meal: the model's {dishes} becomes the list under each meal's label, and Cheapest sums the cheapest dish of each meal so the reply can
+    // TEST-06: A suggestion by meal: the model's {dishes} becomes the list under each meal's label, and Cheapest sums the cheapest dish of each meal so the reply can
     // say whether an amount covers them ("100k có ăn được cả sáng và tối không"). A meal with no dish leaves no total.
     /// <summary>{dishes} lists by meal; Cheapest is the sum of each meal's cheapest dish.</summary>
     [Fact]
@@ -136,7 +136,7 @@ public sealed class AgentDishSuggestionPolicyTests
         AgentDishSuggestionPolicy.Cheapest(AgentDishSuggestionPolicy.ByMeal([("breakfast", breakfast), ("dinner", empty)])).Should().BeNull();
     }
 
-    // TEST-06: Slots the model wrote with spaces ("{ name1 }") are filled like the plain ones, so the user never sees an empty slot.
+    // TEST-07: Slots the model wrote with spaces ("{ name1 }") are filled like the plain ones, so the user never sees an empty slot.
     /// <summary>"{ name1 } — { restaurant1 }" is filled, never shown as written.</summary>
     [Fact]
     public void FillSlots_SlotsWithSpaces_AreFilled()
@@ -149,7 +149,7 @@ public sealed class AgentDishSuggestionPolicyTests
             .Should().Be("Phở Bò — Phở Hùng (12 Lĩnh Nam), khoảng 65.000 đồng");
     }
 
-    // TEST-07: A {perMealCap} the model wrote is filled with the per-meal share of the trip budget the search used.
+    // TEST-08: A {perMealCap} the model wrote is filled with the per-meal share of the trip budget the search used.
     /// <summary>"mỗi bữa sẽ có khoảng {perMealCap} đồng" never reaches the user unfilled.</summary>
     [Fact]
     public void FillSlots_PerMealCap_IsFilled()
@@ -161,7 +161,7 @@ public sealed class AgentDishSuggestionPolicyTests
         AgentDishSuggestionPolicy.FillSlots("Mỗi bữa sẽ có khoảng {perMealCap} đồng.", suggestion).Should().Be("Mỗi bữa sẽ có khoảng 222.000 đồng.");
     }
 
-    // TEST-08: A reply that leaves out {addressN} gets the address after that dish's restaurant; a dish without an address and a reply that has the slot stay as written.
+    // TEST-09: A reply that leaves out {addressN} gets the address after that dish's restaurant; a dish without an address and a reply that has the slot stay as written.
     /// <summary>Keeps the prompt's promise that the user always learns where to go (Round 3, AG-62).</summary>
     [Fact]
     public void FillSlots_MissingAddress_IsAddedAfterRestaurant()
@@ -177,7 +177,7 @@ public sealed class AgentDishSuggestionPolicyTests
         AgentDishSuggestionPolicy.FillSlots("Bạn thử {name1} ở {restaurant1}, khoảng {price1} nhé.", one).Should().Be("Bạn thử Phở Bò ở Phở Hùng (12 Lĩnh Nam), khoảng 65.000 đồng nhé.");
     }
 
-    // TEST-09: Several dishes are one line each starting with "- ", from the {dishes} slot or from the dishes' own slots joined on one line, so the chat shows a
+    // TEST-10: Several dishes are one line each starting with "- ", from the {dishes} slot or from the dishes' own slots joined on one line, so the chat shows a
     // list; the model's opening and closing words stay. Dishes joined by ";" in one block are laid out as lines.
     /// <summary>The list is laid out from the facts; no word of the model is replaced.</summary>
     [Fact]
@@ -193,7 +193,7 @@ public sealed class AgentDishSuggestionPolicyTests
             .Should().Be("Quanh Bạch Mai nhé. Bạn thử:\n- Phở Bò ở Phở Hùng (12 Lĩnh Nam), khoảng 65.000 đồng\n- Bún Chả ở Quán B, khoảng 45.000 đồng\nMuốn đổi cứ nhắn.");
     }
 
-    // TEST-10: A broad suggestion is shown by basis under labels the backend writes: the user's taste, the community's likes,
+    // TEST-11: A broad suggestion is shown by basis under labels the backend writes: the user's taste, the community's likes,
     // then the dishes the model named from common knowledge, those on ANGI with their catalog facts and the others for reference only.
     /// <summary>The model writes only the opening, {dishes} and the closing; every label, fact and note comes from the backend.</summary>
     [Fact]
@@ -226,7 +226,7 @@ public sealed class AgentDishSuggestionPolicyTests
             .Should().Be(AgentDishSuggestionPolicy.CommunityLabel + NL + "- Phở Gà ở Quán B, khoảng 50.000 đồng");
     }
 
-    // TEST-11: A province ANGI has no restaurant in shows only the AI group, marked as not on ANGI, with no empty group or taste note.
+    // TEST-12: A province ANGI has no restaurant in shows only the AI group, marked as not on ANGI, with no empty group or taste note.
     /// <summary>A province without data shows only the AI group, marked as not on ANGI.</summary>
     [Fact]
     public void FillSlots_NoDataProvince_ShowsOnlyAiGroup()

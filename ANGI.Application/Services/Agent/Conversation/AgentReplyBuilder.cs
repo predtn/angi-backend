@@ -137,10 +137,12 @@ public static class AgentReplyBuilder
     /// <summary>What an edit changed in words, or null for a plan with nothing kept from before.</summary>
     private static string? Changes(AgentSnapshot snapshot, AgentSnapshot? source)
     {
-        // STEP-01: Prepare sourceItems, changed, removed and retained.
+        // STEP-01: Prepare sourceItems, changed, removed and retained. When the trip got shorter, a dish that only moved to an earlier day kept its place
+        // in the trip, so it is not a change; the removed day is said instead.
         var sourceItems = source?.Items ?? [];
+        var shorter = source?.State.NumDays > snapshot.State.NumDays;
         var changed = AgentJson.OrderItems(snapshot.Items).Where(item => !sourceItems.Any(old => old.ItemKey == item.ItemKey && old.DishId == item.DishId &&
-            old.DayNumber == item.DayNumber && old.MealSlot == item.MealSlot)).ToArray();
+            (shorter || old.DayNumber == item.DayNumber && old.MealSlot == item.MealSlot))).ToArray();
         var removed = sourceItems.Where(old => snapshot.Items.All(item => item.ItemKey != old.ItemKey)).ToArray();
         // STEP-02: A roadmap that had no dishes yet: name what was added, so "Mình thêm {changes} nhé" never reads "Mình thêm  nhé" (Round 3 bug report).
         if (source is not null && sourceItems.Length == 0 && changed.Length > 0)
@@ -155,6 +157,7 @@ public static class AgentReplyBuilder
             : $"{Meal(item.MealSlot)} ngày {item.DayNumber} sang {Safe(item.DishName)}").ToList();
         if (changed.Length > MaxNamedChanges) parts.Add($"{changed.Length - MaxNamedChanges} món khác");
         if (removed.Length > 0) parts.Add($"bỏ {string.Join(", ", removed.Select(item => Safe(item.DishName)).Distinct())}");
+        if (shorter) parts.Add($"lịch còn {snapshot.State.NumDays} ngày");
         // STEP-05: Return the parts joined, or a plain sentence when the edit changed no dish.
         return parts.Count > 0 ? string.Join("; ", parts) : "giữ nguyên các món";
     }
@@ -169,8 +172,10 @@ public static class AgentReplyBuilder
         // STEP-01: Prepare total through Money, sourceItems, changed through OrderItems().Where(filtered).ToArray, removed through sourceItems.Where(filtered).ToArray and 1 more.
         var total = Money(snapshot.Items.Sum(x => x.Price));
         var sourceItems = source?.Items ?? [];
+        // A dish that only moved to an earlier day of a shorter trip kept its place in the trip, as in Changes.
+        var shorter = source?.State.NumDays > snapshot.State.NumDays;
         var changed = AgentJson.OrderItems(snapshot.Items).Where(item => !sourceItems.Any(old => old.ItemKey == item.ItemKey && old.DishId == item.DishId &&
-            old.DayNumber == item.DayNumber && old.MealSlot == item.MealSlot)).ToArray();
+            (shorter || old.DayNumber == item.DayNumber && old.MealSlot == item.MealSlot))).ToArray();
         var removed = sourceItems.Where(old => snapshot.Items.All(item => item.ItemKey != old.ItemKey)).ToArray();
         var retained = snapshot.Items.Length - changed.Length;
         // STEP-02: Return the formatted text early when (retained is 0 and removed.Length is 0) or sourceItems.Length is 0.

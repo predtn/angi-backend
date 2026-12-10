@@ -61,6 +61,7 @@ public sealed class AgentOrchestrator(IAgentLlmService llm, AgentToolExecutor to
             result.TryGetProperty("status", out var status) && status.ValueKind == System.Text.Json.JsonValueKind.String && status.GetString() == "invalid_arguments";
         var turnStarted = Stopwatch.GetTimestamp();
         var confirmedState = context.ConstraintBaseline = context.State;
+        context.TurnStartMealRequests = [.. context.State.MealRequests];
         // STEP-08: When no plan exists, set context.ConstraintBaseline.
         // Chưa có lịch nào bị ảnh hưởng: nêu hay sửa địa điểm, số ngày, ngân sách, kể cả để ngân sách mở, không cần hỏi xác nhận thêm.
         if (AgentIntakePolicy.Eligible(context)) context.ConstraintBaseline = AgentIntakePolicy.Baseline(context.State);
@@ -557,12 +558,19 @@ public sealed class AgentOrchestrator(IAgentLlmService llm, AgentToolExecutor to
                     }
                     return new(reply, context.State, null, null);
                 }
-                // STEP-26: Update context: State.
+                // STEP-26: Update context: State, and bound a draft that names no meals to the meals the read step named.
                 // create_proposal supplies a scoped selection; backend creates or updates from the owned source.
                 // patch_proposal supplies explicit add/replace/remove/move operations on that source.
                 // Builder kiểm tra nguồn, scope và baseProposalVersion; Validator kiểm tra catalog,
                 // nguồn candidate, giá, ngân sách và tuyến. Action hợp lệ chưa có nghĩa proposal hợp lệ.
                 context.State = context.State with { PendingQuestion = null, PendingPlanningRequest = null };
+                // The meals the read step said this message is about bound a draft that names none, so the other meals of the plan stay as they were.
+                var bounded = AgentProposalBuilder.WithReadScopes(context, output);
+                if (!ReferenceEquals(bounded, output))
+                {
+                    telemetry.Record("read_scope_applied", context.ConversationId, context.TurnId, context.AttemptId, new { editMeals = bounded.EditMeals });
+                    output = bounded;
+                }
                 // STEP-27: The meals the backend arranged this turn keep their arranged dish: the model's copy of suggestedDays put day 1's dishes on day 3
                 // Only those meals change; the count is recorded to see how often the model's copy differs.
                 if (output.Action == "create_proposal")
@@ -982,6 +990,8 @@ public sealed class AgentOrchestrator(IAgentLlmService llm, AgentToolExecutor to
         var spelled = AgentConstraintGuard.WithDailyBudget(AgentIntakePolicy.WithCatalogProvince(AgentContextBuilder.KeepKnown(proposed, context.State), context), context.State);
         context.UnknownPlace = null;
         var placed = AgentConstraintGuard.RetainPlacements(spelled, context.PlacedRequests);
+        if (placed is not null && context.DroppedMealRequests.Count > 0)
+            placed = placed with { MealRequests = [.. placed.MealRequests.Where(request => !context.DroppedMealRequests.Any(dropped => AgentScopedPlanning.SameRequest(dropped, request)))] };
         try { return statePolicy.Accept(context.State, placed, context.ConstraintBaseline, context.Roadmap?.NumDays); }
         catch (AgentStateChangeRequiredException change)
         {
@@ -1078,7 +1088,7 @@ public sealed class AgentOrchestrator(IAgentLlmService llm, AgentToolExecutor to
             {
                 var ordered = day.OrderBy(item => Array.IndexOf(ANGI.Application.UseCases.Validators.Agent.AgentStateValidator.Meals, item.MealSlot)).ThenBy(item => item.SortOrder).ToArray();
                 var limit = Math.Max(AgentDayClustering.LongLegKm, arranged[day.Key]);
-                return ordered.Zip(ordered.Skip(1)).Select(pair => (pair.First, pair.Second, Km: AgentDayClustering.Km((double)pair.First.Latitude!.Value, (double)pair.First.Longitude!.Value,
+                return ordered.Zip(ordered.Skip(1)).Select(pair => (pair.First, pair.Second, Km: AgentDayClustering.RoadKm((double)pair.First.Latitude!.Value, (double)pair.First.Longitude!.Value,
                         (double)pair.Second.Latitude!.Value, (double)pair.Second.Longitude!.Value)))
                     .Where(leg => leg.Km > limit)
                     .Select(leg => $"Ngày {day.Key}: từ {AgentReplyBuilder.Meal(leg.First.MealSlot)} ({leg.First.DishName ?? $"món {leg.First.DishId}"}) tới " +

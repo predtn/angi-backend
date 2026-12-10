@@ -9,11 +9,14 @@ namespace ANGI.Application.Services.Agent.Places;
 /// </summary>
 public static class AgentDayClustering
 {
-    /// <summary>Straight-line distance a meal may sit from the previous one before rank gives way to distance.</summary>
+    /// <summary>How much longer a ride on city roads is than the straight line between the same two points. Every leg limit here is a road
+    /// distance, the one the map shows for the route, so straight-line distances are multiplied by this before they are compared.</summary>
+    public const double RoadFactor = 1.3;
+    /// <summary>Road distance a meal may sit from the previous one before rank gives way to distance.</summary>
     public const double DefaultLegKm = 5;
     public const double MinLegKm = 0.5;
     public const double MaxLegKm = 30;
-    /// <summary>The farthest a meal may sit from the previous meal of its day; a meal with nothing nearer is left empty and reported.</summary>
+    /// <summary>The farthest a meal may sit from the previous meal of its day, by road; a meal with nothing nearer is left empty and reported.</summary>
     public const double HardLegKm = 10;
     /// <summary>A leg longer than this is a long ride: suggestedDays flags it (longLegs) and a draft that adds one is sent back once. Equal to <see cref="HardLegKm"/>.</summary>
     public const double LongLegKm = HardLegKm;
@@ -26,7 +29,17 @@ public static class AgentDayClustering
     // Mỗi km vượt legKm tính bằng 3 bậc hạng: chặng xa phải đổi bằng món hợp khẩu vị hơn hẳn.
     private const double KmPenalty = 3;
 
-    public sealed record Option(int DishId, string Name, double Latitude, double Longitude);
+    /// <summary>One dish a meal may take; RestaurantId 0 means its restaurant is unknown and is never counted as a repeat.</summary>
+    public sealed record Option(int DishId, string Name, double Latitude, double Longitude, long RestaurantId = 0);
+
+    /// <summary>Meals one restaurant may fill in a trip while another restaurant can fill them.</summary>
+    public const int MaxRestaurantMealsPerTrip = 2;
+
+    /// <summary>How far past the nearest dish a meal of a day with its own place may still reach, by road, once nothing lies within <see cref="DefaultLegKm"/>.</summary>
+    public const double PlaceBandKm = 2;
+
+    /// <summary>A place with no ANGI dish within this straight-line distance has no restaurant of its own on ANGI: its day takes the nearest ones and says so.</summary>
+    public const double EmptyPlaceKm = 2;
 
     public sealed record MealPick(string MealSlot, Option Dish);
 
@@ -43,9 +56,10 @@ public static class AgentDayClustering
     /// </summary>
     public static DayPlan[] Arrange(IReadOnlyList<short> days, IReadOnlyList<string> meals,
         Func<short, string, IReadOnlyList<Option>> candidates, double legKm, ISet<string> usedNames,
-        Func<short, (double Latitude, double Longitude)?>? start = null)
+        Func<short, (double Latitude, double Longitude)?>? start = null, IDictionary<long, int>? restaurantUses = null)
     {
         var plans = new List<DayPlan>();
+        restaurantUses ??= new Dictionary<long, int>();
         foreach (var day in days)
         {
             var dayMeals = meals.Where(meal => candidates(day, meal).Count > 0).ToArray();
@@ -55,21 +69,23 @@ public static class AgentDayClustering
             // The walk may also start at the second meal, leaving the first empty: a breakfast far from every lunch and dinner then no longer drags the day.
             for (var startAt = 0; startAt < Math.Min(2, dayMeals.Length); startAt++)
                 // Có điểm xuất phát thì xét sâu hơn ở bữa đầu: món gần người dùng có thể đứng dưới vài món đầu bảng.
-                foreach (var anchor in Usable(candidates(day, dayMeals[startAt]), usedNames, new HashSet<string>()).Take(from is null ? AnchorTries : Depth))
+                foreach (var anchor in Usable(candidates(day, dayMeals[startAt]), usedNames, new HashSet<string>(), new HashSet<long>(), restaurantUses).Take(from is null ? AnchorTries : Depth))
                 {
-                    var chain = Chain(day, dayMeals[startAt..], anchor, candidates, legKm, usedNames);
+                    var chain = Chain(day, dayMeals[startAt..], anchor, candidates, legKm, usedNames, restaurantUses);
                     var cost = chain.Cost + startAt * SkipCost +
-                        (from is { } point ? Math.Max(0, Km(point.Latitude, point.Longitude, anchor.Latitude, anchor.Longitude) - legKm) * KmPenalty : 0);
+                        (from is { } point ? Math.Max(0, RoadKm(point.Latitude, point.Longitude, anchor.Latitude, anchor.Longitude) - legKm) * KmPenalty : 0);
                     if (best is null || cost < best.Value.Cost) best = (chain.Picks, cost);
                 }
             if (best is not { } chosen) continue;
             usedNames.UnionWith(chosen.Picks.Select(pick => pick.Dish.Name));
+            foreach (var pick in chosen.Picks.Where(pick => pick.Dish.RestaurantId != 0))
+                restaurantUses[pick.Dish.RestaurantId] = restaurantUses.TryGetValue(pick.Dish.RestaurantId, out var uses) ? uses + 1 : 1;
             var first = chosen.Picks[0].Dish;
             // Each meal of the day without a pick, with its nearest dish measured from the closest picked meal.
             var skipped = dayMeals.Where(meal => chosen.Picks.All(pick => pick.MealSlot != meal)).Select(meal => new SkippedMeal(meal,
                 Math.Round(candidates(day, meal).Min(option => chosen.Picks.Min(pick => Distance(pick.Dish, option))), 1))).ToArray();
             plans.Add(new(day, chosen.Picks, Legs(chosen.Picks.Select(pick => pick.Dish).ToArray()),
-                from is { } origin ? Math.Round(Km(origin.Latitude, origin.Longitude, first.Latitude, first.Longitude), 1) : null,
+                from is { } origin ? Math.Round(RoadKm(origin.Latitude, origin.Longitude, first.Latitude, first.Longitude), 1) : null,
                 skipped.Length > 0 ? skipped : null));
         }
         return [.. plans];
@@ -83,7 +99,7 @@ public static class AgentDayClustering
         IReadOnlyList<(double Latitude, double Longitude)> neighbours, double legKm)
     {
         if (neighbours.Count == 0) return [.. ranked];
-        double Farthest(T item) => position(item) is { } at ? neighbours.Max(other => Km(at.Latitude, at.Longitude, other.Latitude, other.Longitude)) : double.MaxValue;
+        double Farthest(T item) => position(item) is { } at ? neighbours.Max(other => RoadKm(at.Latitude, at.Longitude, other.Latitude, other.Longitude)) : double.MaxValue;
         var near = ranked.Where(item => Farthest(item) <= legKm);
         var far = ranked.Where(item => Farthest(item) > legKm).OrderBy(Farthest);
         return [.. near, .. far];
@@ -112,7 +128,7 @@ public static class AgentDayClustering
     {
         nearestKm = null;
         if (adjacent.Count == 0) return [.. ranked];
-        double Worst(T item) => position(item) is { } at ? adjacent.Max(other => Km(at.Latitude, at.Longitude, other.Latitude, other.Longitude)) : double.MaxValue;
+        double Worst(T item) => position(item) is { } at ? adjacent.Max(other => RoadKm(at.Latitude, at.Longitude, other.Latitude, other.Longitude)) : double.MaxValue;
         var legs = ranked.Select(item => (Item: item, Km: Worst(item))).ToArray();
         nearestKm = legs.Where(leg => leg.Km < double.MaxValue).Select(leg => (double?)Math.Round(leg.Km, 1)).Min();
         return [.. legs.Where(leg => leg.Km <= limitKm).Select(leg => leg.Item)];
@@ -182,7 +198,7 @@ public static class AgentDayClustering
     public static Option[] AroundCenter(IReadOnlyList<Option> options, (double Latitude, double Longitude) center, out bool widened, out double? nearestKm,
         ISet<string>? usedNames = null)
     {
-        double From(Option option) => Km(center.Latitude, center.Longitude, option.Latitude, option.Longitude);
+        double From(Option option) => RoadKm(center.Latitude, center.Longitude, option.Latitude, option.Longitude);
         nearestKm = options.Count == 0 ? null : Math.Round(options.Min(From), 1);
         var near = options.Where(option => From(option) <= DefaultLegKm).ToArray();
         var wider = options.Where(option => From(option) <= HardLegKm).ToArray();
@@ -191,6 +207,35 @@ public static class AgentDayClustering
         return widened ? wider : near;
     }
 
+    /// <summary>
+    /// Keeps a meal of a day with its own place near that place: the dishes within <see cref="DefaultLegKm"/> by road, in rank order; with none that close,
+    /// only the nearest ones, within <see cref="PlaceBandKm"/> of the nearest dish and never past <see cref="HardLegKm"/> (<paramref name="widened"/>), so a
+    /// better-ranked dish across the city does not beat a nearer one. A dish not yet in the trip is looked for first at each distance. With nothing within
+    /// <see cref="HardLegKm"/> the list stays as it was. <paramref name="nearestKm"/> is the nearest dish's road distance.
+    /// </summary>
+    public static Option[] AroundPlace(IReadOnlyList<Option> options, (double Latitude, double Longitude) place, out bool widened, out double? nearestKm,
+        ISet<string>? usedNames = null)
+    {
+        double From(Option option) => RoadKm(place.Latitude, place.Longitude, option.Latitude, option.Longitude);
+        bool Fresh(Option option) => usedNames is null || !usedNames.Contains(option.Name);
+        nearestKm = options.Count == 0 ? null : Math.Round(options.Min(From), 1);
+        widened = false;
+        var near = options.Where(option => From(option) <= DefaultLegKm).ToArray();
+        if (near.Any(Fresh)) return near;
+        var wider = options.Where(option => From(option) <= HardLegKm).ToArray();
+        var fresh = wider.Where(Fresh).ToArray();
+        if (fresh.Length == 0 && near.Length > 0) return near;
+        var basis = fresh.Length > 0 ? fresh : wider;
+        if (basis.Length == 0) return [.. options];
+        var reach = basis.Min(From) + PlaceBandKm;
+        widened = true;
+        return [.. wider.Where(option => From(option) <= reach)];
+    }
+
+    /// <summary>Estimated road distance between two points: the straight line times <see cref="RoadFactor"/>.</summary>
+    public static double RoadKm(double lat1, double lng1, double lat2, double lng2) => Km(lat1, lng1, lat2, lng2) * RoadFactor;
+
+    /// <summary>Straight-line distance between two points in km.</summary>
     public static double Km(double lat1, double lng1, double lat2, double lng2)
     {
         static double Rad(double degrees) => degrees * Math.PI / 180;
@@ -201,14 +246,15 @@ public static class AgentDayClustering
     }
 
     private static (MealPick[] Picks, double Cost) Chain(short day, string[] meals, Option anchor,
-        Func<short, string, IReadOnlyList<Option>> candidates, double legKm, ISet<string> usedNames)
+        Func<short, string, IReadOnlyList<Option>> candidates, double legKm, ISet<string> usedNames, IDictionary<long, int> restaurantUses)
     {
         var picks = new List<MealPick> { new(meals[0], anchor) };
         var cost = (double)IndexOf(candidates(day, meals[0]), anchor);
         foreach (var meal in meals.Skip(1))
         {
             var previous = picks[^1].Dish;
-            var usable = Usable(candidates(day, meal), usedNames, picks.Select(pick => pick.Dish.Name).ToHashSet()).ToArray();
+            var usable = Usable(candidates(day, meal), usedNames, picks.Select(pick => pick.Dish.Name).ToHashSet(),
+                picks.Select(pick => pick.Dish.RestaurantId).Where(id => id != 0).ToHashSet(), restaurantUses).ToArray();
             var options = usable.Take(Depth).ToArray();
             if (options.Length == 0) continue;
             // Within legKm first, from the top dishes and then deeper in the list: a closer dish beats a better-ranked one farther away.
@@ -223,17 +269,34 @@ public static class AgentDayClustering
         return ([.. picks], cost);
     }
 
-    /// <summary>Dishes whose name is new to the trip and the day; a meal that has none of those falls back to repeats rather than staying empty.</summary>
-    private static IEnumerable<Option> Usable(IReadOnlyList<Option> options, ISet<string> usedNames, ISet<string> today)
+    /// <summary>
+    /// Dishes whose name is new to the trip and the day, first from restaurants not yet used that day and used fewer than <see cref="MaxRestaurantMealsPerTrip"/>
+    /// times in the trip; a meal that has none of those falls back to a repeated restaurant, then to repeated names, rather than staying empty.
+    /// </summary>
+    private static IEnumerable<Option> Usable(IReadOnlyList<Option> options, ISet<string> usedNames, ISet<string> today, ISet<long> todayRestaurants,
+        IDictionary<long, int> restaurantUses)
+    {
+        var spread = options.Where(option => option.RestaurantId == 0 || !todayRestaurants.Contains(option.RestaurantId) &&
+            (restaurantUses.TryGetValue(option.RestaurantId, out var uses) ? uses : 0) < MaxRestaurantMealsPerTrip).ToArray();
+        var spreadFresh = Fresh(spread, usedNames, today);
+        return spreadFresh.Length > 0 ? spreadFresh : Fresh(options, usedNames, today) is { Length: > 0 } fresh ? fresh : Repeats(options, today);
+    }
+
+    /// <summary>Dishes whose name is new to the trip and the day, another kind than the day's dishes first.</summary>
+    private static Option[] Fresh(IReadOnlyList<Option> options, ISet<string> usedNames, ISet<string> today)
     {
         var fresh = options.Where(option => !usedNames.Contains(option.Name) && !today.Contains(option.Name)).ToArray();
         // A day does not take two dishes of one kind ("Phở bò tái lăn" and "Phở bò chín") while a dish of another kind is left.
         var kinds = today.Select(Kind).ToHashSet(StringComparer.Ordinal);
         var otherKind = fresh.Where(option => !kinds.Contains(Kind(option.Name))).ToArray();
-        if (otherKind.Length > 0) return otherKind;
-        if (fresh.Length > 0) return fresh;
+        return otherKind.Length > 0 ? otherKind : fresh;
+    }
+
+    /// <summary>Repeated names for a meal with nothing new: not the day's own dishes while others remain.</summary>
+    private static Option[] Repeats(IReadOnlyList<Option> options, ISet<string> today)
+    {
         var notToday = options.Where(option => !today.Contains(option.Name)).ToArray();
-        return notToday.Length > 0 ? notToday : options;
+        return notToday.Length > 0 ? notToday : [.. options];
     }
 
     /// <summary>The kind of a dish for keeping a day varied: the first two words of its name, lower case ("phở bò", "bún chả"); a one-word name is its own kind.</summary>
@@ -246,7 +309,7 @@ public static class AgentDayClustering
         return options.Count;
     }
 
-    private static double Distance(Option from, Option to) => Km(from.Latitude, from.Longitude, to.Latitude, to.Longitude);
+    private static double Distance(Option from, Option to) => RoadKm(from.Latitude, from.Longitude, to.Latitude, to.Longitude);
 
     private static double[] Legs(Option[] dishes) => dishes.Skip(1).Select((dish, index) => Math.Round(Distance(dishes[index], dish), 1)).ToArray();
 }

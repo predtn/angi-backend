@@ -612,7 +612,7 @@ public sealed class OpenAiAgentLlmServiceTests
         (await Service(handler).RunAsync(AgentTestData.Context(), false, CancellationToken.None))!.Output.Should().NotBeNull();
     }
 
-    // TEST-26: The model is told whether a plan exists and where ANGI has data, with the steps of a new trip and the rules for its questions.
+    // TEST-26: The model is told whether a plan exists and where ANGI has data, with the steps of a new trip and the rules for its questions, including asking where the user is for food near them, removing a whole day and answering a complaint about suggestions.
     /// <summary>These rules replaced the backend's reading of the questions, so losing one changes the flow.</summary>
     [Fact]
     public async Task RunAsync_NewTrip_IsSentWithItsRules()
@@ -623,7 +623,7 @@ public sealed class OpenAiAgentLlmServiceTests
             using var body = JsonDocument.Parse(await request.Content!.ReadAsStringAsync());
             var messages = body.RootElement.GetProperty("messages");
             messages[0].GetProperty("content").GetString().Should().Contain("Take these steps in this order").And.Contain("A province alone means the whole province").And.Contain("plan at once, with no question about taste").And.NotContain("clarification=preferences")
-                .And.Contain("When budgetAmount=null, say plainly that the plan has no budget").And.Contain("Call locate_places once").And.Contain("Dùng vị trí hiện tại").And.Contain("catalogProvinces")
+                .And.Contain("When budgetAmount=null, say plainly that the plan has no budget").And.Contain("Call locate_places once").And.Contain("Dùng vị trí hiện tại").And.Contain("gần đây có gì ăn").And.Contain("takes the day away").And.Contain("A complaint or rude words about you or your suggestions").And.Contain("catalogProvinces")
                 .And.Contain("gợi ý code giúp tôi trang giao diện").And.Contain("tôi muốn ăn ngọt").And.Contain("nhà tôi ở Cầu Giấy").And.Contain("Mention a plan only when hasPlan=true")
                 .And.NotContain("clarification=place_scope").And.Contain("budgetFits=false").And.Contain("read in the unit the conversation last used for the budget")
                 .And.NotContain("because the backend asks for them when the user saves");
@@ -661,19 +661,19 @@ public sealed class OpenAiAgentLlmServiceTests
         (await Service(handler).RunAsync(context, false, CancellationToken.None))!.Output.Should().NotBeNull();
     }
 
-    // TEST-28: A ready plan made for a lower budget than the trip now has is sent with planMatchesTrip=false, and the rules tell the model not to claim a save then; covers matching and changed budgets.
-    /// <summary>Lets the model answer a save wish truthfully when the backend will not save, instead of the user meeting a 409.</summary>
+    // TEST-28: A ready plan is saved as shown, so it is sent with planMatchesTrip=true even when the trip's budget moved after it was made; covers matching and changed budgets.
+    /// <summary>Lets the model say it is saving whenever the backend saves, so the reply never says "not saved" for a plan that is saved.</summary>
     [Theory]
     [InlineData(500000, true)]
-    [InlineData(700000, false)]
+    [InlineData(700000, true)]
     public async Task RunAsync_ReadyPlan_SendsWhetherItMatchesTheTrip(int budget, bool matches)
     {
-        // STEP-01: Assert the rules name planMatchesTrip=false and the turn data carries the expected planMatchesTrip.
+        // STEP-01: Assert the rules say the plan shown is saved and the turn data carries the expected planMatchesTrip.
         var handler = new Handler(async request =>
         {
             using var body = JsonDocument.Parse(await request.Content!.ReadAsStringAsync());
             var messages = body.RootElement.GetProperty("messages");
-            messages[0].GetProperty("content").GetString().Should().Contain("With planMatchesTrip=false the plan was made before the trip values changed, so nothing is saved")
+            messages[0].GetProperty("content").GetString().Should().Contain("The plan saved is the one the user sees").And.NotContain("planMatchesTrip=false")
                 .And.Contain("With saveNeedsStartDate=true nothing is saved yet either: ask which day the trip starts")
                 .And.Contain("applied now and stated in the reply; never ask about it")
                 .And.Contain("never ask them to confirm a change they clearly stated").And.NotContain("the backend stages the change and asks");

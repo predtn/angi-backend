@@ -47,9 +47,10 @@ public sealed class AgentConstraintGuard
     {
         // STEP-01: Return current early when proposed is missing and current.PendingPlanningRequest is missing.
         if (proposed is null && current.PendingPlanningRequest is null) return current;
-        // STEP-02: Set proposed, without the quotes the model cited for its taste levels and budget and without its one-call dropOrigin signal.
+        // STEP-02: Set proposed, without the quotes the model cited for its taste levels and budget and without its one-call dropOrigin, tasteReset and tasteRemove signals.
         proposed = WithoutQuotes(proposed ?? current);
         if (proposed.BudgetQuote is not null || proposed.DropOrigin) proposed = proposed with { BudgetQuote = null, DropOrigin = false };
+        if (proposed.TasteReset || proposed.TasteRemove is not { Length: 0 }) proposed = proposed with { TasteReset = false, TasteRemove = [] };
         // STEP-03: When proposed.PendingPlanningRequest is not current.PendingPlanningRequest and more.
         if (proposed.PendingPlanningRequest != current.PendingPlanningRequest || proposed.PendingSave != current.PendingSave || proposed.PlanningIntake != current.PlanningIntake || proposed.DishOffered != current.DishOffered ||
             proposed.OfferedDishes != current.OfferedDishes || proposed.CatalogChoices != current.CatalogChoices || proposed.BudgetOffer != current.BudgetOffer || proposed.LastSuggestion != current.LastSuggestion || proposed.OfferedLists != current.OfferedLists)
@@ -156,20 +157,6 @@ public sealed class AgentConstraintGuard
         var known = Scoped(context.State).Select(entry => (entry.Day, entry.Meal, entry.Target.Dimension, entry.Target.Target)).ToHashSet();
         return Scoped(proposed).Where(entry => !known.Contains((entry.Day, entry.Meal, entry.Target.Dimension, entry.Target.Target)) && !Backed(entry.Target, written))
             .Select(entry => entry.Target.Dimension).Distinct().ToArray();
-    }
-
-    /// <summary>
-    /// For a new plan on its own basis (newPlan): keeps only the tastes whose levelQuote this message itself states. A taste carried over from the earlier plan
-    /// has no quote once stored, so it goes, as the prompt already told the model.
-    /// </summary>
-    public static AgentState WithoutCarriedTastes(AgentContext context, AgentState proposed)
-    {
-        // STEP-01: Prepare this message's words; a taste counts only when its levelQuote is written there.
-        var written = Plain(context.Request.Content);
-        // STEP-02: Return the state with the other tastes, and the overrides they leave empty, removed.
-        var overrides = proposed.TasteOverrides.Select(entry => entry with { Targets = entry.Targets.Where(target => Backed(target, written)).ToArray() })
-            .Where(entry => entry.Targets.Length > 0).ToArray();
-        return proposed with { TasteTargets = proposed.TasteTargets.Where(target => Backed(target, written)).ToArray(), TasteOverrides = overrides };
     }
 
     /// <summary>Drops the quotes once checked, so they never reach stored state or a comparison of constraints.</summary>

@@ -27,20 +27,6 @@ public sealed class AgentPlaceResolver(IAgentCatalogRepository catalog, IPlaceSe
     private const int EnoughRestaurants = 20;
     private const int MinPlaceLength = 5;
     private const int MaxProvinceAlias = 5;
-    // Tên quen miệng mà bản đồ không có hoặc trả nhầm ("Lăng Bác" ra "Làng cổ Bắc Biên"): dùng đúng tọa độ của địa danh.
-    // "Hồ Gươm, Hà Nội" từng ra "Hồ Gươm Plaza" ở Hà Đông, nên các địa danh hay gặp dùng tọa độ cố định thay vì hỏi bản đồ.
-    private static readonly (decimal Latitude, decimal Longitude) Mausoleum = (21.0368m, 105.8347m);
-    private static readonly (decimal Latitude, decimal Longitude) SwordLake = (21.0287m, 105.8524m);
-    private static readonly (decimal Latitude, decimal Longitude) LiteratureTemple = (21.0293m, 105.8355m);
-    private static readonly Dictionary<string, (decimal Latitude, decimal Longitude)> Landmarks = new(StringComparer.Ordinal)
-    {
-        ["lang bac"] = Mausoleum, ["lang chu tich"] = Mausoleum, ["lang ho chu tich"] = Mausoleum, ["lang ho chi minh"] = Mausoleum,
-        ["ho guom"] = SwordLake, ["ho hoan kiem"] = SwordLake, ["bo ho"] = SwordLake,
-        ["van mieu"] = LiteratureTemple, ["van mieu quoc tu giam"] = LiteratureTemple,
-        ["pho co"] = (21.0341m, 105.8506m), ["pho co ha noi"] = (21.0341m, 105.8506m),
-        ["ho tay"] = (21.0580m, 105.8240m), ["nha hat lon"] = (21.0243m, 105.8576m),
-        ["hoang thanh thang long"] = (21.0352m, 105.8402m), ["chua mot cot"] = (21.0359m, 105.8336m)
-    };
     private const double SamePlaceKm = 2;
     // Từ mở đầu tên một loại cơ sở (đã bỏ dấu). Cụm người dùng viết bắt đầu bằng một từ này thì kết quả bản đồ là một cơ sở đúng là thứ họ tìm.
     private static readonly string[] InstitutionWords =
@@ -277,17 +263,15 @@ public sealed class AgentPlaceResolver(IAgentCatalogRepository catalog, IPlaceSe
         // STEP-03: Prepare inProvince from restaurants.Where and label through InvariantCulture.TextInfo.ToTitleCase.
         var inProvince = province is null ? restaurants : restaurants.Where(x => ProvinceSearch.Same(x.Province, province)).ToArray();
         var label = Label(place);
-        // STEP-04: Return the result of Sized early when Landmarks has an entry for term.
-        if (Landmarks.TryGetValue(term, out var landmark)) { Lookups.Add(new(place, term, "landmark_list")); return Sized(label, landmark.Latitude, landmark.Longitude, inProvince); }
-        // STEP-05: Prepare lowered through place.Trim().ToLowerInvariant and street through StreetWords.FirstOrDefault.
+        // STEP-04: Prepare lowered through place.Trim().ToLowerInvariant and street through StreetWords.FirstOrDefault.
         // "phố Huế" là con đường ở Hà Nội; "Huế" là thành phố khác.
         var lowered = place.Trim().ToLowerInvariant();
         var street = StreetWords.FirstOrDefault(word => lowered.StartsWith(word, StringComparison.Ordinal));
-        // STEP-06: Prepare addressed through AddressMatches.
+        // STEP-05: Prepare addressed through AddressMatches.
         var addressed = AddressMatches(term, inProvince);
-        // STEP-07: When addressed.Length is 0 and street exists, set addressed.
+        // STEP-06: When addressed.Length is 0 and street exists, set addressed.
         if (addressed.Length == 0 && street is not null) addressed = AddressMatches(AgentIntakePolicy.Plain(lowered[street.Length..]), inProvince);
-        // STEP-08: When addressed.Length > 0, prepare latitude through Median, prepare longitude through Median and 1 more action(s).
+        // STEP-07: When addressed.Length > 0, prepare latitude through Median, prepare longitude through Median and 1 more action(s).
         if (addressed.Length > 0)
         {
             var latitude = Median(addressed.Select(x => x.Latitude));
@@ -295,9 +279,9 @@ public sealed class AgentPlaceResolver(IAgentCatalogRepository catalog, IPlaceSe
             Lookups.Add(new(place, term, $"restaurant_addresses:{addressed.Length}"));
             return Sized(label, latitude, longitude, inProvince);
         }
-        // STEP-09: Return null early when searchMap is false or search is missing.
+        // STEP-08: Return null early when searchMap is false or search is missing.
         if (!searchMap || search is null) { Lookups.Add(new(place, term, searchMap ? "no_map_service" : "map_not_searched")); return null; }
-        // STEP-10: Prepare nearLatitude, nearLongitude, catalogProvinces and searchIn, then load candidates through search.SearchAsync.
+        // STEP-09: Prepare nearLatitude, nearLongitude, catalogProvinces and searchIn, then load candidates through search.SearchAsync.
         var nearLatitude = inProvince.Length > 0 ? Median(inProvince.Select(x => x.Latitude)) : (decimal?)null;
         var nearLongitude = inProvince.Length > 0 ? Median(inProvince.Select(x => x.Longitude)) : (decimal?)null;
         // ANGI chỉ có dữ liệu ở một tỉnh thì tra trong tỉnh đó: "Hòa Lạc, Việt Nam" có thể ra nơi trùng tên ở tỉnh khác.
@@ -308,7 +292,7 @@ public sealed class AgentPlaceResolver(IAgentCatalogRepository catalog, IPlaceSe
         foreach (var query in queries)
         {
             var candidates = await search.SearchAsync($"{query}, {searchIn}", nearLatitude, nearLongitude, ct);
-            // STEP-11: Return the located place when Verified() exists.
+            // STEP-10: Return the located place when Verified() exists.
             // Bản đồ luôn trả về thứ gì đó; chỉ tin khi tên hoặc địa chỉ chứa nguyên cụm người dùng viết.
             var verified = Verified(candidates, term, province);
             Lookups.Add(new(place, term, verified is null ? (candidates.Length == 0 ? "map_empty" : "map_not_verified") : "map_verified", $"{query}, {searchIn}", candidates));

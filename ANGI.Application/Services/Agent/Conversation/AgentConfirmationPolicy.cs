@@ -50,6 +50,13 @@ public static class AgentConfirmationPolicy
         state.PendingStateChange is null && state.PendingPlanningRequest is null && AgentConversationRules.SameConstraints(state, proposal.Snapshot.State);
 
     /// <summary>
+    /// The trip values a save wish is checked against: a save takes the ready plan as shown, so its own values come back and an open question, a staged
+    /// change or trip values that moved after it was made are dropped; the model is told the same match the save then uses. Without a ready plan, the state as it stands.
+    /// </summary>
+    public static AgentState SaveBasis(AgentState state, AgentProposalDto? proposal) =>
+        proposal is { Status: "ready" } ? proposal.Snapshot.State with { PendingQuestion = null, PendingStateChange = null, PendingPlanningRequest = null } : state;
+
+    /// <summary>
     /// Always false: a save wish saves at once, with the start date when the user gave one and without it otherwise;
     /// the date can be set later on the roadmap. Asking first would cost two extra turns, and "để sau" would be read as "not yet".
     /// Kept so the model's input keeps its shape.

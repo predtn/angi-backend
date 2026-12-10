@@ -49,7 +49,7 @@ public sealed class AgentStateValidator : AbstractValidator<AgentState>
             x.All(t => t is not null && AgentTasteOntology.Dimensions.Contains(t.Dimension) && AgentTasteOntology.Scale.Contains(t.Target)) &&
             x.Select(t => t.Dimension).Distinct().Count() == x.Length).WithMessage("Mức khẩu vị phải thuộc ontology và không trùng chiều.");
         RuleFor(x => x.Preferences).Must(x => x is null || x.OntologyVersion == 1 &&
-            AgentTasteOntology.ValidVector(x.BaselineVector) && AgentTasteOntology.ValidVector(x.EffectiveVector))
+            AgentTasteOntology.ValidVector(x.BaselineVector) && AgentTasteOntology.ValidVector(x.EffectiveVector) && AgentTasteOntology.ValidVector(x.CenterVector))
             .WithMessage("Vector khẩu vị không hợp lệ.");
         RuleFor(x => x.Province).MaximumLength(100).WithMessage("Tên tỉnh không được vượt quá 100 ký tự.")
             .Must(x => x is null || !string.IsNullOrWhiteSpace(x)).WithMessage("Tỉnh không hợp lệ.");

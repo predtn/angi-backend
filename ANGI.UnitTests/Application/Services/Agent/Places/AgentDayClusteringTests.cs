@@ -14,13 +14,13 @@ public sealed class AgentDayClusteringTests
     /// <summary>A candidate dish at the given place.</summary>
     private static Option At(int id, string name, (double Lat, double Lng) place) => new(id, name, place.Lat, place.Lng);
 
-    // TEST-10: A plan from five specialties put "Phở Bò Tái Lăn", "Phở Bò Tái Chín" and "Phở Bò Chín" on one day. A day takes a dish of another kind
+    // TEST-01: A plan from five specialties put "Phở Bò Tái Lăn", "Phở Bò Tái Chín" and "Phở Bò Chín" on one day. A day takes a dish of another kind
     // (another first two words) while one is left, and repeats a kind only when nothing else fits.
     /// <summary>Lunch skips a second "phở bò" for the next dish; with only phở left it still takes one.</summary>
     [Fact]
     public void Arrange_AvoidsTwoDishesOfOneKindInADay()
     {
-        // STEP-01: Breakfast is a phở bò; lunch ranks another phở bò first and bún chả second; dinner has phở only.
+        // STEP-01: Breakfast is a pho bo; lunch ranks another pho bo first and bun cha second; dinner has pho only.
         var lists = new Dictionary<string, Option[]>
         {
             ["breakfast"] = [At(1, "Phở Bò Tái Lăn", HoanKiem)],
@@ -31,17 +31,17 @@ public sealed class AgentDayClusteringTests
         // STEP-02: Arrange one day.
         var plan = AgentDayClustering.Arrange([1], ["breakfast", "lunch", "dinner"], (_, meal) => lists[meal], 5, new HashSet<string>()).Single();
 
-        // STEP-03: Assert lunch took bún chả and dinner still has its only dish.
+        // STEP-03: Assert lunch took bun cha and dinner still has its only dish.
         plan.Meals.Select(pick => pick.Dish.DishId).Should().Equal(1, 3, 4);
         AgentDayClustering.Kind("Phở Bò Tái Lăn").Should().Be(AgentDayClustering.Kind("phở bò chín"));
     }
 
-    // TEST-11: Meals stay within 5 km of each other when any dish that close exists, even one ranked below the top 30; only with none is a dish up to 10 km taken.
+    // TEST-02: Meals stay within 5 km of each other when any dish that close exists, even one ranked below the top 30; only with none is a dish up to 10 km taken.
     /// <summary>Lunch takes the 31st dish 2 km away over the top 30 about 7 km away.</summary>
     [Fact]
     public void Arrange_CloseDishBelowTopList_BeatsFartherTopDishes()
     {
-        // STEP-01: Breakfast in Hoàn Kiếm; lunch ranks 30 dishes about 7 km north, then one in Ba Đình.
+        // STEP-01: Breakfast in Hoan Kiem; lunch ranks 30 dishes about 7 km north, then one in Ba Dinh.
         var north = (HoanKiem.Lat + 0.063, HoanKiem.Lng);
         var lunch = Enumerable.Range(10, 30).Select(id => At(id, $"Món {id}", north)).Append(At(99, "Cơm", BaDinh)).ToArray();
         var lists = new Dictionary<string, Option[]> { ["breakfast"] = [At(1, "Phở", HoanKiem)], ["lunch"] = lunch };
@@ -53,14 +53,14 @@ public sealed class AgentDayClusteringTests
         plan.Meals.Select(pick => pick.Dish.DishId).Should().Equal(1, 99);
     }
 
-    // TEST-12: A trip without an itinerary keeps a meal's dishes within 5 km of the trip's center, else within 10 km (widened), else none.
+    // TEST-03: A trip without an itinerary keeps a meal's dishes within 5 km by road of the trip's center, else within 10 km (widened), else none.
     /// <summary>Ba Đình is kept near Hoàn Kiếm; Hà Đông only when nothing nearer; Sơn Tây never.</summary>
     [Fact]
     public void AroundCenter_FiveKmThenTenKmThenNone()
     {
-        // STEP-01: Measure three meals' dishes around Hoàn Kiếm.
+        // STEP-01: Measure three meals' dishes around Hoan Kiem.
         var near = AgentDayClustering.AroundCenter([At(1, "A", BaDinh), At(2, "B", HaDong)], HoanKiem, out var nearWidened, out _);
-        var wider = AgentDayClustering.AroundCenter([At(2, "B", (HoanKiem.Lat - 0.07, HoanKiem.Lng)), At(3, "C", SonTay)], HoanKiem, out var widerWidened, out _);
+        var wider = AgentDayClustering.AroundCenter([At(2, "B", (HoanKiem.Lat - 0.06, HoanKiem.Lng)), At(3, "C", SonTay)], HoanKiem, out var widerWidened, out _);
         var none = AgentDayClustering.AroundCenter([At(3, "C", SonTay)], HoanKiem, out _, out var nearestKm);
 
         // STEP-02: Assert each case.
@@ -72,12 +72,12 @@ public sealed class AgentDayClusteringTests
         nearestKm.Should().BeGreaterThan(30);
     }
 
-    // TEST-01: Lunch takes a lower-ranked dish near breakfast instead of the top dish across the city.
+    // TEST-04: Lunch takes a lower-ranked dish near breakfast instead of the top dish across the city.
     /// <summary>Rank decides only among dishes within the leg distance.</summary>
     [Fact]
     public void Arrange_PrefersCloseDishOverTopRankedFarDish()
     {
-        // STEP-01: Breakfast has one dish in Hoàn Kiếm; lunch ranks Hà Đông first and Ba Đình second.
+        // STEP-01: Breakfast has one dish in Hoan Kiem; lunch ranks Ha Dong first and Ba Dinh second.
         var lists = new Dictionary<string, Option[]>
         {
             ["breakfast"] = [At(1, "PHỞ", HoanKiem)],
@@ -87,12 +87,12 @@ public sealed class AgentDayClusteringTests
         // STEP-02: Arrange one day.
         var plan = AgentDayClustering.Arrange([1], ["breakfast", "lunch"], (_, meal) => lists[meal], 5, new HashSet<string>()).Single();
 
-        // STEP-03: Assert lunch is the Ba Đình dish and the leg is about 2 km.
+        // STEP-03: Assert lunch is the Ba Dinh dish and the leg is about 2 km.
         plan.Meals.Select(pick => pick.Dish.DishId).Should().Equal(1, 3);
         plan.LegsKm.Single().Should().BeLessThan(3);
     }
 
-    // TEST-02: A breakfast about 25 km from every lunch and dinner (Hoài Đức vs Sơn Tây) is left empty and reported with its distance,
+    // TEST-05: A breakfast about 25 km from every lunch and dinner (Hoài Đức vs Sơn Tây) is left empty and reported with its distance,
     // and lunch and dinner stay together in Sơn Tây instead of following the far breakfast; a dinner with nothing within 10 km of lunch is left empty too.
     /// <summary>The hard 10 km leg: a meal is never filled from farther away.</summary>
     [Fact]
@@ -123,7 +123,7 @@ public sealed class AgentDayClusteringTests
         noDinner.Skipped.Should().ContainSingle().Which.MealSlot.Should().Be("dinner");
     }
 
-    // TEST-03: A dish fetched or swapped for lunch alone keeps only dishes within 10 km of breakfast and dinner (c-province-hanoi: lunch 22 km away), and
+    // TEST-06: A dish fetched or swapped for lunch alone keeps only dishes within 10 km of breakfast and dinner (c-province-hanoi: lunch 22 km away), and
     // reports the nearest leg when none is; only the meals next to lunch count, and lunch's own other dishes count for an added drink.
     /// <summary>The hard leg holds outside the backend's own arrangement too.</summary>
     [Fact]
@@ -152,7 +152,7 @@ public sealed class AgentDayClusteringTests
         AgentDayClustering.WithinHardLeg(lunch, option => (option.Latitude, option.Longitude), [], out _).Should().HaveCount(2, "nothing else on the day leaves the list as it is");
     }
 
-    // TEST-04: A plan a little over budget swaps one meal for a cheaper dish of that meal; covers a single covering swap that keeps the day close,
+    // TEST-07: A plan a little over budget swaps one meal for a cheaper dish of that meal; covers a single covering swap that keeps the day close,
     // a plan already within budget and a plan with no cheaper dish left.
     /// <summary>Fixes a re-picked plan costing 350.000 for a 345.000 budget because each meal was chosen alone against an even share (S1).</summary>
     [Fact]
@@ -163,7 +163,7 @@ public sealed class AgentDayClusteringTests
         var lists = new Dictionary<string, Option[]>
         {
             ["breakfast"] = [At(1, "PHỞ", HoanKiem)],
-            ["lunch"] = [At(2, "LẨU", BaDinh), At(3, "BÚN XA", HaDong), At(4, "CƠM", BaDinh)]
+            ["lunch"] = [At(2, "LẨU", BaDinh), At(3, "BÚN XA", (HoanKiem.Lat - 0.06, HoanKiem.Lng)), At(4, "CƠM", BaDinh)]
         };
         var plans = new[] { new AgentDayClustering.DayPlan(1, [new("breakfast", lists["breakfast"][0]), new("lunch", lists["lunch"][0])], [2]) };
         IReadOnlyList<Option> Candidates(short _, string meal) => lists[meal];
@@ -183,12 +183,12 @@ public sealed class AgentDayClusteringTests
         plans.Single().Meals.Select(pick => pick.Dish.DishId).Should().Equal(1, 2);
     }
 
-    // TEST-05: With nothing within the leg distance, the nearest dish is taken rather than the top-ranked one.
+    // TEST-08: With nothing within the leg distance, the nearest dish is taken rather than the top-ranked one.
     /// <summary>A far meal is never chosen when a nearer one exists.</summary>
     [Fact]
     public void Arrange_NothingClose_TakesNearest()
     {
-        // STEP-01: Lunch candidates are all beyond 1 km of breakfast; Ba Đình is nearer than Hà Đông.
+        // STEP-01: Lunch candidates are all beyond 1 km of breakfast; Ba Dinh is nearer than Ha Dong.
         var lists = new Dictionary<string, Option[]>
         {
             ["breakfast"] = [At(1, "PHỞ", HoanKiem)],
@@ -202,27 +202,27 @@ public sealed class AgentDayClusteringTests
         plan.Meals[1].Dish.DishId.Should().Be(3);
     }
 
-    // TEST-06: With the user's location in Hà Đông, breakfast starts there even though a Hoàn Kiếm dish ranks first.
+    // TEST-09: With the user's location in Hà Đông, breakfast starts there even though a Hoàn Kiếm dish ranks first.
     /// <summary>The day's walk starts where the user is.</summary>
     [Fact]
     public void Arrange_WithStartPoint_StartsNearTheUser()
     {
-        // STEP-01: Breakfast ranks Hoàn Kiếm first and Hà Đông second; lunch has one dish in each place.
+        // STEP-01: Breakfast ranks Hoan Kiem first and Ha Dong second; lunch has one dish in each place.
         var lists = new Dictionary<string, Option[]>
         {
             ["breakfast"] = [At(1, "PHỞ", HoanKiem), At(2, "BÁNH CUỐN", HaDong)],
             ["lunch"] = [At(3, "BÚN CHẢ", HoanKiem), At(4, "CƠM", HaDong)]
         };
 
-        // STEP-02: Arrange one day starting from Hà Đông.
+        // STEP-02: Arrange one day starting from Ha Dong.
         var plan = AgentDayClustering.Arrange([1], ["breakfast", "lunch"], (_, meal) => lists[meal], 5, new HashSet<string>(), _ => HaDong).Single();
 
-        // STEP-03: Assert both meals are the Hà Đông dishes and the first meal is at the start point.
+        // STEP-03: Assert both meals are the Ha Dong dishes and the first meal is at the start point.
         plan.Meals.Select(pick => pick.Dish.DishId).Should().Equal(2, 4);
         plan.StartKm.Should().Be(0);
     }
 
-    // TEST-07: Two days with the same candidates do not repeat a dish name while another one is available.
+    // TEST-10: Two days with the same candidates do not repeat a dish name while another one is available.
     /// <summary>Names used on day 1 are avoided on day 2.</summary>
     [Fact]
     public void Arrange_TwoDays_DoNotRepeatNames()
@@ -238,12 +238,12 @@ public sealed class AgentDayClusteringTests
         plans.SelectMany(plan => plan.Meals).Select(pick => pick.Dish.DishId).Should().OnlyHaveUniqueItems().And.HaveCount(4);
     }
 
-    // TEST-08: An edit of one meal lists dishes near the day's other meals first, keeping rank order among them.
+    // TEST-11: An edit of one meal lists dishes near the day's other meals first, keeping rank order among them.
     /// <summary>The far top dish moves behind the near ones.</summary>
     [Fact]
     public void NearNeighbours_PutsNearDishesFirst()
     {
-        // STEP-01: Rank order is Hà Đông, Ba Đình, Hoàn Kiếm; the day's other meal is in Hoàn Kiếm.
+        // STEP-01: Rank order is Ha Dong, Ba Dinh, Hoan Kiem; the day's other meal is in Hoan Kiem.
         Option[] ranked = [At(1, "A", HaDong), At(2, "B", BaDinh), At(3, "C", HoanKiem)];
 
         // STEP-02: Order around the neighbour.
@@ -253,7 +253,7 @@ public sealed class AgentDayClusteringTests
         ordered.Select(option => option.DishId).Should().Equal(2, 3, 1);
     }
 
-    // TEST-09: A family name fits its members with or without accents; a different dish does not. A short word fits as a whole word with its accents ("gà" is every
+    // TEST-12: A family name fits its members with or without accents; a different dish does not. A short word fits as a whole word with its accents ("gà" is every
     // chicken dish), never without them ("ca" would be in "cà phê") or inside another word.
     /// <summary>"cà ri" stands for every curry dish in the catalog.</summary>
     [Theory]

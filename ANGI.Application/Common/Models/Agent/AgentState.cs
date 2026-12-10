@@ -37,6 +37,13 @@ public sealed record AgentState
     public AgentTasteTarget[] TasteTargets { get; init; } = [];
     /// <summary>Day/meal overrides; omitted dimensions inherit the trip and profile.</summary>
     public AgentTasteOverride[] TasteOverrides { get; init; } = [];
+    /// <summary>
+    /// The model read this message as dropping every earlier taste ("làm lại từ đầu", "chỉ ăn ngọt thôi"). Without it the tastes the model leaves out are kept;
+    /// it is a one-call signal, cleared before the state is kept.
+    /// </summary>
+    public bool TasteReset { get; init; }
+    /// <summary>The tastes the model read this message as dropping ("thôi không cần cay nữa"); a one-call signal, cleared before the state is kept.</summary>
+    public AgentTasteRemoval[] TasteRemove { get; init; } = [];
     /// <summary>Catalog-backed selectors, separate from ontology tastes.</summary>
     public AgentMealRequest[] MealRequests { get; init; } = [];
     /// <summary>Reevaluate existing meals by default; future requires explicit user intent.</summary>
@@ -263,6 +270,14 @@ public sealed class AgentContext
     public AgentState? ConstraintBaseline { get; set; }
     /// <summary>Dish/restaurant requests the backend placed on one meal this turn; a later model state cannot widen or drop them.</summary>
     public List<AgentMealRequest> PlacedRequests { get; } = [];
+    /// <summary>The dish requests the state held when the turn began; only these can be dropped as already placed (AgentScopedPlanning.FreshMealRequests).</summary>
+    public AgentMealRequest[] TurnStartMealRequests { get; set; } = [];
+    /// <summary>Older dish requests a ranking dropped this turn, so the final state the model writes cannot bring them back.</summary>
+    public List<AgentMealRequest> DroppedMealRequests { get; } = [];
+    /// <summary>A dish name suggest_dish found nowhere on ANGI this turn, with its province; the turn then searches the web for it.</summary>
+    public (string Dish, string? Province)? MissingDish { get; set; }
+    /// <summary>Days of this turn's plan whose own place has no ANGI restaurant, with how far the day's meals are from it; the turn adds what the web knows there.</summary>
+    public Dictionary<short, (string Label, double FarthestKm)> EmptyPlaces { get; } = [];
     public object[] CatalogTags { get; set; } = [];
     /// <summary>Catalog tag names by ID, used to check that a tag the model adds is grounded in the user's wording.</summary>
     public IReadOnlyDictionary<short, string> CatalogTagNames { get; set; } = new Dictionary<short, string>();
@@ -362,6 +377,8 @@ public sealed class AgentContext
     public bool ReadPlaceChecked { get; set; }
     /// <summary>True once a place that was not found, sent with no parts beyond its own name, went back to the model this turn for its address (AgentToolExecutor.PlaceNeedsParts).</summary>
     public bool PartsAsked { get; set; }
+    /// <summary>The dish name suggest_dish found no dish for this turn and answered with nearNames; the names chosen from them must be that dish.</summary>
+    public string? NearAsked { get; set; }
     /// <summary>Meals of this turn's rankings that the suggested dishes could not fill, filled from the whole catalog instead; told to the model as a warning.</summary>
     public List<string> OfferedShortfall { get; } = [];
     /// <summary>Null when this turn's ranking had no plan wish; true when every meal's pick step ran; false when one failed and that meal was ranked without it.</summary>
@@ -501,6 +518,10 @@ public sealed record AgentDishSuggestion(AgentSuggestedDish[] Dishes, bool Perso
     public decimal? PerMealCap { get; init; }
     /// <summary>The model may add up to five dishes from common knowledge: a mixed suggestion for a province or around a place the user named.</summary>
     public bool AiWanted { get; init; }
+    /// <summary>The price bounds the user asked for: the AI group keeps only catalog dishes within them, and its names not on ANGI say their price is not checked.</summary>
+    public decimal? AiMinPrice { get; init; }
+    /// <inheritdoc cref="AiMinPrice"/>
+    public decimal? AiMaxPrice { get; init; }
     /// <summary>
     /// The user has no taste profile yet, so the empty taste group is explained by a note. When the user has one but reco could not rank (an error), the group
     /// is only left out, so a user with a profile is never told they have none.

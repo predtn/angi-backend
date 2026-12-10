@@ -24,7 +24,7 @@ public sealed class AgentLimits
     public int RetentionDays { get; set; } = 30;
     public int CleanupSeconds { get; set; } = 3600;
     /// <summary>Web searches one user may run per day (each one is a slow, priced provider call with search fees).</summary>
-    public int WebSearchesPerDay { get; set; } = 5;
+    public int WebSearchesPerDay { get; set; } = 10;
     /// <summary>Timeout of one web search, not its usual length; it runs beside the turn and must end inside LeaseSeconds.</summary>
     public int WebSearchSeconds { get; set; } = 100;
     /// <summary>max_tool_calls sent to the provider for one search, the same whatever the request asks. The provider may still report a few more web_search_call items (opening a page counts as one).</summary>

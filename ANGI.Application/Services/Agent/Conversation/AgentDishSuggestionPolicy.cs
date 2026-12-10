@@ -222,7 +222,8 @@ public static class AgentDishSuggestionPolicy
         if (Group(AgentSuggestionBasis.Community) is { Length: > 0 } community) groups.Add($"{communityLabel}\n{community}");
         var ai = Group(AgentSuggestionBasis.AiKnowledge);
         var names = string.Join('\n', suggestion.AiOnly.Select(dish => $"- {dish.Name}{(dish.Reason.Length > 0 ? $": {dish.Reason}" : "")}" +
-            (dish.OnAngi ? " (có trên ANGI, xem ở trên)" : suggestion.AiArea is not null ? " (ANGI chưa có quán quanh đây, chỉ để tham khảo)" : " (chưa có trên ANGI, chỉ để tham khảo)")));
+            (dish.OnAngi ? " (có trên ANGI, xem ở trên)" : suggestion.AiArea is not null ? " (ANGI chưa có quán quanh đây, chỉ để tham khảo)"
+                : suggestion.AiMinPrice is not null || suggestion.AiMaxPrice is not null ? " (chưa có trên ANGI, giá chưa xác minh, chỉ để tham khảo)" : " (chưa có trên ANGI, chỉ để tham khảo)")));
         if (ai.Length > 0 || names.Length > 0) groups.Add($"{(suggestion.Specialty ? SpecialtyAiLabel : AiLabel)}\n{string.Join('\n', new[] { ai, names }.Where(part => part.Length > 0))}");
         return string.Join("\n\n", groups);
     }
