@@ -344,6 +344,35 @@ public sealed class AgentConfirmationPolicyTests
         decision.Reply.Should().Contain("Bạn muốn bắt đầu từ ngày nào");
     }
 
+    // TEST-19: A save takes the ready plan as shown: trip values that moved after it, an open question or a staged change give back the plan's own values,
+    // so the plan matches and nothing waits; with no ready plan the state as it stands is kept.
+    /// <summary>Keeps the match the model is told equal to the match the save uses, and lets a save never be blocked by a change that did not reach the plan.</summary>
+    [Theory]
+    [InlineData("budget", true)][InlineData("question", true)][InlineData("change", true)][InlineData("none", false)]
+    public void SaveBasis_ReadyPlanGivesBackItsOwnValues(string drift, bool ready)
+    {
+        // STEP-01: Create a proposal and a state that drifted from it in the given way.
+        var snapshot = AgentTestData.Snapshot(AgentTestData.Item());
+        var proposal = new AgentProposalDto(9, 2, "create", ready ? "ready" : "committed", snapshot, new AgentValidation([], [], 0, []), DateTime.UtcNow.AddHours(1));
+        var state = drift switch
+        {
+            "question" => snapshot.State with { PendingQuestion = "Bạn muốn nới khu vực không?" },
+            "change" => snapshot.State with { PendingStateChange = snapshot.State with { BudgetAmount = 700000 } },
+            _ => snapshot.State with { BudgetAmount = 700000 }
+        };
+
+        // STEP-02: Get basis from AgentConfirmationPolicy.SaveBasis.
+        var basis = AgentConfirmationPolicy.SaveBasis(state, proposal);
+
+        // STEP-03: Assert a ready plan gives back its own values with nothing waiting, and otherwise the state is kept.
+        if (ready)
+        {
+            AgentConfirmationPolicy.PlanMatchesTrip(basis, proposal).Should().BeTrue();
+            basis.PendingQuestion.Should().BeNull(); basis.PendingStateChange.Should().BeNull();
+        }
+        else basis.Should().BeSameAs(state);
+    }
+
     /// <summary>Builds a turn over proposal 9 version 2 with the given message and start dates.</summary>
     private static AgentContext Context(string content, DateOnly? start, string status = "ready", DateOnly? conversationStart = null)
     {

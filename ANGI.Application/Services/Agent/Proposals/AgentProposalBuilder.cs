@@ -9,6 +9,24 @@ namespace ANGI.Application.Services.Agent.Proposals;
 /// <summary>Builds immutable snapshots and enforces deterministic scope and source-item identity.</summary>
 public sealed class AgentProposalBuilder
 {
+    /// <summary>
+    /// A full draft over an existing plan that names no scope and no meals takes the meals the read step named (context.ReadScopes) as its editMeals, so
+    /// every other meal keeps its dish. A draft may still reach outside them when the itinerary moved days or the trip length changed this turn.
+    /// Returns the same output when nothing applies.
+    /// </summary>
+    public static AgentOutput WithReadScopes(AgentContext context, AgentOutput output)
+    {
+        // STEP-01: Keep the output when it is not a full draft over an existing plan or the read step named no meals.
+        if (output.Action != "create_proposal" || context.Source is not { Items.Length: > 0 } source || context.ReadScopes.Length == 0) return output;
+        // STEP-02: Keep the output when the draft names its own meals or scope.
+        if (output.EditMeals is { Length: > 0 } named && !named.All(edit => edit == new AgentScope())) return output;
+        if ((output.Scope ?? new AgentScope()) != new AgentScope()) return output;
+        // STEP-03: Keep the output when days moved or the trip length changed this turn, since those drafts may reach other days.
+        if (context.ItineraryChanged || context.State.NumDays != source.State.NumDays) return output;
+        // STEP-04: Return the output bounded to the read step's meals.
+        return output with { EditMeals = context.ReadScopes };
+    }
+
     /// <summary>Applies only allowlisted deltas and preserves every item outside the effective mutation scope.</summary>
     public AgentSnapshot Build(AgentContext context, AgentOutput output)
     {
@@ -22,11 +40,13 @@ public sealed class AgentProposalBuilder
         // STEP-02: Prepare source, original, items through original.ToList and retainedKeys through original.Select(filtered).ToHashSet.
         var source = context.Source;
         var original = source?.Items ?? [];
+        AgentItem[] dropped = [];
         // A trip made shorter this turn ("lập lịch 1 ngày ở Sơn Tây" over a 3-day plan) has no place for the dishes of the days it dropped: kept as dishes
         // outside the scope, every draft would fail the day-number check. Dishes of those days in the model's own draft are dropped too.
         if (context.State.NumDays is { } tripDays)
         {
-            if (original.Any(item => item.DayNumber > tripDays)) original = [.. original.Where(item => item.DayNumber <= tripDays)];
+            dropped = [.. original.Where(item => item.DayNumber > tripDays)];
+            if (dropped.Length > 0) original = [.. original.Where(item => item.DayNumber <= tripDays)];
             if (output.Items?.Any(item => item.DayNumber > tripDays) == true) output = output with { Items = [.. output.Items.Where(item => item.DayNumber <= tripDays)] };
         }
         var items = original.ToList();
@@ -153,7 +173,10 @@ public sealed class AgentProposalBuilder
             foreach (var change in output.Changes)
             {
                 if (change is null || change.Type is not ("add" or "replace" or "remove" or "move")) throw Invalid("Thao tác sửa không hợp lệ.");
-                var target = change.TargetItemKey is null ? null : items.SingleOrDefault(x => x.ItemKey == change.TargetItemKey);
+                // A change may still name a dish of a day the shorter trip dropped: removing it is already done, and moving it to a kept day
+                // (the days after a removed day shift one earlier) places it there.
+                var target = change.TargetItemKey is null ? null : items.SingleOrDefault(x => x.ItemKey == change.TargetItemKey) ??
+                    (change.Type is "remove" or "move" ? dropped.SingleOrDefault(x => x.ItemKey == change.TargetItemKey) : null);
                 if (change.Type == "add")
                 {
                     if (context.Request.SelectedItemKey is not null || change.TargetItemKey is not null || change.Item is null || !output.Scope.Contains(change.Item)) throw Invalid("Món thêm không hợp lệ.");
@@ -190,7 +213,9 @@ public sealed class AgentProposalBuilder
         // Backend không từ chối: người dùng vẫn nhận bản nháp, chỉ là bữa ngoài danh sách được giữ nguyên.
         if (original.Length > 0 && edits is not null)
         {
-            bool Named(AgentItem item) => edits.Any(edit => edit.Contains(item));
+            // A day the source plan does not reach yet (a day added to the trip) has nothing to keep, so its meals are new, never "outside the edit".
+            var lastSourceDay = original.Max(item => item.DayNumber);
+            bool Named(AgentItem item) => edits.Any(edit => edit.Contains(item)) || item.DayNumber > lastSourceDay;
             var kept = original.Where(item => !Named(item)).OrderBy(x => x.ItemKey).ToArray();
             if (!kept.SequenceEqual(items.Where(item => !Named(item)).OrderBy(x => x.ItemKey)))
             {

@@ -29,6 +29,12 @@ public static class AgentLlmSchema
             ["dayNumber"] = Scalar("integer"), ["mealSlot"] = Nullable(Choice("breakfast", "lunch", "dinner", "snack", "late_night")),
             ["targets"] = ArrayOf(TasteTarget)
         })),
+        ["tasteReset"] = Scalar("boolean"),
+        ["tasteRemove"] = ArrayOf(Obj(new()
+        {
+            ["dimension"] = Choice(AgentTasteOntology.Dimensions), ["dayNumber"] = Nullable(Scalar("integer")),
+            ["mealSlot"] = Nullable(Choice("breakfast", "lunch", "dinner", "snack", "late_night"))
+        })),
         ["mealRequests"] = ArrayOf(Obj(new()
         {
             ["dayNumber"] = Nullable(Scalar("integer")), ["mealSlot"] = Nullable(Choice("breakfast", "lunch", "dinner", "snack", "late_night")),

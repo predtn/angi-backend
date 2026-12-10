@@ -162,8 +162,9 @@ public sealed class AgentConstraintGuardTests
         moved.Should().Throw<ANGI.Application.Common.Exceptions.AgentStateChangeRequiredException>().Which.Proposed.WidenedMeals.Should().BeNull();
     }
 
-    // A meal left out goes with its day: a shorter trip drops the skipped meals of the days it no longer has, so they do not come back empty when the trip
+    // TEST-09: A meal left out goes with its day: a shorter trip drops the skipped meals of the days it no longer has, so they do not come back empty when the trip
     // grows again.
+    /// <summary>Skipped meals of days a shorter trip no longer has are dropped with those days.</summary>
     [Fact]
     public void Accept_ShorterTrip_DropsSkippedMealsOfLaterDays()
     {
@@ -181,7 +182,7 @@ public sealed class AgentConstraintGuardTests
         policy.Accept(current, current).SkippedMeals.Should().HaveCount(2);
     }
 
-    // TEST-09: The named-area label stays backend-owned, so a model or client cannot turn a GPS or map origin into a named area.
+    // TEST-10: The named-area label stays backend-owned, so a model or client cannot turn a GPS or map origin into a named area.
     /// <summary>Verifies only the backend's reading of the user's words can switch on the near-first order.</summary>
     [Fact]
     public void Accept_NamedAreaLabel_StaysBackendOwned()
@@ -195,7 +196,7 @@ public sealed class AgentConstraintGuardTests
         policy.Accept(AgentTestData.State(), current).NamedAreaLabel.Should().BeNull();
     }
 
-    // TEST-10: A state of a longer saved roadmap is accepted only while it is checked against that roadmap.
+    // TEST-11: A state of a longer saved roadmap is accepted only while it is checked against that roadmap.
     /// <summary>Without this a chat over an older long roadmap could not change its taste or budget.</summary>
     [Fact]
     public void Accept_LongSavedRoadmap_KeepsItsLengthButCannotGrow()
@@ -219,7 +220,7 @@ public sealed class AgentConstraintGuardTests
         return context;
     }
 
-    // TEST-11: A budget backed by a quote passes; covers a daily amount multiplied by the days, a total, group separators, a decimal unit, accents, and slang no pattern can read.
+    // TEST-12: A budget backed by a quote passes; covers a daily amount multiplied by the days, a total, group separators, a decimal unit, accents, and slang no pattern can read.
     /// <summary>The model reads any wording; only a quote that was really written and a figure of the right size are required.</summary>
     [Theory]
     [InlineData("500k 1 ngày", "500k 1 ngày", 3, 1500000)]
@@ -239,7 +240,7 @@ public sealed class AgentConstraintGuardTests
         AgentConstraintGuard.HasUnbackedBudget(Context(message), proposed).Should().BeFalse();
     }
 
-    // TEST-12: A budget nothing backs is refused; covers no quote, a quote the user never wrote, and the lost unit that turned "500k 1 ngày" into 1,500 đồng.
+    // TEST-13: A budget nothing backs is refused; covers no quote, a quote the user never wrote, and the lost unit that turned "500k 1 ngày" into 1,500 đồng.
     /// <summary>Stops an invented or misread figure before it can reach a plan.</summary>
     [Theory]
     [InlineData("đi Hà Nội 3 ngày", null, 1500000)]
@@ -255,7 +256,7 @@ public sealed class AgentConstraintGuardTests
         AgentConstraintGuard.HasUnbackedBudget(Context(message), proposed).Should().BeTrue();
     }
 
-    // TEST-13: Nothing is asked of a budget that did not change, of no budget and of a change already confirmed; an earlier message may back the quote.
+    // TEST-14: Nothing is asked of a budget that did not change, of no budget and of a change already confirmed; an earlier message may back the quote.
     /// <summary>Keeps the check on new figures, so copying the state back or replanning after a yes costs no repair.</summary>
     [Fact]
     public void Unbacked_NoNewBudget_IsFalse()
@@ -272,7 +273,7 @@ public sealed class AgentConstraintGuardTests
         AgentConstraintGuard.HasUnbackedBudget(earlier, new AgentState { BudgetAmount = 2000000, BudgetQuote = "tầm 2 triệu" }).Should().BeFalse();
     }
 
-    // TEST-14: Exactly the backend's offered budget needs no quote; any other unquoted amount, such as the offer multiplied by the days, is still refused.
+    // TEST-15: Exactly the backend's offered budget needs no quote; any other unquoted amount, such as the offer multiplied by the days, is still refused.
     /// <summary>Fixes "có" to "Mình nâng ngân sách lên 370.000 đồng nhé?" being refused because the user never typed the figure (S1).</summary>
     [Fact]
     public void Unbacked_BackendOffer_IsFalseOnlyForThatAmount()
@@ -285,7 +286,7 @@ public sealed class AgentConstraintGuardTests
         AgentConstraintGuard.HasUnbackedBudget(Context("có", state), state with { BudgetAmount = 1110000, BudgetQuote = "370000" }).Should().BeTrue();
     }
 
-    // TEST-15: A per-day quote copied as the trip budget is multiplied by the days; covers "/ngày", "mỗi ngày" and "1 ngày", an amount already multiplied,
+    // TEST-16: A per-day quote copied as the trip budget is multiplied by the days; covers "/ngày", "mỗi ngày" and "1 ngày", an amount already multiplied,
     // a whole-trip quote, a one-day trip, an unchanged budget and a length known only from the current state.
     /// <summary>"500k/ngày" for a 3-day trip is 1.500.000, never 500.000.</summary>
     [Theory]
@@ -304,7 +305,7 @@ public sealed class AgentConstraintGuardTests
         AgentConstraintGuard.WithDailyBudget(proposed, new AgentState())!.BudgetAmount.Should().Be(expected);
     }
 
-    // TEST-16: An unchanged budget is left alone, and a trip length missing from the proposal is taken from the current state.
+    // TEST-17: An unchanged budget is left alone, and a trip length missing from the proposal is taken from the current state.
     /// <summary>The model often leaves out values it did not change; the check must still know the trip's days.</summary>
     [Fact]
     public void WithDailyBudget_UsesCurrentStateAndKeepsUnchanged()
@@ -317,7 +318,7 @@ public sealed class AgentConstraintGuardTests
         AgentConstraintGuard.WithDailyBudget(new AgentState { BudgetAmount = 400000, BudgetQuote = "400k/ngày" }, current)!.BudgetAmount.Should().Be(1200000);
     }
 
-    // TEST-17: A turn that ends on a catalog question drops the dish/restaurant names it added and keeps their tags, while a name already
+    // TEST-18: A turn that ends on a catalog question drops the dish/restaurant names it added and keeps their tags, while a name already
     // in the turn-start state stays; covers a new unfound restaurant with a tag, a new unfound dish alone and an earlier restaurant.
     /// <summary>Keeps an unsettled name out of the state so the user can name another dish or restaurant without a change confirmation.</summary>
     [Fact]
@@ -341,7 +342,7 @@ public sealed class AgentConstraintGuardTests
     private static AgentState State(params AgentMealRequest[] requests) => AgentTestData.State() with
         { NumDays = 3, MealSlots = ["breakfast", "lunch", "dinner"], MealRequests = requests };
 
-    // TEST-18: A name without explicit every-meal wording is placeable; covers "phải có", a request with another message present and a day-level request.
+    // TEST-19: A name without explicit every-meal wording is placeable; covers "phải có", a request with another message present and a day-level request.
     /// <summary>Ensures "must include" wording never filters every meal down to one dish.</summary>
     [Theory]
     [InlineData("nhất định phải có món Bún Chả")]
@@ -357,7 +358,7 @@ public sealed class AgentConstraintGuardTests
         AgentConstraintGuard.PlaceableRequests(State(request), [message]).Should().Equal(request);
     }
 
-    // TEST-19: Explicit every-meal wording naming that dish keeps the wide scope; covers "mọi bữa", "cả chuyến chỉ ăn" and unaccented wording.
+    // TEST-20: Explicit every-meal wording naming that dish keeps the wide scope; covers "mọi bữa", "cả chuyến chỉ ăn" and unaccented wording.
     /// <summary>Keeps a user's real whole-trip request intact.</summary>
     [Theory]
     [InlineData("mọi bữa đều ăn Bún Chả")]
@@ -369,7 +370,7 @@ public sealed class AgentConstraintGuardTests
         AgentConstraintGuard.PlaceableRequests(State(new AgentMealRequest(null, null, "Bún Chả", null, [])), [message]).Should().BeEmpty();
     }
 
-    // TEST-20: Meal-level requests and requests without a name are never placeable.
+    // TEST-21: Meal-level requests and requests without a name are never placeable.
     /// <summary>Ensures only names wider than a meal are moved, so tag-only filters keep their scope.</summary>
     [Fact]
     public void Placeable_MealLevelOrUnnamed_ReturnsEmpty()
@@ -381,7 +382,7 @@ public sealed class AgentConstraintGuardTests
         AgentConstraintGuard.PlaceableRequests(state, ["phải có Bún Chả"]).Should().BeEmpty();
     }
 
-    // TEST-21: Lunch comes first among declared meals; covers declared meals, a reduced declaration and legacy state without declared meals.
+    // TEST-22: Lunch comes first among declared meals; covers declared meals, a reduced declaration and legacy state without declared meals.
     /// <summary>Prefers a main mid-day meal and never adds a meal the trip did not declare.</summary>
     [Theory]
     [InlineData(new[] { "breakfast", "lunch", "dinner" }, new[] { "lunch", "dinner", "breakfast" })]
@@ -393,7 +394,7 @@ public sealed class AgentConstraintGuardTests
         AgentConstraintGuard.PlaceableMeals(AgentTestData.State() with { MealSlots = declared }).Should().Equal(expected);
     }
 
-    // TEST-22: The first free position is chosen; covers a free trip, an occupied first position, a day-level request and no free position.
+    // TEST-23: The first free position is chosen; covers a free trip, an occupied first position, a day-level request and no free position.
     /// <summary>Keeps two named requests on different meals and a day request inside its day.</summary>
     [Fact]
     public void Slot_SkipsOccupiedPositionsAndStaysInScope()
@@ -410,7 +411,7 @@ public sealed class AgentConstraintGuardTests
         AgentConstraintGuard.PlaceSlot(State(wide) with { NumDays = 1 }, new AgentMealRequest(1, null, "Phở", null, []), []).Should().BeNull();
     }
 
-    // TEST-23: Placing moves the name to the meal while tags and differentFromPlan keep their wide scope.
+    // TEST-24: Placing moves the name to the meal while tags and differentFromPlan keep their wide scope.
     /// <summary>Prevents placement from narrowing unrelated filters to one meal.</summary>
     [Fact]
     public void Place_MovesNameAndKeepsWideFilters()
@@ -428,7 +429,7 @@ public sealed class AgentConstraintGuardTests
         });
     }
 
-    // TEST-24: A later model state keeps the placement; covers a resent wide request, a state without the placed request, null state and no placement.
+    // TEST-25: A later model state keeps the placement; covers a resent wide request, a state without the placed request, null state and no placement.
     /// <summary>Ensures the final model output cannot widen or silently drop a backend placement.</summary>
     [Fact]
     public void Retain_ModelResendsOrDrops_KeepsPlacement()
@@ -446,7 +447,7 @@ public sealed class AgentConstraintGuardTests
         AgentConstraintGuard.RetainPlacements(untouched, []).Should().BeSameAs(untouched);
     }
 
-    // TEST-25: A later model state cannot keep the old meal of a moved request.
+    // TEST-26: A later model state cannot keep the old meal of a moved request.
     /// <summary>Ensures a relocation survives the model resending the meal it was moved away from.</summary>
     [Fact]
     public void Retain_ModelResendsOldMeal_KeepsMovedMeal()
@@ -458,7 +459,7 @@ public sealed class AgentConstraintGuardTests
         AgentConstraintGuard.RetainPlacements(State(new AgentMealRequest(1, "lunch", null, "Lẩu Bò", [])), [moved])!.MealRequests.Should().Equal(moved);
     }
 
-    // TEST-26: The turn-start constraints move only when they hold the same request; covers a held request and one added this turn.
+    // TEST-27: The turn-start constraints move only when they hold the same request; covers a held request and one added this turn.
     /// <summary>Ensures a placement is not treated as relaxing a constraint, and adds nothing the user never had.</summary>
     [Fact]
     public void Rebase_MovesOnlyAHeldRequest()
@@ -471,7 +472,7 @@ public sealed class AgentConstraintGuardTests
         AgentConstraintGuard.RebasePlacement(State(), wide, 1, "lunch").MealRequests.Should().BeEmpty();
     }
 
-    // TEST-27: Emptied meals are recorded, a meal with a dish again is dropped, and an empty result stays null so state has no empty field.
+    // TEST-28: Emptied meals are recorded, a meal with a dish again is dropped, and an empty result stays null so state has no empty field.
     /// <summary>Keeps skipped meals exact so a re-added meal is required again after later removals.</summary>
     [Fact]
     public void WithSkippedMeals_TracksOnlyEmptyMeals()
@@ -486,7 +487,7 @@ public sealed class AgentConstraintGuardTests
         AgentConstraintGuard.Uncovered([new(1, "lunch")], [AgentTestData.Item(1, "a", 1, "lunch")]).Should().BeNull();
     }
 
-    // TEST-28: A new target is backed only by words the user wrote that say more than the taste; covers a level, another spelling, no accents, spoken wording, no quote, an empty quote, an invented quote, the taste alone and words of liking.
+    // TEST-29: A new target is backed only by words the user wrote that say more than the taste; covers a level, another spelling, no accents, spoken wording, no quote, an empty quote, an invented quote, the taste alone and words of liking.
     /// <summary>Any wording of a level passes, because the model reads it; only a level with nothing behind it stops.</summary>
     [Theory]
     [InlineData("tôi thích cay nhẹ", "cay nhẹ", true)]
@@ -508,7 +509,7 @@ public sealed class AgentConstraintGuardTests
         AgentConstraintGuard.UnbackedTastes(context, proposed).Should().BeEquivalentTo(backed ? [] : new[] { "spicy" });
     }
 
-    // TEST-29: Words from an earlier message or the request being clarified also back a level, because the answer may come over several turns.
+    // TEST-30: Words from an earlier message or the request being clarified also back a level, because the answer may come over several turns.
     /// <summary>"Vừa" answering a question is a level even though the current message says something else.</summary>
     [Theory]
     [InlineData("history")]
@@ -524,7 +525,7 @@ public sealed class AgentConstraintGuardTests
         AgentConstraintGuard.UnbackedTastes(context, context.State with { TasteTargets = [new("spicy", .5, "Vừa")] }).Should().BeEmpty();
     }
 
-    // TEST-30: The model's own earlier reply never backs a level.
+    // TEST-31: The model's own earlier reply never backs a level.
     /// <summary>A level the assistant suggested is not one the user chose.</summary>
     [Fact]
     public void Unbacked_AssistantWords_DoNotBackALevel()
@@ -537,7 +538,7 @@ public sealed class AgentConstraintGuardTests
         AgentConstraintGuard.UnbackedTastes(context, context.State with { TasteTargets = [new("spicy", .75, "cay nhiều")] }).Should().Equal("spicy");
     }
 
-    // TEST-31: A target already in the state needs no quote, while changing its level or scope does; covers unchanged, another level, a whole trip moved to one day and another meal.
+    // TEST-32: A target already in the state needs no quote, while changing its level or scope does; covers unchanged, another level, a whole trip moved to one day and another meal.
     /// <summary>The model keeps resending state every turn, so only what it changes is checked.</summary>
     [Theory]
     [InlineData("same", false)]
@@ -562,7 +563,7 @@ public sealed class AgentConstraintGuardTests
         AgentConstraintGuard.UnbackedTastes(context, proposed).Any().Should().Be(unbacked);
     }
 
-    // TEST-32: Nothing is checked with no proposed state or after the user confirmed the change; a proposal with no taste passes.
+    // TEST-33: Nothing is checked with no proposed state or after the user confirmed the change; a proposal with no taste passes.
     /// <summary>A confirmed change was already agreed by the user, so it must not ask again.</summary>
     [Theory]
     [InlineData("none")]
@@ -579,7 +580,7 @@ public sealed class AgentConstraintGuardTests
         AgentConstraintGuard.UnbackedTastes(context, proposed).Should().BeEmpty();
     }
 
-    // TEST-33: Quotes are dropped from targets and overrides, and a state without any is returned as the same instance.
+    // TEST-34: Quotes are dropped from targets and overrides, and a state without any is returned as the same instance.
     /// <summary>A quote stored in state would make the same target look different and force a needless replan.</summary>
     [Fact]
     public void WithoutQuotes_DropsThemEverywhere()
@@ -605,7 +606,7 @@ public sealed class AgentConstraintGuardTests
         return context;
     }
 
-    // TEST-34: A model copying the zone's point back rounded gets the backend's point, so the zone stays; the radius it narrows is kept.
+    // TEST-35: A model copying the zone's point back rounded gets the backend's point, so the zone stays; the radius it narrows is kept.
     /// <summary>Without this, 21.0287 written as 21.03 silently dropped the zone to one circle.</summary>
     [Fact]
     public void Accept_ZonePointRounded_KeepsBackendPoint()
@@ -621,7 +622,7 @@ public sealed class AgentConstraintGuardTests
         AgentScopedPlanning.HasZoneOrigin(accepted).Should().BeTrue();
     }
 
-    // TEST-35: A state that leaves the pinned point out keeps it, and only dropOrigin, the model's reading that the message asks to stop using the point,
+    // TEST-36: A state that leaves the pinned point out keeps it, and only dropOrigin, the model's reading that the message asks to stop using the point,
     // clears it; no regex reads the message. Accept never stores the one-call signal.
     /// <summary>Origin kept without dropOrigin, cleared with it; dropOrigin is not kept.</summary>
     [Fact]
@@ -639,25 +640,20 @@ public sealed class AgentConstraintGuardTests
         new AgentConstraintGuard().Accept(AgentTestData.State(), AgentTestData.State() with { DropOrigin = true }).DropOrigin.Should().BeFalse();
     }
 
-    // TEST-36: A new plan keeps only the tastes whose levelQuote this message states, so "lập lịch các món mọi người thích nhất" drops an earlier spicy
-    // target stored without a quote; an override left with no target goes too.
-    /// <summary>The carried spicy target and override go; the sweet target quoted from this message stays.</summary>
+    // TEST-37: Accept never stores the one-call tasteReset and tasteRemove signals; the tastes they already shaped stay.
+    /// <summary>Ensures a state carrying both signals is accepted with tasteReset false, tasteRemove empty and its targets kept.</summary>
     [Fact]
-    public void WithoutCarriedTastes_KeepsOnlyThisMessagesTastes()
+    public void Accept_TasteSignals_AreNotStored()
     {
-        // STEP-01: Prepare a message asking for sweet dishes and a state that still holds the earlier spicy target and a spicy day-1 override.
-        var context = new AgentContext { ConversationId = 7, UserId = 3, State = AgentTestData.State(), Request = new() { Content = "lập lịch mới toàn đồ ngọt" } };
-        var proposed = AgentTestData.State() with
-        {
-            TasteTargets = [new AgentTasteTarget("spicy", 0.75), new AgentTasteTarget("sweet", 0.75, "đồ ngọt")],
-            TasteOverrides = [new AgentTasteOverride(1, null, [new AgentTasteTarget("spicy", 1)])]
-        };
+        // STEP-01: Prepare a proposed state with sweet 0.75, tasteReset and a spicy removal.
+        var proposed = AgentTestData.State() with { TasteTargets = [new AgentTasteTarget("sweet", 0.75)], TasteReset = true, TasteRemove = [new AgentTasteRemoval("spicy")] };
 
-        // STEP-02: Drop the carried tastes.
-        var result = AgentConstraintGuard.WithoutCarriedTastes(context, proposed);
+        // STEP-02: Run Accept over the default state.
+        var accepted = new AgentConstraintGuard().Accept(AgentTestData.State(), proposed);
 
-        // STEP-03: Assert only sweet is left.
-        result.TasteTargets.Select(target => target.Dimension).Should().Equal("sweet");
-        result.TasteOverrides.Should().BeEmpty();
+        // STEP-03: Assert the signals are cleared and sweet is kept.
+        accepted.TasteReset.Should().BeFalse();
+        accepted.TasteRemove.Should().BeEmpty();
+        accepted.TasteTargets.Select(target => target.Dimension).Should().Equal("sweet");
     }
 }

@@ -7,6 +7,12 @@ namespace ANGI.Application.Common.Models.Agent;
 /// <summary>Scoped taste targets; null meal means the whole day.</summary>
 public sealed record AgentTasteOverride(short DayNumber, string? MealSlot, AgentTasteTarget[] Targets);
 
+/// <summary>
+/// A taste the model read the message as dropping. No day drops the dimension everywhere (trip and every day or meal); a day drops it from that day's
+/// entries, and a meal from that meal's only.
+/// </summary>
+public sealed record AgentTasteRemoval(string Dimension, short? DayNumber = null, string? MealSlot = null);
+
 /// <summary>Catalog selectors for a trip, day or meal; not additional taste dimensions.</summary>
 /// <param name="DishId">
 /// The exact dish of a suggestion the user picked from offeredDishes, so the plan gets that dish at that restaurant rather than another one of the same name;
@@ -24,6 +30,70 @@ public static class AgentScopedPlanning
         .Concat(state.TasteOverrides.Where(x => x.DayNumber == day && x.MealSlot is null).SelectMany(x => x.Targets))
         .Concat(state.TasteOverrides.Where(x => x.DayNumber == day && x.MealSlot == meal).SelectMany(x => x.Targets))
         .GroupBy(x => x.Dimension).Select(x => x.Last()).OrderBy(x => x.Dimension, StringComparer.Ordinal).ToArray();
+
+    /// <summary>
+    /// The trip's tastes after this message: the model sends only what the message sets or changes, and the backend keeps the rest, so a taste the model
+    /// leaves out of its state is never lost. Removals apply first (tasteReset drops every earlier taste, tasteRemove the listed ones), then each sent
+    /// target replaces the one of the same scope and dimension. Repeating an earlier taste unchanged changes nothing.
+    /// </summary>
+    public static AgentState MergeTastes(AgentState proposed, AgentState current)
+    {
+        // STEP-01: Start from the current trip targets and overrides, or from none when the model read the message as starting over.
+        var targets = proposed.TasteReset ? [] : current.TasteTargets.ToList();
+        var overrides = proposed.TasteReset ? [] : current.TasteOverrides.Select(entry => (entry.DayNumber, entry.MealSlot, Targets: entry.Targets.ToList())).ToList();
+        // STEP-02: Drop each removed dimension: everywhere without a day, else from that day's entries or from the one meal named.
+        foreach (var removal in proposed.TasteRemove ?? [])
+        {
+            if (removal.DayNumber is null) targets.RemoveAll(target => target.Dimension == removal.Dimension);
+            foreach (var entry in overrides.Where(entry => removal.DayNumber is null || entry.DayNumber == removal.DayNumber && (removal.MealSlot is null || entry.MealSlot == removal.MealSlot)))
+                entry.Targets.RemoveAll(target => target.Dimension == removal.Dimension);
+        }
+        // STEP-03: Put each sent trip target in place of the one of the same dimension.
+        foreach (var target in proposed.TasteTargets)
+        {
+            targets.RemoveAll(old => old.Dimension == target.Dimension);
+            targets.Add(target);
+        }
+        // STEP-04: Put each sent day or meal target in its scope's entry, adding the entry when the scope has none.
+        foreach (var sent in proposed.TasteOverrides)
+        {
+            var index = overrides.FindIndex(entry => entry.DayNumber == sent.DayNumber && entry.MealSlot == sent.MealSlot);
+            if (index < 0) { overrides.Add((sent.DayNumber, sent.MealSlot, [])); index = overrides.Count - 1; }
+            foreach (var target in sent.Targets)
+            {
+                overrides[index].Targets.RemoveAll(old => old.Dimension == target.Dimension);
+                overrides[index].Targets.Add(target);
+            }
+        }
+        // STEP-05: Return proposed with the merged tastes; a scope left with no target goes.
+        return proposed with
+        {
+            TasteTargets = [.. targets],
+            TasteOverrides = [.. overrides.Where(entry => entry.Targets.Count > 0).Select(entry => new AgentTasteOverride(entry.DayNumber, entry.MealSlot, [.. entry.Targets]))]
+        };
+    }
+
+    /// <summary>
+    /// The trip without one day: one day shorter, and every day-scoped value of that day gone while those of later days move one day earlier, so
+    /// "xóa ngày 2" of a 3-day trip leaves days 1 and 2 with the old day 3's places, tastes and requests on day 2.
+    /// </summary>
+    public static AgentState WithoutDay(AgentState state, short day)
+    {
+        // STEP-01: Prepare Shift, which moves a later day one earlier and keeps an earlier day or no day as it is.
+        static short? Shift(short? number, short dropped) => number > dropped ? (short)(number.Value - 1) : number;
+        // STEP-02: Return state one day shorter with the dropped day's entries removed and later entries shifted.
+        return state with
+        {
+            NumDays = (short)(state.NumDays!.Value - 1),
+            DayAreas = state.DayAreas?.Where(area => area.DayNumber != day).Select(area => area with { DayNumber = Shift(area.DayNumber, day)!.Value }).ToArray(),
+            TasteOverrides = [.. state.TasteOverrides.Where(entry => entry.DayNumber != day).Select(entry => entry with { DayNumber = Shift(entry.DayNumber, day)!.Value })],
+            MealRequests = [.. state.MealRequests.Where(request => request.DayNumber != day).Select(request => request with { DayNumber = Shift(request.DayNumber, day) })],
+            SkippedMeals = state.SkippedMeals?.Where(scope => scope.DayNumber != day).Select(scope => scope with { DayNumber = Shift(scope.DayNumber, day) }).ToArray(),
+            DistanceSkippedMeals = state.DistanceSkippedMeals?.Where(scope => scope.DayNumber != day).Select(scope => scope with { DayNumber = Shift(scope.DayNumber, day) }).ToArray(),
+            WidenedMeals = state.WidenedMeals?.Where(meal => meal.DayNumber != day).Select(meal => meal with { DayNumber = Shift(meal.DayNumber, day)!.Value }).ToArray(),
+            FocusDay = null, FocusMeal = null
+        };
+    }
 
     /// <summary>Derives the request vector from the frozen profile without mutating it.</summary>
     public static double[]? Vector(AgentState state, short day, string meal) =>
@@ -266,4 +336,27 @@ public static class AgentScopedPlanning
     /// <summary>Normalizes case and spacing without treating a near name as an exact identity.</summary>
     public static string? Normalize(string? name) => name is null ? null : string.Join(' ', name.Split((char[]?)null,
         StringSplitOptions.RemoveEmptyEntries)).ToUpperInvariant();
+
+    /// <summary>
+    /// The dish and restaurant requests a ranking keeps. A request already held when the turn began was made for a plan that holds it now, so a ranking
+    /// that covers its meal again drops it; requests stated in this turn stay, and for one day and meal the last one stated wins over older ones.
+    /// </summary>
+    public static AgentMealRequest[] FreshMealRequests(IReadOnlyList<AgentMealRequest> proposed, IReadOnlyCollection<AgentMealRequest> turnStart,
+        Func<AgentMealRequest, bool> inScope)
+    {
+        bool Old(AgentMealRequest request) => turnStart.Any(old => SameRequest(old, request));
+        bool Scheduled(AgentMealRequest request) => request.DayNumber is not null || request.MealSlot is not null;
+        var stated = proposed.Where(request => !Old(request)).ToArray();
+        // The last request stated for a day and meal is the one meant; requests with no day or meal are names to place and all stay.
+        var latest = stated.Where(request => !Scheduled(request) || ReferenceEquals(request,
+            stated.Last(other => other.DayNumber == request.DayNumber && other.MealSlot == request.MealSlot))).ToArray();
+        var kept = proposed.Where(request => Old(request) && !inScope(request) &&
+            !latest.Any(other => Scheduled(other) && other.DayNumber == request.DayNumber && other.MealSlot == request.MealSlot));
+        return [.. kept, .. latest];
+    }
+
+    /// <summary>Two requests for the same dish or restaurant on the same day and meal.</summary>
+    public static bool SameRequest(AgentMealRequest left, AgentMealRequest right) =>
+        left.DayNumber == right.DayNumber && left.MealSlot == right.MealSlot && left.DishId == right.DishId && left.RestaurantId == right.RestaurantId &&
+        Normalize(left.DishName) == Normalize(right.DishName) && Normalize(left.RestaurantName) == Normalize(right.RestaurantName);
 }

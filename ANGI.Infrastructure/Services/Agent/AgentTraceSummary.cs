@@ -237,7 +237,7 @@ public static partial class AgentTraceSummary
             case "place_lookup":
                 var found = Text(data, "outcome") switch
                 {
-                    "landmark_list" => "khớp danh sách địa danh cố định", "map_verified" => "bản đồ tìm thấy, đã tin",
+                    "map_verified" => "bản đồ tìm thấy, đã tin",
                     "map_not_verified" => "bản đồ trả kết quả nhưng không tên nào khớp → không tin", "map_empty" => "bản đồ không trả gì",
                     "no_map_service" => "chưa cấu hình bản đồ", "map_not_searched" => "không tra bản đồ",
                     { } other when other.StartsWith("restaurant_addresses", StringComparison.Ordinal) => "khớp địa chỉ quán ANGI", var other => other
