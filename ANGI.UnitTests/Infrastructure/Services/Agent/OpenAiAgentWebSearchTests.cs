@@ -96,7 +96,6 @@ public sealed class OpenAiAgentWebSearchTests
     }
 
     // TEST-04: A schedule line is the dish, the place and the first two address parts, without plus code, postal code, country or the provider's reason
-    //
     /// <summary>A schedule line is short: dish, place and two address parts.</summary>
     [Fact]
     public void Block_ScheduleLine_IsShort()
