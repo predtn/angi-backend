@@ -511,6 +511,31 @@ public sealed class SendAgentMessageUseCaseTests
         AgentJson.Read<AgentState>(fixture.Conversation.State).Should().BeEquivalentTo(AgentJson.Read<AgentState>(stateBefore));
     }
 
+    // TEST-20: A save wish over a plan that is already saved returns the stored commit again and writes nothing new, as a second press of the save button does.
+    /// <summary>Saving twice by chat gives the same roadmap both times.</summary>
+    [Fact]
+    public async Task ExecuteAsync_SaveWishOverSavedPlan_ReturnsTheStoredCommit()
+    {
+        // STEP-01: Create fixture with a committed current proposal holding its commit result, and a model that reads a save wish.
+        var fixture = new AgentUseCaseFixture(); fixture.Conversation.CurrentProposalId = 9;
+        var snapshot = AgentTestData.Snapshot(AgentTestData.Item());
+        fixture.Conversation.State = AgentJson.Write(snapshot.State);
+        var stored = new AgentCommitDto(4, AgentUseCaseFixture.Now, 9, new Dictionary<string, long> { ["a"] = 1 });
+        var proposal = ReadyProposal(9, snapshot);
+        proposal.Status = ANGI.Domain.Enums.AgentProposalStatus.Committed; proposal.CommitResult = AgentJson.Write(stored);
+        fixture.Repository.Setup(repo => repo.GetProposalSnapshotAsync(7, 9, It.IsAny<CancellationToken>())).ReturnsAsync(proposal);
+        fixture.Repository.Setup(repo => repo.GetProposalAsync(7, 9, It.IsAny<CancellationToken>())).ReturnsAsync(proposal);
+        fixture.Llm.Setup(llm => llm.RunAsync(It.IsAny<AgentContext>(), It.IsAny<bool>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new AgentLlmStep([], new AgentOutput { Action = "request_save", Reply = "Saved" }));
+
+        // STEP-02: Run Create().ExecuteAsync with a save request.
+        var turn = await Create(fixture).ExecuteAsync(7, Request(), CancellationToken.None);
+
+        // STEP-03: Assert the turn carries the stored commit and the proposal stays committed.
+        turn.Commit.Should().BeEquivalentTo(stored);
+        proposal.Status.Should().Be(ANGI.Domain.Enums.AgentProposalStatus.Committed);
+    }
+
 
     /// <summary>Builds the use case over the fixture with the given web search.</summary>
     private static SendAgentMessageUseCase Create(AgentUseCaseFixture fixture, IAgentWebSearch web) => new(new SendAgentMessageRequestDtoValidator(fixture.Limits),
