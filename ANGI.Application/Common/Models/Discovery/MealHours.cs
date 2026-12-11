@@ -91,4 +91,33 @@ public static class MealHours
         IEnumerable<short?> days = weekdays.Count > 0 ? weekdays.Select(day => (short?)day) : [null];
         return days.All(day => hours.Any(Compiled.GetOrAdd((meal, day), key => Overlaps(window, key.Day).Compile())));
     }
+
+    // Vietnamese short day names in week order Monday..Sunday, paired with .NET's day numbers (Sunday is 0).
+    private static readonly (short Day, string Name)[] WeekOrder = [(1, "T2"), (2, "T3"), (3, "T4"), (4, "T5"), (5, "T6"), (6, "T7"), (0, "CN")];
+
+    /// <summary>
+    /// A restaurant's weekly opening hours in short form for a reply, e.g. "T2–T6 07:00–21:00; T7–CN 08:00–22:00": consecutive days with the
+    /// same hours are joined, a day with several shifts lists them all, and days with no hours are left out. No hours at all gives "chưa khai giờ mở cửa".
+    /// </summary>
+    public static string Describe(IEnumerable<RestaurantBusinessHour>? hours)
+    {
+        // STEP-01: Write each day's shifts as text, keeping only days that have hours.
+        var byDay = (hours ?? []).GroupBy(hour => hour.DayOfWeek).ToDictionary(day => day.Key,
+            day => string.Join(", ", day.OrderBy(hour => hour.OpenTime).Select(hour => $"{Clock(hour.OpenTime)}–{Clock(hour.CloseTime)}")));
+        if (byDay.Count == 0) return "chưa khai giờ mở cửa";
+        // STEP-02: Walk the week from Monday, joining a run of consecutive days with the same text.
+        var runs = new List<(string First, string Last, string Text)>();
+        foreach (var (day, name) in WeekOrder)
+        {
+            if (!byDay.TryGetValue(day, out var text)) { runs.Add((name, name, "")); continue; }
+            if (runs.Count > 0 && runs[^1].Text == text) runs[^1] = (runs[^1].First, name, text);
+            else runs.Add((name, name, text));
+        }
+        // STEP-03: Return the runs that have hours, each as its day range and hours.
+        return string.Join("; ", runs.Where(run => run.Text.Length > 0)
+            .Select(run => $"{(run.First == run.Last ? run.First : $"{run.First}–{run.Last}")} {run.Text}"));
+    }
+
+    /// <summary>A time as 24-hour HH:mm, the same in every culture.</summary>
+    private static string Clock(TimeOnly time) => time.ToString("HH:mm", System.Globalization.CultureInfo.InvariantCulture);
 }

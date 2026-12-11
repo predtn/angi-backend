@@ -77,8 +77,8 @@ public sealed class AgentConstraintGuardTests
     [Fact]
     public void Accept_EnrichmentAndTightening_Succeeds()
     {
-        // STEP-01: Create policy as AgentConstraintGuard and get current from AgentTestData.State.
-        var policy = new AgentConstraintGuard();
+        // STEP-01: Create policy as AgentConstraintGuard with the clock before the test start date, and get current from AgentTestData.State.
+        var policy = new AgentConstraintGuard(new FixedClock(new DateTimeOffset(2026, 11, 20, 0, 0, 0, TimeSpan.Zero)));
         var current = AgentTestData.State();
         // STEP-02: Assert policy.Accept() is the same instance as current and policy.Accept().BudgetAmount is 100000.
         policy.Accept(new AgentState(), current).Should().BeSameAs(current);
@@ -655,5 +655,35 @@ public sealed class AgentConstraintGuardTests
         accepted.TasteReset.Should().BeFalse();
         accepted.TasteRemove.Should().BeEmpty();
         accepted.TasteTargets.Select(target => target.Dimension).Should().Equal("sweet");
+    }
+
+    // TEST-38: A start date newly set before today (Vietnam time) is refused, while today, a later day and a past date already kept are accepted.
+    /// <summary>Ensures a trip never starts in the past, and a saved trip already under way keeps its start date.</summary>
+    [Theory]
+    [InlineData(null, "2026-12-10", true)]
+    [InlineData(null, "2026-12-11", false)]
+    [InlineData(null, "2026-12-12", false)]
+    [InlineData("2026-12-01", "2026-12-01", false)]
+    [InlineData("2026-12-01", "2026-11-30", true)]
+    public void Accept_PastStartDate_IsRefused(string? current, string proposed, bool refused)
+    {
+        // STEP-01: Fix the clock at 2026-12-10 18:00 UTC, which is 2026-12-11 01:00 in Vietnam, and prepare both states.
+        var guard = new AgentConstraintGuard(new FixedClock(new DateTimeOffset(2026, 12, 10, 18, 0, 0, TimeSpan.Zero)));
+        var state = AgentTestData.State() with { StartDate = current is null ? null : DateOnly.Parse(current, System.Globalization.CultureInfo.InvariantCulture) };
+        var start = DateOnly.Parse(proposed, System.Globalization.CultureInfo.InvariantCulture);
+
+        // STEP-02: Run Accept with the proposed start date.
+        var accept = () => guard.Accept(state, state with { StartDate = start });
+
+        // STEP-03: Assert a refusal names the start date, and an accepted state keeps the date.
+        if (refused) accept.Should().Throw<FluentValidation.ValidationException>().Which.Errors.Should().ContainSingle(error => error.PropertyName == nameof(AgentState.StartDate));
+        else accept().StartDate.Should().Be(start);
+    }
+
+    /// <summary>Stops time at a chosen instant.</summary>
+    private sealed class FixedClock(DateTimeOffset now) : TimeProvider
+    {
+        /// <summary>Returns the chosen instant.</summary>
+        public override DateTimeOffset GetUtcNow() => now;
     }
 }

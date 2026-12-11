@@ -9,9 +9,14 @@ public sealed record AgentTasteOverride(short DayNumber, string? MealSlot, Agent
 
 /// <summary>
 /// A taste the model read the message as dropping. No day drops the dimension everywhere (trip and every day or meal); a day drops it from that day's
-/// entries, and a meal from that meal's only.
+/// entries, and a meal from that meal's only. <paramref name="Reason"/> is the model's reading of why: "avoid" (the user cannot eat that taste or wants to
+/// keep away from it), which becomes level không (0) in the same scope, or "noLongerWanted" (they stop asking for it), which lets the profile decide again.
 /// </summary>
-public sealed record AgentTasteRemoval(string Dimension, short? DayNumber = null, string? MealSlot = null);
+public sealed record AgentTasteRemoval(string Dimension, short? DayNumber = null, string? MealSlot = null, string? Reason = null)
+{
+    public const string Avoid = "avoid";
+    public const string NoLongerWanted = "noLongerWanted";
+}
 
 /// <summary>Catalog selectors for a trip, day or meal; not additional taste dimensions.</summary>
 /// <param name="DishId">
@@ -41,12 +46,18 @@ public static class AgentScopedPlanning
         // STEP-01: Start from the current trip targets and overrides, or from none when the model read the message as starting over.
         var targets = proposed.TasteReset ? [] : current.TasteTargets.ToList();
         var overrides = proposed.TasteReset ? [] : current.TasteOverrides.Select(entry => (entry.DayNumber, entry.MealSlot, Targets: entry.Targets.ToList())).ToList();
-        // STEP-02: Drop each removed dimension: everywhere without a day, else from that day's entries or from the one meal named.
+        // STEP-02: Drop each removed dimension: everywhere without a day, else from that day's entries or from the one meal named. A taste to avoid then
+        // takes level không (0) in that same scope, so the profile cannot bring it back.
         foreach (var removal in proposed.TasteRemove ?? [])
         {
             if (removal.DayNumber is null) targets.RemoveAll(target => target.Dimension == removal.Dimension);
             foreach (var entry in overrides.Where(entry => removal.DayNumber is null || entry.DayNumber == removal.DayNumber && (removal.MealSlot is null || entry.MealSlot == removal.MealSlot)))
                 entry.Targets.RemoveAll(target => target.Dimension == removal.Dimension);
+            if (removal.Reason != AgentTasteRemoval.Avoid) continue;
+            if (removal.DayNumber is not { } day) { targets.Add(new(removal.Dimension, 0)); continue; }
+            var index = overrides.FindIndex(entry => entry.DayNumber == day && entry.MealSlot == removal.MealSlot);
+            if (index < 0) { overrides.Add((day, removal.MealSlot, [])); index = overrides.Count - 1; }
+            overrides[index].Targets.Add(new(removal.Dimension, 0));
         }
         // STEP-03: Put each sent trip target in place of the one of the same dimension.
         foreach (var target in proposed.TasteTargets)

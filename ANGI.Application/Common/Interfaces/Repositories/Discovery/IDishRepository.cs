@@ -36,4 +36,10 @@ public interface IDishRepository
     /// out since the list was ranked is left out). Order is not guaranteed.
     /// </summary>
     Task<IReadOnlyList<Dish>> GetCardDishesAsync(IReadOnlyCollection<int> dishIds, CancellationToken ct);
+
+    /// <summary>
+    /// Reads, without changing it, the active taste vector reco keeps for each dish (12 ontology dimensions, values 0 to 1), so the Agent can bring forward
+    /// the dishes of a light or medium level the user named. A dish without a ready vector is left out; empty when reco's table is missing or the backend's database role may not read it.
+    /// </summary>
+    Task<IReadOnlyDictionary<int, double[]>> GetTasteVectorsAsync(IReadOnlyCollection<int> dishIds, CancellationToken ct);
 }

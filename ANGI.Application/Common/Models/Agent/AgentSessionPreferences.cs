@@ -32,13 +32,9 @@ public static class AgentTasteOntology
     /// </summary>
     public const double UnstatedWeight = 0.1;
 
-    /// <summary>The level below which a stated taste is one the user wants less of (nhẹ 0.25, không 0).</summary>
-    public const double WantedLevel = 0.5;
-
     /// <summary>
     /// The ranking vector for the stated targets, one dimension at a time and never by adding vectors:
-    /// a taste the user wants (0.5 and up) takes its level, never below their profile; a taste they want less of becomes negative, so dishes strong in it
-    /// rank lower instead of merely earning nothing (không 0 → −1, nhẹ 0.25 → −0.5); a taste they did not mention keeps <see cref="UnstatedWeight"/> of its
+    /// each stated taste takes its value from <see cref="Level"/> (nhiều its level, không −1, nhẹ and vừa a small pull from the centre); a taste they did not mention keeps <see cref="UnstatedWeight"/> of its
     /// distance from <paramref name="neutral"/>, so the profile only orders dishes that already fit the stated tastes.
     /// </summary>
     /// <param name="neutral">The vector reco treats as no preference: zero for a plain cosine, the mean dish vector for a cosine centred on it. Null uses the
@@ -56,7 +52,7 @@ public static class AgentTasteOntology
             var index = Array.IndexOf(Dimensions, target.Dimension);
             if (index < 0) continue;
             stated.Add(index);
-            vector[index] = Level(target.Target, baseline[index]);
+            vector[index] = Level(target.Target, baseline[index], centre[index]);
         }
         // STEP-03: When a taste was stated, move every other dimension to UnstatedWeight of its distance from centre.
         if (stated.Count > 0)
@@ -66,6 +62,43 @@ public static class AgentTasteOntology
         return preferences with { EffectiveVector = vector.Any(x => x != 0) && (preferences.BaselineVector is not null || stated.Count > 0) ? vector : null };
     }
 
-    /// <summary>The value of one stated taste: a wanted level, never below the profile's; a level below <see cref="WantedLevel"/> as −(1 − 2·level).</summary>
-    public static double Level(double target, double profile) => target >= WantedLevel ? Math.Max(target, profile) : -(1 - 2 * target);
+    /// <summary>
+    /// How far a light or medium taste (nhẹ 0.25, vừa 0.5) moves from the centre towards its level. Reco compares directions around the centre, so a small
+    /// pull asks for dishes a little above the average dish in that taste instead of the strongest ones. Chosen on the Hà Nội catalog (1,038 dishes,
+    /// 8 dimensions, a flat and a rich profile): the top 10 held the asked level 89/160 times for nhẹ and 96/160 for vừa, against 67 and 29 before.
+    /// </summary>
+    public const double MiddleShare = 0.3;
+
+    /// <summary>
+    /// The value of one stated taste. nhiều and rất nhiều (0.75 and up) take their level, never below the profile's. không (0) is −1, so dishes with that
+    /// taste rank lower. nhẹ and vừa sit between: centre + <see cref="MiddleShare"/>·(level − centre), and <see cref="LevelFirst"/> then brings the dishes
+    /// of exactly that level forward.
+    /// </summary>
+    public static double Level(double target, double profile, double centre = 0) =>
+        target >= StrongLevel ? Math.Max(target, profile) : target <= 0 ? -1 : centre + MiddleShare * (target - centre);
+
+    /// <summary>The lowest level taken as it is (nhiều).</summary>
+    public const double StrongLevel = 0.75;
+
+    /// <summary>The stated tastes of a light or medium level (nhẹ, vừa), as dimension index and level; the ones <see cref="LevelFirst"/> aims at.</summary>
+    public static (int Index, double Level)[] MiddleTargets(IEnumerable<AgentTasteTarget> targets) =>
+        [.. targets.Where(target => target.Target > 0 && target.Target < StrongLevel)
+            .Select(target => (Index: Array.IndexOf(Dimensions, target.Dimension), Level: target.Target)).Where(target => target.Index >= 0)];
+
+    /// <summary>
+    /// Orders reco's ranking so the dishes whose own value equals each light or medium taste stated come first ("cay nhẹ" puts the dishes of spicy 0.25
+    /// first), reco's order kept within each group. Reco ranks by cosine, which can ask for more of a taste or less of it but cannot aim at a middle level.
+    /// A dish meeting more of the stated levels comes before one meeting fewer; a dish without a taste vector meets none. Strong levels and không keep
+    /// reco's order. On the Hà Nội catalog the top 10 then held the asked level 240/240 times for nhẹ and vừa (8 dimensions, 3 profiles), against 122 and 139.
+    /// </summary>
+    public static int[] LevelFirst(IReadOnlyList<int> ranked, IReadOnlyList<(int Index, double Level)> middle, IReadOnlyDictionary<int, double[]>? vectors)
+    {
+        // STEP-01: Keep reco's order when there is no level to meet or no vector to read.
+        if (middle.Count == 0 || vectors is null || vectors.Count == 0) return [.. ranked];
+        // STEP-02: Count the stated levels each dish meets exactly.
+        int Met(int dishId) => vectors.TryGetValue(dishId, out var vector)
+            ? middle.Count(target => target.Index < vector.Length && Math.Abs(vector[target.Index] - target.Level) < 1e-6) : 0;
+        // STEP-03: Order by that count; OrderByDescending is stable, so reco's order stands within each count.
+        return [.. ranked.OrderByDescending(Met)];
+    }
 }

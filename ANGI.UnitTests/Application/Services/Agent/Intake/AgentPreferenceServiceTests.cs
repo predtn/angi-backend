@@ -35,9 +35,9 @@ public sealed class AgentPreferenceServiceTests
         // STEP-06: Set profile[5] to 1 and set state to service.EnsureAsync().
         profile[5] = 1;
         state = await service.EnsureAsync(state with { TasteTargets = [new("spicy", .5)] }, 3, default);
-        // STEP-07: Assert state.Preferences.BaselineVector[5] is .25 and state.Preferences.EffectiveVector[5] is .5.
+        // STEP-07: Assert state.Preferences.BaselineVector[5] is .25 and state.Preferences.EffectiveVector[5] is .15 (medium: 0.3 of the way from centre 0).
         state.Preferences!.BaselineVector![5].Should().Be(.25);
-        state.Preferences.EffectiveVector![5].Should().Be(.5);
+        state.Preferences.EffectiveVector![5].Should().BeApproximately(.15, 1e-9);
         // STEP-08: Verify GetPreferencesAsync is called once.
         reco.Verify(x => x.GetPreferencesAsync(3, It.IsAny<CancellationToken>()), Times.Once);
     }
@@ -77,8 +77,8 @@ public sealed class AgentPreferenceServiceTests
         var proposed = current with { TasteTargets = [new("sweet", .5)], Preferences = new()
             { Initialized = true, BaselineVector = Enumerable.Repeat(1d, 12).ToArray() } };
         var accepted = new AgentConstraintGuard().Accept(current, proposed);
-        // STEP-02: Assert the stated taste is .5, the unstated baseline keeps a tenth and the trusted baseline is kept.
-        accepted.Preferences!.EffectiveVector![0].Should().Be(.5);
+        // STEP-02: Assert the stated medium taste is .15, the unstated baseline keeps a tenth and the trusted baseline is kept.
+        accepted.Preferences!.EffectiveVector![0].Should().BeApproximately(.15, 1e-9);
         accepted.Preferences.EffectiveVector[5].Should().BeApproximately(.025, 1e-9);
         accepted.Preferences.BaselineVector.Should().BeSameAs(baseline);
     }

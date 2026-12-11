@@ -8,7 +8,7 @@ namespace ANGI.Infrastructure.Services.Agent;
 
 /// <summary>Emits structured, correlation-aware Agent metrics without raw messages or secrets.</summary>
 /// <remarks>
-/// In Development with the trace on, it also gathers every event of the request, plus the content passed to
+/// With the trace on, it also gathers every event of the request, plus the content passed to
 /// <see cref="Trace"/>, and writes them as one block per turn when the request scope ends.
 /// </remarks>
 public sealed class AgentTelemetry(ILogger<AgentTelemetry> logger, AgentTraceWriter? trace = null) : IAgentTelemetry, IDisposable
@@ -26,7 +26,7 @@ public sealed class AgentTelemetry(ILogger<AgentTelemetry> logger, AgentTraceWri
         Collect(name, conversationId, turnId, attemptId, data);
     }
 
-    /// <summary>Adds content to the Development trace only; never written to the normal log.</summary>
+    /// <summary>Adds content to the turn trace only; never written to the normal log.</summary>
     public void Trace(string name, long conversationId, long? turnId, long? attemptId, object? data = null) =>
         Collect(name, conversationId, turnId, attemptId, data);
 

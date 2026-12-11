@@ -775,15 +775,19 @@ public sealed class AgentOrchestrator(IAgentLlmService llm, AgentToolExecutor to
         catch (FluentValidation.ValidationException error) when (context.CatalogProvinces is not null && AgentIntakePolicy.Eligible(context))
         {
             StateRejected(context, error, "intake_last_reply", lastReply);
-            return new(Raw(lastReply), turnState, null, null);
+            return new(Raw(lastReply), KeptAfterRejection(turnState, error), null, null);
         }
         // STEP-44: On any other FluentValidation.ValidationException, return the result of Misunderstood.
         catch (FluentValidation.ValidationException error)
         {
             StateRejected(context, error, "misunderstood", lastReply);
-            return Misunderstood(context, turnState, lastReply);
+            return Misunderstood(context, KeptAfterRejection(turnState, error), lastReply);
         }
     }
+
+    /// <summary>The state kept when the model's state is refused: the turn's start state, without a start date when the refused day was already past.</summary>
+    private static AgentState KeptAfterRejection(AgentState turnState, FluentValidation.ValidationException error) =>
+        error is AgentPastStartDateException ? turnState with { StartDate = null } : turnState;
 
     /// <summary>Records which state rule stopped the turn and how the turn ended; behaviour is unchanged.</summary>
     /// <remarks>Rule names and validator messages are fixed backend text, so they go to the normal log; the rejected values and the reply go to the Development trace only.</remarks>
@@ -935,8 +939,9 @@ public sealed class AgentOrchestrator(IAgentLlmService llm, AgentToolExecutor to
     public const string WebOnly = "web_only";
 
     /// <summary>The opening of a turn that searched the web because ANGI has no data in the place; the web block follows it.</summary>
-    public static string NoDataWebReply(string place) =>
-        $"ANGI hiện chưa có dữ liệu món ăn ở {AgentReplyBuilder.Safe(place)}, mình tìm tham khảo trên web cho bạn nè:";
+    public static string NoDataWebReply(string place) => place == AgentToolExecutor.CurrentPositionLabel
+        ? $"ANGI chưa có quán nào trong vòng {AgentDayClustering.HardLegKm:0} km quanh {place}, mình tìm tham khảo trên web cho bạn nè:"
+        : $"ANGI hiện chưa có dữ liệu món ăn ở {AgentReplyBuilder.Safe(place)}, mình tìm tham khảo trên web cho bạn nè:";
 
     /// <summary>The action of a turn that left an open save question unanswered; the use case keeps that question for the next turn.</summary>
     public const string SaveUnclear = "save_unclear";
@@ -1027,7 +1032,7 @@ public sealed class AgentOrchestrator(IAgentLlmService llm, AgentToolExecutor to
         telemetry.Record("dish_suggestion", context.ConversationId, context.TurnId, context.AttemptId, new { provider = true, suggestion.Personalized, fixedReply, suggestion.Mixed });
         // STEP-02: Return the new result. The user moved on, so an earlier question no longer waits; the plan being built stays in the state and the question in the history.
         // The shown dishes are remembered past this turn, so a later "thêm món đó vào bữa tối ngày 2" or "3 món này vào bữa sáng" knows which dishes are meant.
-        var offered = suggestion.Dishes.Where(dish => dish.DishId > 0).Select(dish => new AgentOfferedDish(dish.DishId, dish.Name, dish.RestaurantId, dish.Restaurant, dish.Basis)).ToArray();
+        var offered = suggestion.Dishes.Where(dish => dish.DishId > 0).Select(dish => new AgentOfferedDish(dish.DishId, dish.Name, dish.RestaurantId, dish.Restaurant, dish.Basis, dish.Hours)).ToArray();
         // Each list shown is kept with its conditions (at most five), so a later "dựa vào các món like nhiều nhất" can name that list.
         // The model's dishes ANGI does not hold are kept beside it, so "lập lịch theo đề xuất của bạn" can say which of them cannot be planned.
         var lists = turnState.OfferedLists ?? [];
