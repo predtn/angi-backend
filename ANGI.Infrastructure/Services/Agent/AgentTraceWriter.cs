@@ -10,8 +10,10 @@ namespace ANGI.Infrastructure.Services.Agent;
 
 /// <summary>Writes the per-turn Agent trace (user text, raw model output, tool results, final reply) to a local daily file.</summary>
 /// <remarks>
-/// Only on in Development and when "AgentTrace:Enabled" is true, so real users' chats are never written on a server.
-/// Files under the content root, kept for "AgentTrace:RetentionDays" days (default 7):
+/// On in any environment when "AgentTrace:Enabled" is true: appsettings.Development.json turns it on for local runs,
+/// the production image through its environment. On a server the files hold real users' chats, so they stay on the
+/// mounted log volume and are deleted after "AgentTrace:RetentionDays" days (default 7).
+/// "AgentTrace:Directory" is relative to the content root, or an absolute path:
 /// "logs/agent-trace-yyyyMMdd.log" is the short readable summary per turn (problems first, with where they were recorded);
 /// "logs/agent-detail-yyyyMMdd.log" holds the full JSON of the same turn under the same header.
 /// </remarks>
@@ -38,12 +40,12 @@ public sealed class AgentTraceWriter
 
     public AgentTraceWriter(IHostEnvironment environment, IConfiguration configuration)
     {
-        Enabled = environment.IsDevelopment() && configuration.GetValue("AgentTrace:Enabled", false);
+        Enabled = configuration.GetValue("AgentTrace:Enabled", false);
         _directory = Path.Combine(environment.ContentRootPath, configuration["AgentTrace:Directory"] ?? "logs");
         _retentionDays = Math.Clamp(configuration.GetValue("AgentTrace:RetentionDays", 7), 1, 365);
     }
 
-    /// <summary>False outside Development or when switched off; callers then skip collecting anything.</summary>
+    /// <summary>False when switched off; callers then skip collecting anything.</summary>
     public bool Enabled { get; }
 
     /// <summary>Turns one event payload into JSON, cutting very large tool results so one turn stays readable.</summary>

@@ -93,28 +93,55 @@ public sealed class AgentTelemetryTests
         finally { Directory.Delete(root, true); }
     }
 
-    // TEST-04: Outside Development nothing is written even when the setting is on.
-    /// <summary>Checks a server never stores chat content.</summary>
+    // TEST-04: In Production with the setting on, the turn is written to the configured absolute folder.
+    /// <summary>Checks the production image's trace lands in its log volume, not under the content root.</summary>
     [Fact]
-    public void Dispose_InProduction_WritesNothing()
+    public void Dispose_InProductionWhenEnabled_WritesToConfiguredFolder()
+    {
+        // STEP-01: Prepare root and the volume folder.
+        var root = Directory.CreateTempSubdirectory().FullName;
+        var volume = Path.Combine(root, "volume");
+        // STEP-02: Write one turn and read the files back.
+        try
+        {
+            using (var telemetry = new AgentTelemetry(new CapturingLogger(), Writer(root, "Production", directory: volume)))
+            {
+                telemetry.Trace("user_message", 7, 3, 4, new { content = "xin chào" });
+                telemetry.Record("completed", 7, 3, 4);
+            }
+            File.ReadAllText(Directory.GetFiles(volume, "agent-trace-*.log").Should().ContainSingle().Subject)
+                .Should().Contain("conversation=7 turn=3 completed").And.Contain("xin chào");
+            Directory.GetFiles(volume, "agent-detail-*.log").Should().ContainSingle();
+            Directory.Exists(Path.Combine(root, "logs")).Should().BeFalse();
+        }
+        // STEP-03: Clean up.
+        finally { Directory.Delete(root, true); }
+    }
+
+    // TEST-05: With the setting off nothing is written, whatever the environment.
+    /// <summary>Checks the default appsettings.json value keeps chats off disk.</summary>
+    [Fact]
+    public void Dispose_WhenDisabled_WritesNothing()
     {
         // STEP-01: Prepare root.
         var root = Directory.CreateTempSubdirectory().FullName;
-        // STEP-02: Assert try { using.
+        // STEP-02: Run one turn with the trace off.
         try
         {
-            using (var telemetry = new AgentTelemetry(new CapturingLogger(), Writer(root, "Production")))
+            var writer = Writer(root, "Development", enabled: false);
+            writer.Enabled.Should().BeFalse();
+            using (var telemetry = new AgentTelemetry(new CapturingLogger(), writer))
             {
                 telemetry.Trace("user_message", 7, 3, 4, new { content = "xin chào" });
                 telemetry.Record("completed", 7, 3, 4);
             }
             Directory.Exists(Path.Combine(root, "logs")).Should().BeFalse();
         }
-        // STEP-03: Prepare the input.
+        // STEP-03: Clean up.
         finally { Directory.Delete(root, true); }
     }
 
-    // TEST-05: A very large event keeps its small fields and cuts only the large ones, so the summary still shows the reply.
+    // TEST-06: A very large event keeps its small fields and cuts only the large ones, so the summary still shows the reply.
     /// <summary>Checks that a long final_reply keeps "reply" readable.</summary>
     [Fact]
     public void ToNode_LargeEvent_KeepsSmallFields()
@@ -127,7 +154,7 @@ public sealed class AgentTelemetryTests
         node["state"]!.GetValue<string>().Should().StartWith("[cắt bớt");
     }
 
-    // TEST-06: Files older than the retention window are deleted; recent ones and other files stay.
+    // TEST-07: Files older than the retention window are deleted; recent ones and other files stay.
     /// <summary>Checks the 7-day cleanup.</summary>
     [Fact]
     public void Purge_RemovesOnlyFilesOlderThanRetention()
@@ -147,10 +174,14 @@ public sealed class AgentTelemetryTests
         finally { Directory.Delete(root, true); }
     }
 
-    /// <summary>A trace writer under the given folder and environment.</summary>
-    private static AgentTraceWriter Writer(string root, string environment) =>
+    /// <summary>A trace writer under the given folder and environment; directory null keeps the default "logs".</summary>
+    private static AgentTraceWriter Writer(string root, string environment, bool enabled = true, string? directory = null) =>
         new(new FakeEnvironment(environment, root), new Microsoft.Extensions.Configuration.ConfigurationBuilder()
-            .AddInMemoryCollection(new Dictionary<string, string?> { ["AgentTrace:Enabled"] = "true" }).Build());
+            .AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["AgentTrace:Enabled"] = enabled ? "true" : "false",
+                ["AgentTrace:Directory"] = directory
+            }).Build());
 
     private sealed class FakeEnvironment(string name, string root) : Microsoft.Extensions.Hosting.IHostEnvironment
     {

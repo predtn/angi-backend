@@ -62,12 +62,15 @@ services:
     image: angi-backend:local
     restart: unless-stopped
     env_file: backend.env
+    volumes:
+      - angi_backend_logs:/app/logs
     depends_on:
       angi-postgres:
         condition: service_healthy
 
 volumes:
   angi_pgdata:
+  angi_backend_logs:
 ```
 
 `compose.yaml` also defines `angi-frontend` (frontend repo docs).
@@ -162,6 +165,24 @@ The image has no `wget` or `curl`, so internal checks run from the frontend cont
 docker compose exec angi-frontend wget -qO- http://angi-backend:8080/health   # {"success":true,…"status":"Healthy"}
 docker compose logs --since 10m angi-backend | grep -E '"LogLevel":"(Warning|Error|Critical)"' | cut -c1-300
 ```
+
+### Agent trace
+
+The image writes one block per Agent turn to `/app/logs` (volume `angi_backend_logs`), the same files as a local Development run:
+
+- `agent-trace-yyyyMMdd.log`: readable summary (user message, reply, problems first, timeline, LLM calls and tokens);
+- `agent-detail-yyyyMMdd.log`: the full JSON of the same turn under the same header.
+
+The files hold real users' chats: only the server operator reads them, and they are deleted after `AgentTrace__RetentionDays` days (7). Times and file dates are UTC (the container has no time zone). Set `AgentTrace__Enabled=false` in `backend.env` to stop writing.
+
+```bash
+docker compose exec angi-backend ls /app/logs
+docker compose exec angi-backend tail -n 60 /app/logs/agent-trace-$(date -u +%Y%m%d).log
+docker compose exec angi-backend grep -n "VẤN ĐỀ: [^k]" /app/logs/agent-trace-$(date -u +%Y%m%d).log   # turns with a problem
+docker compose cp angi-backend:/app/logs ./agent-logs                                                   # copy out to read locally
+```
+
+Without the volume the container still writes the files, but they are lost when it is recreated.
 
 `/health` (OPS-03) returns 200 when PostgreSQL answers, 503 `SERVICE_UNAVAILABLE` otherwise; it is not rate limited and needs no token. Expected warnings: `Failed to determine the https port` (TLS ends at Cloudflare) and `DataProtection-Keys … not persisted` (the keys live in the container; login uses its own JWT, so this does not affect sessions).
 
