@@ -84,7 +84,7 @@ public sealed class MealHoursTests
         MealHours.IsOpen(EveryDay(6, 23), meal, [0, 3, 6]).Should().BeTrue();
     }
 
-    // TEST-05b: A moment falls in one meal, or none between meals; "open now" is the same rule on a one-minute window.
+    // TEST-06: A moment falls in one meal, or none between meals; "open now" is the same rule on a one-minute window.
     /// <summary>Ensures 23:05 and 01:30 are late night, 10:15 is between meals, and a 06:00-10:00 restaurant is open at 09:59 but not at 10:00.</summary>
     [Fact]
     public void MealAtAndAt_Moment_FollowMealWindows()
@@ -106,7 +106,7 @@ public sealed class MealHoursTests
         night.Any(MealHours.Overlaps(MealHours.At(new(23, 59)), 1).Compile()).Should().BeTrue();
     }
 
-    // TEST-05c: "Open now" needs the restaurant open this minute and for 30 more, also across midnight.
+    // TEST-07: "Open now" needs the restaurant open this minute and for 30 more, also across midnight.
     /// <summary>Ensures a restaurant closing within 30 minutes or not open yet is left out, and exactly 30 minutes left is enough.</summary>
     [Theory]
     [InlineData(1, 9, 11, 1, 10, 29, true)]
@@ -127,7 +127,7 @@ public sealed class MealHoursTests
             .Should().Be(expected);
     }
 
-    // TEST-06: Trip days map to weekdays only once the start date is known.
+    // TEST-08: Trip days map to weekdays only once the start date is known.
     /// <summary>Ensures day 1 is the start date's weekday and no date gives no weekday.</summary>
     [Fact]
     public void Weekdays_StartDate_MapsTripDays()
@@ -135,5 +135,24 @@ public sealed class MealHoursTests
         // 2026-11-16 is a Monday.
         MealHours.Weekdays(new DateOnly(2026, 11, 16), [1, 2, 7]).Should().Equal(0, 1, 2);
         MealHours.Weekdays(null, [1, 2]).Should().BeEmpty();
+    }
+
+    // TEST-09: Weekly hours read as short Vietnamese day ranges: same hours on consecutive days join, split shifts list both, missing days and no hours are said plainly.
+    /// <summary>Ensures Describe gives the model hours it can repeat as written.</summary>
+    [Fact]
+    public void Describe_WeeklyHours_JoinsSameDays()
+    {
+        // STEP-01: Prepare weekdays 07-21 with weekend 08-22, a lunch and dinner split on Monday only, and a restaurant closed on Sunday.
+        RestaurantBusinessHour[] weekdaysAndWeekend = [.. Enumerable.Range(1, 5).Select(day => Hour((short)day, 7, 21)), Hour(6, 8, 22), Hour(0, 8, 22)];
+        RestaurantBusinessHour[] split = [Hour(1, 17, 21), Hour(1, 10, 14)];
+        var noSunday = EveryDay(6, 22).Where(hour => hour.DayOfWeek != 0).ToArray();
+
+        // STEP-02: Assert each description, the same every day, and the note for no hours.
+        MealHours.Describe(weekdaysAndWeekend).Should().Be("T2–T6 07:00–21:00; T7–CN 08:00–22:00");
+        MealHours.Describe(split).Should().Be("T2 10:00–14:00, 17:00–21:00");
+        MealHours.Describe(noSunday).Should().Be("T2–T7 06:00–22:00");
+        MealHours.Describe(EveryDay(6, 22)).Should().Be("T2–CN 06:00–22:00");
+        MealHours.Describe([]).Should().Be("chưa khai giờ mở cửa");
+        MealHours.Describe(null).Should().Be("chưa khai giờ mở cửa");
     }
 }

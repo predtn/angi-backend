@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Text;
 using System.Text.RegularExpressions;
 using ANGI.Application.Common.Models.Agent;
+using ANGI.Application.Common.Models.Discovery;
 using ANGI.Domain.Entities;
 using ANGI.Domain.Enums;
 
@@ -61,7 +62,7 @@ public static class AgentDishSuggestionPolicy
     public static AgentDishSuggestion Suggestion(IReadOnlyList<Dish> dishes, bool aroundPin, bool personalized, bool hasPlan = false, string? area = null, string? areaNotFound = null, bool mealAsked = false,
         Func<Dish, double>? distanceKm = null) => new(
         dishes.Select(dish => new AgentSuggestedDish(AgentReplyBuilder.Safe(dish.Name), AgentReplyBuilder.Safe(dish.Restaurant.Name), dish.Price,
-            Address(dish, area, distanceKm), mealAsked ? null : Meals(dish), dish.Id, dish.RestaurantId)).ToArray(),
+            Address(dish, area, distanceKm), mealAsked ? null : Meals(dish), dish.Id, dish.RestaurantId, Hours: MealHours.Describe(dish.Restaurant.BusinessHours))).ToArray(),
         personalized, aroundPin, Reply(dishes, aroundPin, personalized, hasPlan, area, areaNotFound, mealAsked, distanceKm), hasPlan, area, areaNotFound);
 
     /// <summary>
@@ -190,6 +191,7 @@ public static class AgentDishSuggestionPolicy
 
     private static string Line(AgentSuggestedDish dish, int index) =>
         $"- {{name{index + 1}}}{(dish.Meals is not null ? $" (hợp {{meals{index + 1}}})" : "")} ở {{restaurant{index + 1}}}, khoảng {{price{index + 1}}}";
+
 
     /// <summary>The label of each basis group, as the chat shows it; the backend writes them so the model can never mislabel a dish.</summary>
     public const string PersonalizedLabel = "🎯 Hợp khẩu vị của bạn:";

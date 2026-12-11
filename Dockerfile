@@ -32,8 +32,13 @@ FROM mcr.microsoft.com/dotnet/aspnet:10.0 AS runtime
 WORKDIR /app
 ENV ASPNETCORE_ENVIRONMENT=Production \
     ASPNETCORE_HTTP_PORTS=8080 \
-    DOTNET_NOLOGO=true
+    DOTNET_NOLOGO=true \
+    AgentTrace__Enabled=true \
+    AgentTrace__Directory=/app/logs \
+    AgentTrace__RetentionDays=7
 COPY --from=build /app/publish .
+# Agent turn trace (holds real chats); mount a volume here so the files outlive the container.
+RUN mkdir -p /app/logs && chown $APP_UID /app/logs
 # The aspnet image's non-root user.
 USER $APP_UID
 EXPOSE 8080

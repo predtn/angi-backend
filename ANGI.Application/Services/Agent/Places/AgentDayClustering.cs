@@ -211,26 +211,40 @@ public static class AgentDayClustering
     /// Keeps a meal of a day with its own place near that place: the dishes within <see cref="DefaultLegKm"/> by road, in rank order; with none that close,
     /// only the nearest ones, within <see cref="PlaceBandKm"/> of the nearest dish and never past <see cref="HardLegKm"/> (<paramref name="widened"/>), so a
     /// better-ranked dish across the city does not beat a nearer one. A dish not yet in the trip is looked for first at each distance. With nothing within
-    /// <see cref="HardLegKm"/> the list stays as it was. <paramref name="nearestKm"/> is the nearest dish's road distance.
+    /// <see cref="HardLegKm"/> the list stays as it was. <paramref name="nearestKm"/> is the nearest dish's road distance. A reach holding fewer different
+    /// dish names than <paramref name="enoughNames"/> (the meals of a day) goes on to the nearest dishes that make up that many, still within
+    /// <see cref="HardLegKm"/>, so a place with one cheap dish nearby does not serve that dish at every meal.
     /// </summary>
     public static Option[] AroundPlace(IReadOnlyList<Option> options, (double Latitude, double Longitude) place, out bool widened, out double? nearestKm,
-        ISet<string>? usedNames = null)
+        ISet<string>? usedNames = null, int enoughNames = MealsPerDay)
     {
         double From(Option option) => RoadKm(place.Latitude, place.Longitude, option.Latitude, option.Longitude);
         bool Fresh(Option option) => usedNames is null || !usedNames.Contains(option.Name);
         nearestKm = options.Count == 0 ? null : Math.Round(options.Min(From), 1);
         widened = false;
-        var near = options.Where(option => From(option) <= DefaultLegKm).ToArray();
-        if (near.Any(Fresh)) return near;
         var wider = options.Where(option => From(option) <= HardLegKm).ToArray();
+        if (wider.Length == 0) return [.. options];
+        var near = wider.Where(option => From(option) <= DefaultLegKm).ToArray();
         var fresh = wider.Where(Fresh).ToArray();
-        if (fresh.Length == 0 && near.Length > 0) return near;
         var basis = fresh.Length > 0 ? fresh : wider;
-        if (basis.Length == 0) return [.. options];
-        var reach = basis.Min(From) + PlaceBandKm;
-        widened = true;
+        double reach = DefaultLegKm;
+        if (!near.Any(Fresh) && (fresh.Length > 0 || near.Length == 0))
+        {
+            reach = basis.Min(From) + PlaceBandKm;
+            widened = true;
+        }
+        // The road distance at which each different name is first met, nearest first.
+        var names = basis.GroupBy(option => option.Name).Select(group => group.Min(From)).Order().ToArray();
+        if (names.Count(km => km <= reach) < enoughNames && names[Math.Min(enoughNames, names.Length) - 1] is var further && further > reach)
+        {
+            reach = further;
+            widened = true;
+        }
         return [.. wider.Where(option => From(option) <= reach)];
     }
+
+    /// <summary>The main meals of a day; a place's reach holds at least this many different dish names when it can (<see cref="AroundPlace"/>).</summary>
+    public const int MealsPerDay = 3;
 
     /// <summary>Estimated road distance between two points: the straight line times <see cref="RoadFactor"/>.</summary>
     public static double RoadKm(double lat1, double lng1, double lat2, double lng2) => Km(lat1, lng1, lat2, lng2) * RoadFactor;

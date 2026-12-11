@@ -62,12 +62,15 @@ services:
     image: angi-backend:local
     restart: unless-stopped
     env_file: backend.env
+    volumes:
+      - angi_backend_logs:/app/logs
     depends_on:
       angi-postgres:
         condition: service_healthy
 
 volumes:
   angi_pgdata:
+  angi_backend_logs:
 ```
 
 `compose.yaml` also defines `angi-frontend` (frontend repo docs).
@@ -75,6 +78,8 @@ volumes:
 ## Database, once
 
 On the first start with an empty volume, Postgres runs [docker/postgres/init/01-roles-schemas.sh](../docker/postgres/init/01-roles-schemas.sh): it creates the roles `angi_backend` (owns schema `core`) and `angi_reco` (owns schema `recommendation`) and the extensions `citext`, `vector` and `pg_trgm` (the `angi_backend` role cannot create extensions; the trigram indexes of DISH-01 search need `pg_trgm`). The script runs only while the volume is empty; the passwords in `.env` are used only then. Changing one later means `ALTER ROLE` in Postgres and updating `.env` and `backend.env` (or `reco.env`).
+
+After reco's migrations have created `recommendation.dish_vectors`, run [docker/postgres/grant-backend-read-dish-vectors.sql](../docker/postgres/grant-backend-read-dish-vectors.sql) once as a superuser. It lets `angi_backend` read that one table, nothing else of reco's schema. The Agent uses it to put first the dishes of a light or medium taste the user named ("cay nhẹ"). Without it those levels keep reco's order.
 
 A fresh database has no tag catalogue: the data step of migration `AddMealRoleCookingMethodIngredientTagTypes` runs only when the old tag `local_sf_main` exists. Load the catalogue before owners add dishes.
 
@@ -162,6 +167,24 @@ The image has no `wget` or `curl`, so internal checks run from the frontend cont
 docker compose exec angi-frontend wget -qO- http://angi-backend:8080/health   # {"success":true,…"status":"Healthy"}
 docker compose logs --since 10m angi-backend | grep -E '"LogLevel":"(Warning|Error|Critical)"' | cut -c1-300
 ```
+
+### Agent trace
+
+The image writes one block per Agent turn to `/app/logs` (volume `angi_backend_logs`), the same files as a local Development run:
+
+- `agent-trace-yyyyMMdd.log`: readable summary (user message, reply, problems first, timeline, LLM calls and tokens);
+- `agent-detail-yyyyMMdd.log`: the full JSON of the same turn under the same header.
+
+The files hold real users' chats: only the server operator reads them, and they are deleted after `AgentTrace__RetentionDays` days (7). Times and file dates are UTC (the container has no time zone). Set `AgentTrace__Enabled=false` in `backend.env` to stop writing.
+
+```bash
+docker compose exec angi-backend ls /app/logs
+docker compose exec angi-backend tail -n 60 /app/logs/agent-trace-$(date -u +%Y%m%d).log
+docker compose exec angi-backend grep -n "VẤN ĐỀ: [^k]" /app/logs/agent-trace-$(date -u +%Y%m%d).log   # turns with a problem
+docker compose cp angi-backend:/app/logs ./agent-logs                                                   # copy out to read locally
+```
+
+Without the volume the container still writes the files, but they are lost when it is recreated.
 
 `/health` (OPS-03) returns 200 when PostgreSQL answers, 503 `SERVICE_UNAVAILABLE` otherwise; it is not rate limited and needs no token. Expected warnings: `Failed to determine the https port` (TLS ends at Cloudflare) and `DataProtection-Keys … not persisted` (the keys live in the container; login uses its own JWT, so this does not affect sessions).
 

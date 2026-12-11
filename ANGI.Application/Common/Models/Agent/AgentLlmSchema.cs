@@ -33,7 +33,8 @@ public static class AgentLlmSchema
         ["tasteRemove"] = ArrayOf(Obj(new()
         {
             ["dimension"] = Choice(AgentTasteOntology.Dimensions), ["dayNumber"] = Nullable(Scalar("integer")),
-            ["mealSlot"] = Nullable(Choice("breakfast", "lunch", "dinner", "snack", "late_night"))
+            ["mealSlot"] = Nullable(Choice("breakfast", "lunch", "dinner", "snack", "late_night")),
+            ["reason"] = Choice(AgentTasteRemoval.Avoid, AgentTasteRemoval.NoLongerWanted)
         })),
         ["mealRequests"] = ArrayOf(Obj(new()
         {
@@ -92,7 +93,8 @@ public static class AgentLlmSchema
             ["maxPricePerMeal"] = Nullable(Scalar("number")), ["radiusKm"] = Nullable(Scalar("number")), ["topK"] = Scalar("integer"),
             ["alternative"] = Scalar("boolean"), ["maxLegKm"] = Nullable(Scalar("number")), ["fromOffered"] = Scalar("boolean"), ["offeredQuote"] = Nullable(Scalar("string")),
             ["priceTier"] = Nullable(Choice("high", "low", "none")), ["offeredListIds"] = Nullable(ArrayOf(Scalar("integer"))), ["offeredMeals"] = Nullable(ArrayOf(Scope)),
-            ["wish"] = Nullable(Scalar("string")), ["sortBy"] = Nullable(Choice("likes")), ["newPlan"] = Scalar("boolean")
+            ["wish"] = Nullable(Scalar("string")), ["sortBy"] = Nullable(Choice("likes")), ["newPlan"] = Scalar("boolean"),
+            ["mealsQuote"] = Nullable(Scalar("string"))
         }),
         ["estimate_day_route"] = Obj(new()
         {
@@ -123,7 +125,8 @@ public static class AgentLlmSchema
                 ["dayNumber"] = Nullable(Scalar("integer")), ["mealSlot"] = Nullable(Choice("breakfast", "lunch", "dinner", "snack", "late_night")),
                 ["dishId"] = Nullable(Scalar("integer")), ["dishName"] = Nullable(Scalar("string")), ["kindTagIds"] = ArrayOf(Scalar("integer")),
                 ["wish"] = Nullable(Scalar("string")), ["whole"] = Scalar("boolean"),
-                ["toDayNumber"] = Nullable(Scalar("integer")), ["toMealSlot"] = Nullable(Choice("breakfast", "lunch", "dinner", "snack", "late_night"))
+                ["toDayNumber"] = Nullable(Scalar("integer")), ["toMealSlot"] = Nullable(Choice("breakfast", "lunch", "dinner", "snack", "late_night")),
+                ["placeQuote"] = Nullable(Scalar("string"))
             }))
         }),
         ["locate_places"] = Obj(new()

@@ -261,6 +261,42 @@ public sealed class DishRepository : IDishRepository
     }
 
     /// <inheritdoc />
+    public async Task<IReadOnlyDictionary<int, double[]>> GetTasteVectorsAsync(IReadOnlyCollection<int> dishIds, CancellationToken ct)
+    {
+        // STEP-01: Return no vector for no dish.
+        if (dishIds.Count == 0) return new Dictionary<int, double[]>();
+        var ids = dishIds.Distinct().ToArray();
+        try
+        {
+            // STEP-02: Read the active, ready vectors of those dishes.
+            // Reco owns recommendation.dish_vectors; this only reads its active, ready rows. The pgvector value is read as text ("[0.5,0.25,...]").
+            var rows = await _context.Database.SqlQuery<TasteVectorRow>($"""
+                SELECT dish_id, vec::text AS vector
+                FROM recommendation.dish_vectors
+                WHERE is_active AND status = 'ready' AND dish_id = ANY({ids})
+                """).ToListAsync(ct);
+            // STEP-03: Keep each vector of twelve finite values, keyed by dish.
+            var result = new Dictionary<int, double[]>();
+            foreach (var row in rows)
+            {
+                var values = row.Vector.Trim('[', ']').Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                    .Select(value => double.TryParse(value, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var number) ? number : double.NaN)
+                    .ToArray();
+                if (values.Length == 12 && values.All(double.IsFinite)) result[row.DishId] = values;
+            }
+            return result;
+        }
+        catch (Npgsql.PostgresException error) when (error.SqlState is Npgsql.PostgresErrorCodes.UndefinedTable or Npgsql.PostgresErrorCodes.InsufficientPrivilege)
+        {
+            // STEP-04: Return no vector when reco's table is missing or not granted.
+            // A database without reco's schema, or a backend role not granted to read it: the ranking keeps reco's order, and the Agent trace shows no vector read.
+            return new Dictionary<int, double[]>();
+        }
+    }
+
+    private sealed record TasteVectorRow(int DishId, string Vector);
+
+    /// <inheritdoc />
     public async Task<IReadOnlyList<Dish>> GetCardDishesAsync(IReadOnlyCollection<int> dishIds, CancellationToken ct)
     {
         var ids = dishIds.ToArray();

@@ -53,7 +53,7 @@ public sealed class AgentDishSuggestionPolicyTests
         var suggestion = AgentDishSuggestionPolicy.Suggestion([dish, bare], aroundPin: true, personalized: true);
 
         // STEP-03: Assert the dishes, flags and fixed replies.
-        suggestion.Dishes.Should().Equal(new AgentSuggestedDish("Bún Chả", "Quán A", 45000, "1 Hàng Mành"), new AgentSuggestedDish("Phở Gà", "Quán B", 50000, null));
+        suggestion.Dishes.Should().Equal(new AgentSuggestedDish("Bún Chả", "Quán A", 45000, "1 Hàng Mành", Hours: "chưa khai giờ mở cửa"), new AgentSuggestedDish("Phở Gà", "Quán B", 50000, null, Hours: "chưa khai giờ mở cửa"));
         suggestion.Personalized.Should().BeTrue();
         suggestion.AroundPin.Should().BeTrue();
         suggestion.FixedReply.Should().Be(AgentDishSuggestionPolicy.Reply([dish, bare], aroundPin: true, personalized: true));
