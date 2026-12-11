@@ -79,6 +79,8 @@ volumes:
 
 On the first start with an empty volume, Postgres runs [docker/postgres/init/01-roles-schemas.sh](../docker/postgres/init/01-roles-schemas.sh): it creates the roles `angi_backend` (owns schema `core`) and `angi_reco` (owns schema `recommendation`) and the extensions `citext`, `vector` and `pg_trgm` (the `angi_backend` role cannot create extensions; the trigram indexes of DISH-01 search need `pg_trgm`). The script runs only while the volume is empty; the passwords in `.env` are used only then. Changing one later means `ALTER ROLE` in Postgres and updating `.env` and `backend.env` (or `reco.env`).
 
+After reco's migrations have created `recommendation.dish_vectors`, run [docker/postgres/grant-backend-read-dish-vectors.sql](../docker/postgres/grant-backend-read-dish-vectors.sql) once as a superuser. It lets `angi_backend` read that one table, nothing else of reco's schema. The Agent uses it to put first the dishes of a light or medium taste the user named ("cay nhẹ"). Without it those levels keep reco's order.
+
 A fresh database has no tag catalogue: the data step of migration `AddMealRoleCookingMethodIngredientTagTypes` runs only when the old tag `local_sf_main` exists. Load the catalogue before owners add dishes.
 
 ## Environment variables (`backend.env`)
