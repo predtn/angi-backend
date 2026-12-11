@@ -268,4 +268,25 @@ public sealed class AgentDayClusteringTests
     [InlineData("gà", "Gạo lứt", false)]
     public void FitsName_MatchesFamilyMembers(string requested, string dish, bool fits) =>
         AgentScopedPlanning.FitsName(requested, dish).Should().Be(fits);
+
+    // TEST-13: A place whose near reach holds one dish name goes on to the nearest dishes that make up a day's meals of different names, never past the hard leg.
+    /// <summary>Three dishes of one name sit at the place; two other names lie 6–8 km by road and one 12 km away.</summary>
+    [Fact]
+    public void AroundPlace_OneNameNearby_ReachesForADayOfNames()
+    {
+        // STEP-01: Prepare the dishes, north of the place.
+        (double Lat, double Lng) North(double degrees) => (HoanKiem.Lat + degrees, HoanKiem.Lng);
+        Option[] options = [At(1, "Bún thịt nướng", HoanKiem), At(2, "Bún thịt nướng", HoanKiem), At(3, "Bún thịt nướng", North(0.01)),
+            At(4, "Phở bò", North(0.04)), At(5, "Bánh cuốn", North(0.05)), At(6, "Chả cá", North(0.08))];
+
+        // STEP-02: Take the reach for a day of three meals, then for one meal.
+        var day = AgentDayClustering.AroundPlace(options, HoanKiem, out var widened, out _);
+        var one = AgentDayClustering.AroundPlace(options, HoanKiem, out var oneWidened, out _, enoughNames: 1);
+
+        // STEP-03: Assert the day reach holds three names within 10 km, and one meal stays within 5 km.
+        day.Select(option => option.DishId).Should().Equal(1, 2, 3, 4, 5);
+        widened.Should().BeTrue();
+        one.Select(option => option.DishId).Should().Equal(1, 2, 3);
+        oneWidened.Should().BeFalse();
+    }
 }

@@ -32,11 +32,11 @@ public sealed class AgentScopedPlanningTests
         var baseline = Enumerable.Repeat(.25d, 12).ToArray();
         var state = AgentTestData.State() with { Preferences = new() { Initialized = true, BaselineVector = baseline },
             TasteTargets = [new("sweet", .5)], TasteOverrides = [new(1, null, [new("spicy", 1)]), new(1, "dinner", [new("spicy", 0)])] };
-        // STEP-02: Assert spicy is 1 at day-1 lunch, -1 at day-1 dinner, a tenth of the profile on day 2, sweet is .5 and the profile is unchanged.
+        // STEP-02: Assert spicy is 1 at day-1 lunch, -1 at day-1 dinner, a tenth of the profile on day 2, a medium sweet is .15 (0.3 of the way from centre 0) and the profile is unchanged.
         AgentScopedPlanning.Vector(state, 1, "lunch")![5].Should().Be(1);
         AgentScopedPlanning.Vector(state, 1, "dinner")![5].Should().Be(-1);
         AgentScopedPlanning.Vector(state, 2, "lunch")![5].Should().BeApproximately(.025, 1e-9);
-        AgentScopedPlanning.Vector(state, 2, "lunch")![0].Should().Be(.5);
+        AgentScopedPlanning.Vector(state, 2, "lunch")![0].Should().BeApproximately(.15, 1e-9);
         baseline.Should().OnlyContain(x => x == .25);
     }
 
@@ -616,7 +616,27 @@ public sealed class AgentScopedPlanningTests
         merged.TasteOverrides.Should().HaveCount(scopesLeft);
     }
 
-    // TEST-27: A reset drops every earlier trip and scoped taste and keeps only what this message sends.
+    // TEST-27: A taste removed to avoid it becomes level không in the same scope, so the profile cannot bring it back; one no longer wanted is only dropped.
+    /// <summary>Ensures reason avoid leaves spicy 0 for the trip or the named meal, and reason noLongerWanted leaves no spicy target.</summary>
+    [Theory]
+    [InlineData(null, null, AgentTasteRemoval.Avoid, 1, 0)]
+    [InlineData((short)1, "dinner", AgentTasteRemoval.Avoid, 0, 1)]
+    [InlineData(null, null, AgentTasteRemoval.NoLongerWanted, 0, 0)]
+    public void MergeTastes_RemoveWithReason(short? day, string? meal, string reason, int tripZero, int mealZero)
+    {
+        // STEP-01: Prepare current with trip spicy 0.75, and proposed removing spicy for the given reason and scope.
+        var current = new AgentState { TasteTargets = [new("spicy", .75)] };
+        var proposed = new AgentState { TasteRemove = [new("spicy", day, meal, reason)] };
+
+        // STEP-02: Merge the removal.
+        var merged = AgentScopedPlanning.MergeTastes(proposed, current);
+
+        // STEP-03: Assert where spicy 0 stands.
+        merged.TasteTargets.Count(target => target is { Dimension: "spicy", Target: 0 }).Should().Be(tripZero);
+        merged.TasteOverrides.Count(entry => entry.DayNumber == 1 && entry.MealSlot == "dinner" && entry.Targets.Any(target => target is { Dimension: "spicy", Target: 0 })).Should().Be(mealZero);
+    }
+
+    // TEST-28: A reset drops every earlier trip and scoped taste and keeps only what this message sends.
     /// <summary>Ensures an explicit change of taste for the whole trip replaces the old list instead of adding to it.</summary>
     [Fact]
     public void MergeTastes_ResetKeepsOnlySent()
@@ -633,7 +653,7 @@ public sealed class AgentScopedPlanningTests
         merged.TasteOverrides.Should().BeEmpty();
     }
 
-    // TEST-28: A scoped taste is put into its existing scope in place of the same dimension, and a new scope is added when there is none.
+    // TEST-29: A scoped taste is put into its existing scope in place of the same dimension, and a new scope is added when there is none.
     /// <summary>Ensures day and meal tastes merge per scope without touching other scopes.</summary>
     [Fact]
     public void MergeTastes_OverrideUpsertAndNewScope()
@@ -650,7 +670,7 @@ public sealed class AgentScopedPlanningTests
         merged.TasteOverrides.Single(entry => entry.DayNumber == 2).Should().Match<AgentTasteOverride>(entry => entry.MealSlot == "lunch" && entry.Targets.Single().Dimension == "sweet");
     }
 
-    // TEST-29: Without day 2 a 3-day trip has 2 days: day 2's place, taste, request and skipped meal go, day 3's move to day 2, day 1 and trip-wide ones stay.
+    // TEST-30: Without day 2 a 3-day trip has 2 days: day 2's place, taste, request and skipped meal go, day 3's move to day 2, day 1 and trip-wide ones stay.
     /// <summary>Ensures removing a day keeps every later day's own conditions with its dishes.</summary>
     [Fact]
     public void WithoutDay_DropsTheDayAndShiftsLaterOnes()

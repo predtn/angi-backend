@@ -43,6 +43,10 @@ public sealed class AgentContextBuilder(IAgentRepository repository, IRoadmapRep
             if (request.ConfirmedState is null && state.SourceRoadmapUpdatedAt != roadmap.UpdatedAt) state = RefreshRoadmapMetadata(state, roadmap);
             source = AgentJson.FromRoadmap(roadmap, state);
         }
+        // The browser sends the user's position only with the message that asked about "quanh đây"; it answers that message. Kept in state, it would
+        // become every later plan's start point and 10 km circle. It stays only for a plan that was itself made around that position.
+        if (request.ConfirmedState is null && state.OriginMode == "gps" && source?.State.OriginMode != "gps")
+            state = state with { OriginMode = "none", OriginLatitude = null, OriginLongitude = null, OriginLabel = null, RadiusKm = null };
         // STEP-03: Load history through repository.GetCompletedHistoryAsync.
         var history = await repository.GetCompletedHistoryAsync(conversation.Id, limits.MaxHistoryMessages, ct);
         // STEP-04: When preferences exists and proposal.Status is not AgentProposalStatus.Ready, set state.

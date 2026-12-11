@@ -42,7 +42,7 @@ public sealed record AgentState
     /// it is a one-call signal, cleared before the state is kept.
     /// </summary>
     public bool TasteReset { get; init; }
-    /// <summary>The tastes the model read this message as dropping ("thôi không cần cay nữa"); a one-call signal, cleared before the state is kept.</summary>
+    /// <summary>The tastes the model read this message as dropping, each with its reason (avoid or noLongerWanted); a one-call signal, cleared before the state is kept.</summary>
     public AgentTasteRemoval[] TasteRemove { get; init; } = [];
     /// <summary>Catalog-backed selectors, separate from ontology tastes.</summary>
     public AgentMealRequest[] MealRequests { get; init; } = [];
@@ -437,8 +437,9 @@ public sealed record AgentMealCoverage(short DayNumber, string MealSlot, int Ava
 /// <param name="Basis">Why the dish is shown: personalized (the user's taste ranking), community (likes and ratings) or ai_knowledge (a dish the model named
 /// from common knowledge that the catalog holds); set by the backend, never by the model.</param>
 /// <param name="Note">For an ai_knowledge dish, the model's one-line reason.</param>
+/// <param name="Hours">The restaurant's weekly opening hours in short form ('T2–CN 07:00–22:00'), or a note that it has not listed them.</param>
 public sealed record AgentSuggestedDish(string Name, string Restaurant, decimal Price, string? Address, string? Meals = null, int DishId = 0, long RestaurantId = 0,
-    string? Basis = null, string? Note = null);
+    string? Basis = null, string? Note = null, string? Hours = null);
 
 /// <summary>A dish the model named from common knowledge for a broad suggestion: its name and a one-line reason. OnAngi marks a name the catalog holds that
 /// the list above already shows. Aliases are other usual spellings the model gives ("Cafe trứng" for "Cà phê trứng"), used only for the catalog lookup.</summary>
@@ -498,7 +499,8 @@ public sealed record AgentOfferedList(int Id, AgentLastSuggestion? Conditions, A
 public sealed record AgentPriceTierRange(decimal From, decimal To, decimal Lowest, decimal Highest, int Kept);
 
 /// <summary>A dish a suggestion showed: enough for the model to put it on a day and meal later without searching again.</summary>
-public sealed record AgentOfferedDish(int DishId, string Name, long RestaurantId, string Restaurant, string? Basis = null);
+/// <param name="Hours">The restaurant's weekly opening hours in short form, so a later question about when it opens is answered from data.</param>
+public sealed record AgentOfferedDish(int DishId, string Name, long RestaurantId, string Restaurant, string? Basis = null, string? Hours = null);
 
 /// <summary>The dishes picked for a suggestion, whether they were really ranked by the user's taste, and the fixed reply shown for a suggestion by meal or when the model wrote no reply.</summary>
 /// <param name="Area">The place the user named that the search stayed around.</param>

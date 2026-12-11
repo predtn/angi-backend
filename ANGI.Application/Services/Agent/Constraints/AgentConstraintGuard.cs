@@ -16,9 +16,12 @@ namespace ANGI.Application.Services.Agent.Constraints;
 /// <summary>
 /// Guards what the user asked for against what the model proposes: it accepts state enrichment but not a relaxed constraint, requires the user's own words for a taste level or a budget,
 /// compares constraints, records meals a patch empties and keeps a named dish or restaurant on one meal.
+/// A start date newly set before today (Vietnam time, from <paramref name="clock"/>) is refused, so a trip never starts in the past.
 /// </summary>
-public sealed class AgentConstraintGuard
+public sealed class AgentConstraintGuard(TimeProvider? clock = null)
 {
+    private readonly TimeProvider _clock = clock ?? TimeProvider.System;
+
     /// <summary>
     /// A trip value the model left empty is not a request to erase it: a state with no duration, budget or pin (after "chỉ gợi ý một món", for example)
     /// must not wipe them on the next "ok". Removing a budget limit goes through budgetUnrestricted; a pin goes only through dropOrigin, which the model sets
@@ -104,10 +107,16 @@ public sealed class AgentConstraintGuard
             proposed = proposed with { OriginLatitude = current.OriginLatitude, OriginLongitude = current.OriginLongitude, OriginLabel = current.OriginLabel };
         // STEP-13: Validate proposed.
         new AgentStateValidator(roadmapDays).ValidateAndThrow(proposed);
-        // STEP-14: When proposed.Preferences.Initialized is true, set proposed.
+        // STEP-14: Refuse a start date that changes to a day before today; a start date already kept (a saved trip under way) stays as it is.
+        // The refusal reaches the model as a rejected argument, so it tells the user the day has passed and asks for another; the callers then clear
+        // the trip's start date, since the user has moved away from the old one.
+        var today = AgentConfirmationPolicy.Today(_clock);
+        if (proposed.StartDate is { } start && start != current.StartDate && start < today)
+            throw new AgentPastStartDateException(start, today);
+        // STEP-15: When proposed.Preferences.Initialized is true, set proposed.
         if (proposed.Preferences?.Initialized == true)
             proposed = proposed with { Preferences = AgentTasteOntology.Apply(proposed.Preferences, proposed.TasteTargets) };
-        // STEP-15: Prepare confirmed and relaxed from AgentScopedPlanning.Slots.
+        // STEP-16: Prepare confirmed and relaxed from AgentScopedPlanning.Slots.
         var confirmed = baseline ?? current;
         var relaxed = confirmed.Province is not null && !ProvinceSearch.Same(confirmed.Province, proposed.Province)
             || confirmed.NumDays.HasValue && proposed.NumDays != confirmed.NumDays
@@ -127,12 +136,12 @@ public sealed class AgentConstraintGuard
             })
             || confirmed.RadiusKm.HasValue && (!proposed.RadiusKm.HasValue || proposed.RadiusKm > confirmed.RadiusKm)
             || confirmed.OriginMode != "none" && (proposed.OriginMode != confirmed.OriginMode || proposed.OriginLatitude != confirmed.OriginLatitude || proposed.OriginLongitude != confirmed.OriginLongitude);
-        // STEP-16: Throw AgentStateChangeRequiredException when relaxed is true.
+        // STEP-17: Throw AgentStateChangeRequiredException when relaxed is true.
         if (relaxed) throw new AgentStateChangeRequiredException(proposed);
-        // STEP-17: Return proposed early when proposed.PendingStateChange is current.PendingStateChange and more.
+        // STEP-18: Return proposed early when proposed.PendingStateChange is current.PendingStateChange and more.
         if (proposed.PendingStateChange == current.PendingStateChange && proposed.SourceRoadmapUpdatedAt == current.SourceRoadmapUpdatedAt &&
             proposed.HistoryStartSequence == current.HistoryStartSequence && proposed.TranscriptStartSequence == current.TranscriptStartSequence) return proposed;
-        // STEP-18: Return a copy of proposed with updated fields.
+        // STEP-19: Return a copy of proposed with updated fields.
         return proposed with { PendingStateChange = current.PendingStateChange, SourceRoadmapUpdatedAt = current.SourceRoadmapUpdatedAt,
             HistoryStartSequence = current.HistoryStartSequence, TranscriptStartSequence = current.TranscriptStartSequence };
     }
