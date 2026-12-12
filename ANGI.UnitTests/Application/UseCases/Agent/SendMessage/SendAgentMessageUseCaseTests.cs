@@ -536,6 +536,23 @@ public sealed class SendAgentMessageUseCaseTests
         proposal.Status.Should().Be(ANGI.Domain.Enums.AgentProposalStatus.Committed);
     }
 
+    // TEST-21: A plain answer where the model wrote the list slot with no dish list behind it reaches the user and the stored message without the slot.
+    /// <summary>The slot check runs on the shared end of every turn, so an answer path that fills no slot cannot show raw braces.</summary>
+    [Fact]
+    public async Task ExecuteAsync_AnswerWithUnfilledSlot_StoresReplyWithoutIt()
+    {
+        // STEP-01: Create fixture with a model that answers with an unfilled {dishes} slot.
+        var fixture = new AgentUseCaseFixture();
+        fixture.Llm.Setup(llm => llm.RunAsync(It.IsAny<AgentContext>(), It.IsAny<bool>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new AgentLlmStep([], AgentTestData.Answer("Mình chưa tìm thấy món đó trên ANGI ở Hà Nội. {dishes}")));
+
+        // STEP-02: Run Create().ExecuteAsync with a chat request.
+        var turn = await Create(fixture).ExecuteAsync(7, Request(), CancellationToken.None);
+
+        // STEP-03: Assert the reply keeps the sentence and holds no brace.
+        turn.Reply.Should().Be("Mình chưa tìm thấy món đó trên ANGI ở Hà Nội.");
+    }
+
 
     /// <summary>Builds the use case over the fixture with the given web search.</summary>
     private static SendAgentMessageUseCase Create(AgentUseCaseFixture fixture, IAgentWebSearch web) => new(new SendAgentMessageRequestDtoValidator(fixture.Limits),
