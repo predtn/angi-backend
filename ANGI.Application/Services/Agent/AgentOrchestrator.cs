@@ -252,7 +252,7 @@ public sealed class AgentOrchestrator(IAgentLlmService llm, AgentToolExecutor to
                     // A province without ANGI data started a web search: the turn answers with the web places under one fixed opening, keeping the trip
                     // and the draft as they were, as a web turn does. No further model call is needed.
                     if (context.NoDataWeb is { } noDataPlace && context.WebTask is not null)
-                        return new(NoDataWebReply(noDataPlace), turnState, null, null, WebOnly);
+                        return new(context.NoDataWebOpening ?? NoDataWebReply(noDataPlace), turnState, null, null, WebOnly);
                     phase = AgentTurnPhase.Act;
                     context.ForcedTool = null;
                     // The duration and province the read heard stay known for the rest of the turn (TripKnown), though the read state itself is gone.
@@ -363,7 +363,9 @@ public sealed class AgentOrchestrator(IAgentLlmService llm, AgentToolExecutor to
                 // (AI-D04, AI-D05). A plan is saved without a start date and a missing budget plans with none, so the question is dropped:
                 // after reading, the turn plans; after a tool result, the model is asked once for the plan. An area question over a province alone is dropped
                 // too (place_scope; the prompt already says a province alone is the whole province), such as "khu nào ở Hà Nội?" after "lập lịch 3 ngày … ở Hà Nội".
-                if (output is { Action: "clarify", Clarification: "trip_details" or "budget" or "place_scope" } && !AgentIntakePolicy.HasPlan(context) && TripKnown(context, output.State))
+                // A turn that may not plan (a place not found, a past start date, a province without data) keeps its question: it is what the user must answer.
+                if (output is { Action: "clarify", Clarification: "trip_details" or "budget" or "place_scope" } && !AgentIntakePolicy.HasPlan(context) && TripKnown(context, output.State) &&
+                    AgentToolExecutor.PlanRefused(context) is null)
                 {
                     telemetry.Record("trip_details_known", context.ConversationId, context.TurnId, context.AttemptId, new { phase = phase.ToString(), output.Clarification });
                     if (phase == AgentTurnPhase.Read)
@@ -396,16 +398,16 @@ public sealed class AgentOrchestrator(IAgentLlmService llm, AgentToolExecutor to
                         continue;
                     }
                 }
-                // The only places named this turn are provinces ANGI has no restaurant in: a plan drafted now would be in another province.
-                // The model is told once to answer instead; a second draft is dropped and only its reply is kept.
-                if (context.NoDataPlaces.Count > 0 && output.Action is "create_proposal" or "patch_proposal")
+                // This turn may not plan: a place named was not found, the start date asked for is past, or a place is in a province ANGI has no restaurant
+                // in. A plan drafted now would be in the wrong place or on the wrong day. The model is told once to answer instead; a second draft is dropped
+                // and only its reply is kept.
+                if (AgentToolExecutor.PlanRefused(context) is { } refusal && output.Action is "create_proposal" or "patch_proposal")
                 {
-                    telemetry.Record("no_data_plan", context.ConversationId, context.TurnId, context.AttemptId, new { places = context.NoDataPlaces, repaired = noDataRepaired });
+                    telemetry.Record("no_data_plan", context.ConversationId, context.TurnId, context.AttemptId, new { places = context.NoDataPlaces, refused = context.PlanRefusal is not null, repaired = noDataRepaired });
                     if (!noDataRepaired && calls + 1 < limits.MaxLlmCalls)
                     {
                         context.RejectedOutput = output;
-                        context.RepairFeedback = $"ANGI chưa có quán ở {string.Join(", ", context.NoDataPlaces)}: không tạo hay sửa lịch ở tỉnh khác trong lượt này. " +
-                            "Trả action=answer, state=null, items=[], changes=[]: một câu nói ANGI chưa có dữ liệu ở đó" + (AgentIntakePolicy.HasPlan(context) ? " và lịch hiện có giữ nguyên" : "") + ".";
+                        context.RepairFeedback = refusal;
                         noDataRepaired = repaired = true;
                         continue;
                     }

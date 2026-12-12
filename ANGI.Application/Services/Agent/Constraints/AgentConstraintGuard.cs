@@ -98,8 +98,9 @@ public sealed class AgentConstraintGuard(TimeProvider? clock = null)
                 proposed = proposed with { SkippedMeals = skipped, DistanceSkippedMeals = distanceSkipped };
         }
         // STEP-11: When proposed.PendingDayArea is not current.PendingDayArea or proposed.NamedAreaLabel is not current.NamedAreaLabel, set proposed.
-        if (proposed.PendingDayArea != current.PendingDayArea || proposed.NamedAreaLabel != current.NamedAreaLabel || !ReferenceEquals(proposed.OriginZone, current.OriginZone))
-            proposed = proposed with { PendingDayArea = current.PendingDayArea, NamedAreaLabel = current.NamedAreaLabel, OriginZone = current.OriginZone };
+        if (proposed.PendingDayArea != current.PendingDayArea || proposed.NamedAreaLabel != current.NamedAreaLabel || !ReferenceEquals(proposed.OriginZone, current.OriginZone) ||
+            !ReferenceEquals(proposed.OriginWards, current.OriginWards))
+            proposed = proposed with { PendingDayArea = current.PendingDayArea, NamedAreaLabel = current.NamedAreaLabel, OriginZone = current.OriginZone, OriginWards = current.OriginWards };
         // STEP-12: The point of a zone the backend located is the backend's: a model copying it back rounded (21.0287 → 21.03) would silently drop the
         // zone to one circle. Its radius stays the model's to narrow, and leaving the pin (none or gps) stays possible.
         if (AgentScopedPlanning.HasZoneOrigin(current) && proposed.OriginMode == "pinned" &&

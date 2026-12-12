@@ -22,8 +22,13 @@ public sealed class AgentPlaceResolver(IAgentCatalogRepository catalog, IPlaceSe
     /// <summary>Name lookups of this request in order (the resolver is scoped to one request); the caller traces the new ones after each call.</summary>
     public List<Lookup> Lookups { get; } = [];
 
-    // Bán kính nhỏ nhất đủ chỗ để chọn món cho mọi bữa; chạm 50 km là giới hạn validator cho phép.
+    // Bán kính nhỏ nhất đủ chỗ để chọn món cho mọi bữa quanh một điểm chấm trên bản đồ hoặc GPS; chạm 50 km là giới hạn validator cho phép.
     public static readonly decimal[] RadiusSteps = [3m, 5m, 8m, 12m, 20m, 30m, 50m];
+    /// <summary>
+    /// The radius around a named point without borders (a street, a lake, a landmark). It is never widened: a place with too few restaurants inside is
+    /// refused rather than filled from the areas around it.
+    /// </summary>
+    public const decimal PointRadiusKm = 2m;
     private const int EnoughRestaurants = 20;
     private const int MinPlaceLength = 5;
     private const int MaxProvinceAlias = 5;
@@ -95,7 +100,8 @@ public sealed class AgentPlaceResolver(IAgentCatalogRepository catalog, IPlaceSe
         var found = await Task.WhenAll(names.Select(name => ResolveAsync(name, province, true, restaurants, ct)));
         var located = names.Zip(found, (name, match) => (Name: name, Match: match)).ToArray();
         var circles = located.Where(x => x.Match is not null)
-            .Select(x => new AgentZoneCircle(x.Match!.Label, x.Match.Latitude, x.Match.Longitude, Math.Min(x.Match.RadiusKm, ZonePartKm)))
+            .Select(x => new AgentZoneCircle(x.Match!.Label, x.Match.Latitude, x.Match.Longitude, x.Match.Wards is null ? Math.Min(x.Match.RadiusKm, ZonePartKm) : x.Match.RadiusKm,
+                x.Match.Wards))
             .DistinctBy(circle => (circle.Latitude, circle.Longitude)).ToArray();
         var missed = located.Where(x => x.Match is null).Select(x => x.Name).ToArray();
         // STEP-03: Return the zone with its report, or no zone when none of its places was found.
@@ -103,7 +109,8 @@ public sealed class AgentPlaceResolver(IAgentCatalogRepository catalog, IPlaceSe
         var report = new AgentZoneReport(title, days, circles.Select(circle => circle.Label).ToArray(), missed, circles.Length > 0 ? "zone" : "province");
         if (circles.Length == 0) return (null, report);
         var first = circles[0];
-        return (new AgentPlaceMatch(located.First(x => x.Match is not null).Match!.Province, title, first.Latitude, first.Longitude, first.RadiusKm, null, circles, missed), report);
+        return (new AgentPlaceMatch(located.First(x => x.Match is not null).Match!.Province, title, first.Latitude, first.Longitude, first.RadiusKm, null, circles, missed,
+            first.Wards), report);
     }
 
     private static string Label(string place) => CultureInfo.InvariantCulture.TextInfo.ToTitleCase(place.Trim().ToLowerInvariant());
@@ -140,7 +147,7 @@ public sealed class AgentPlaceResolver(IAgentCatalogRepository catalog, IPlaceSe
                 zones.Add(report);
                 if (zone is null) { missed.AddRange(stop.Days); continue; }
                 province ??= zone.Province;
-                dayAreas.AddRange(stop.Days.Select(day => new AgentDayArea(day, zone.Label, zone.Latitude, zone.Longitude, zone.RadiusKm, null, zone.Zone)));
+                dayAreas.AddRange(stop.Days.Select(day => new AgentDayArea(day, zone.Label, zone.Latitude, zone.Longitude, zone.RadiusKm, null, zone.Zone, zone.Wards)));
                 continue;
             }
             // STEP-06: Call ResolveAsync and keep match; a place the map cannot confirm is placed by the ward or district the model said it is in.
@@ -160,7 +167,7 @@ public sealed class AgentPlaceResolver(IAgentCatalogRepository catalog, IPlaceSe
             // STEP-08: Set province.
             province ??= match.Province;
             // STEP-09: Add the built entries to dayAreas.
-            dayAreas.AddRange(stop.Days.Select(day => new AgentDayArea(day, match.Label, match.Latitude, match.Longitude, match.RadiusKm, match.District)));
+            dayAreas.AddRange(stop.Days.Select(day => new AgentDayArea(day, match.Label, match.Latitude, match.Longitude, match.RadiusKm, match.District, null, match.Wards)));
         }
         // STEP-10: Return null early when dayAreas.Count is 0, wholeProvince.Count is 0 and unresolved.Count is 0.
         if (dayAreas.Count == 0 && wholeProvince.Count == 0 && unresolved.Count == 0 && zones.Count == 0) return null;
@@ -240,7 +247,7 @@ public sealed class AgentPlaceResolver(IAgentCatalogRepository catalog, IPlaceSe
         if (term.Length < MinPlaceLength) return null;
         var inProvince = province is null ? restaurants : restaurants.Where(x => ProvinceSearch.Same(x.Province, province)).ToArray();
         var wards = inProvince.Where(x => !string.IsNullOrWhiteSpace(x.Ward) && AddressPart(x.Ward!).Contains(term)).ToArray();
-        if (wards.Length > 0) return Sized(label, Median(wards.Select(x => x.Latitude)), Median(wards.Select(x => x.Longitude)), inProvince);
+        if (wards.Length > 0) return InWards(label, wards, inProvince);
         if (!searchMap || search is null) return null;
         var catalogProvinces = restaurants.Select(x => x.Province.Trim()).Distinct(StringComparer.OrdinalIgnoreCase).Take(2).ToArray();
         var searchIn = province ?? (catalogProvinces.Length == 1 ? catalogProvinces[0] : "Việt Nam");
@@ -248,7 +255,7 @@ public sealed class AgentPlaceResolver(IAgentCatalogRepository catalog, IPlaceSe
         var nearLongitude = inProvince.Length > 0 ? Median(inProvince.Select(x => x.Longitude)) : (decimal?)null;
         var candidates = await search.SearchAsync($"{name.Trim()}, {searchIn}", nearLatitude, nearLongitude, ct);
         return candidates.FirstOrDefault(x => !IsBusiness(x) && !TooBroad.Contains(x.Type ?? "") && WithoutProvince(AgentIntakePolicy.Plain(x.Name), province) == term) is { } area
-            ? Sized(label, area.Latitude, area.Longitude, inProvince) : null;
+            ? Point(label, area.Latitude, area.Longitude, inProvince) : null;
     }
 
     private async Task<AgentPlaceMatch?> ResolveNameAsync(string place, string? province, bool searchMap, AgentCatalogPlace[] restaurants, CancellationToken ct, string? kind = null)
@@ -271,13 +278,14 @@ public sealed class AgentPlaceResolver(IAgentCatalogRepository catalog, IPlaceSe
         var addressed = AddressMatches(term, inProvince);
         // STEP-06: When addressed.Length is 0 and street exists, set addressed.
         if (addressed.Length == 0 && street is not null) addressed = AddressMatches(AgentIntakePolicy.Plain(lowered[street.Length..]), inProvince);
-        // STEP-07: When addressed.Length > 0, prepare latitude through Median, prepare longitude through Median and 1 more action(s).
+        // STEP-07: When addressed.Length > 0, return the ward the name is, or the point of the street it is.
+        // A name that is a ward of the restaurant records is that ward, bounded by it ("Hoàn Kiếm" holds only Phường Hoàn Kiếm); any other match is a street.
         if (addressed.Length > 0)
         {
-            var latitude = Median(addressed.Select(x => x.Latitude));
-            var longitude = Median(addressed.Select(x => x.Longitude));
             Lookups.Add(new(place, term, $"restaurant_addresses:{addressed.Length}"));
-            return Sized(label, latitude, longitude, inProvince);
+            var inWard = addressed.Where(x => !string.IsNullOrWhiteSpace(x.Ward) && AddressPart(x.Ward!).Contains(term)).ToArray();
+            return inWard.Length > 0 ? InWards(label, inWard, inProvince)
+                : Point(label, Median(addressed.Select(x => x.Latitude)), Median(addressed.Select(x => x.Longitude)), inProvince);
         }
         // STEP-08: Return null early when searchMap is false or search is missing.
         if (!searchMap || search is null) { Lookups.Add(new(place, term, searchMap ? "no_map_service" : "map_not_searched")); return null; }
@@ -296,7 +304,7 @@ public sealed class AgentPlaceResolver(IAgentCatalogRepository catalog, IPlaceSe
             // Bản đồ luôn trả về thứ gì đó; chỉ tin khi tên hoặc địa chỉ chứa nguyên cụm người dùng viết.
             var verified = Verified(candidates, term, province);
             Lookups.Add(new(place, term, verified is null ? (candidates.Length == 0 ? "map_empty" : "map_not_verified") : "map_verified", $"{query}, {searchIn}", candidates));
-            if (verified is { } found) return Sized(label, found.Latitude, found.Longitude, inProvince);
+            if (verified is { } found) return Point(label, found.Latitude, found.Longitude, inProvince);
         }
         return null;
     }
@@ -331,7 +339,39 @@ public sealed class AgentPlaceResolver(IAgentCatalogRepository catalog, IPlaceSe
 
     private static bool IsBusiness(AgentPlaceCandidate candidate) => string.Equals(candidate.Type, "poi", StringComparison.OrdinalIgnoreCase);
 
-    /// <summary>Picks the smallest radius holding enough restaurants; null when none lies within the largest radius, whatever the map says.</summary>
+    /// <summary>
+    /// A place that is one or more wards of the restaurant records: only their restaurants count, and the radius only reaches the farthest of them, so the
+    /// search never takes in the wards around. Its centre is the middle of those restaurants.
+    /// </summary>
+    private static AgentPlaceMatch InWards(string label, AgentCatalogPlace[] matched, AgentCatalogPlace[] restaurants)
+    {
+        // STEP-01: Keep the distinct wards matched and every restaurant in them.
+        var wards = matched.Select(x => x.Ward!.Trim()).Distinct(StringComparer.OrdinalIgnoreCase).Take(UseCases.Validators.Agent.AgentStateValidator.MaxWards).ToArray();
+        var members = restaurants.Where(x => x.Ward is { } ward && wards.Contains(ward.Trim(), StringComparer.OrdinalIgnoreCase)).ToArray();
+        if (members.Length == 0) members = matched;
+        // STEP-02: Centre on their middle point and reach the farthest of them, rounded up to half a kilometre within the limits the state allows.
+        var latitude = decimal.Round(Median(members.Select(x => x.Latitude)), 6);
+        var longitude = decimal.Round(Median(members.Select(x => x.Longitude)), 6);
+        var farthest = members.Max(x => NearbyArea.DistanceKm(latitude, longitude, x.Latitude, x.Longitude));
+        var radius = Math.Clamp(Math.Ceiling((decimal)(farthest + WardMarginKm) * 2) / 2, 1m, RadiusSteps[^1]);
+        // STEP-03: Return the ward area, bound to its wards.
+        return new(members[0].Province, label, latitude, longitude, radius, null, Wards: wards);
+    }
+
+    /// <summary>Added to a ward's farthest restaurant, so the rounding of the centre never leaves one of them just outside.</summary>
+    private const double WardMarginKm = 0.1;
+
+    /// <summary>A named point without borders, searched within <see cref="PointRadiusKm"/>; null when no restaurant lies within the largest radius, whatever the map says.</summary>
+    private static AgentPlaceMatch? Point(string label, decimal latitude, decimal longitude, AgentCatalogPlace[] restaurants)
+    {
+        // STEP-01: Find the nearest restaurant; with none within the largest radius the place is not one ANGI holds.
+        var nearest = restaurants.Select(x => (x.Province, x.Address, Km: NearbyArea.DistanceKm(latitude, longitude, x.Latitude, x.Longitude))).OrderBy(x => x.Km).FirstOrDefault();
+        if (nearest.Province is null || nearest.Km > (double)RadiusSteps[^1]) return null;
+        // STEP-02: Return the point with the fixed radius; too few restaurants inside is reported when a plan is made, never widened here.
+        return new(nearest.Province, label, decimal.Round(latitude, 6), decimal.Round(longitude, 6), PointRadiusKm, District(nearest.Address, label));
+    }
+
+    /// <summary>Around a point picked on the map: the smallest radius holding enough restaurants; null when none lies within the largest radius.</summary>
     private static AgentPlaceMatch? Sized(string label, decimal latitude, decimal longitude, AgentCatalogPlace[] restaurants)
     {
         // STEP-01: Prepare distances through Select(filtered).OrderBy(filtered).ToArray and largest.
@@ -340,8 +380,8 @@ public sealed class AgentPlaceResolver(IAgentCatalogRepository catalog, IPlaceSe
         // STEP-02: Return null early when distances.Length is 0 or distances[0].Km > largest.
         if (distances.Length == 0 || distances[0].Km > (double)largest) return null;
         // STEP-03: Prepare radius through RadiusSteps.FirstOrDefault.
-        // A named place is searched no wider than WideRadiusKm even when it holds fewer restaurants, so a plan for a sparse place never puts its meals far
-        // away. A meal with nothing inside is left empty and its nearest dish reported (AgentToolExecutor, FarMeals).
+        // A point picked on the map is searched no wider than WideRadiusKm even when it holds fewer restaurants, so its meals are never put far away.
+        // Places named in words never come here: a ward is bounded by itself (InWards) and a point keeps PointRadiusKm (Point).
         var radius = Math.Min(RadiusSteps.FirstOrDefault(step => distances.Count(x => x.Km <= (double)step) >= EnoughRestaurants, largest), WideRadiusKm);
         // STEP-04: Return the new result.
         return new(distances[0].Province, label, decimal.Round(latitude, 6), decimal.Round(longitude, 6), radius,
@@ -443,14 +483,15 @@ public sealed class AgentPlaceResolver(IAgentCatalogRepository catalog, IPlaceSe
         // says; a point picked on the map or GPS is the user's own choice and stays.
         if (trip.TripAreaMissed && state.OriginMode == "pinned" && state.NamedAreaLabel is not null && state.NamedAreaLabel == state.OriginLabel)
             applied = applied with { OriginMode = "none", OriginLatitude = null, OriginLongitude = null, OriginLabel = null, RadiusKm = null, NamedAreaLabel = null,
-                OriginZone = null, WidenedMeals = null };
+                OriginZone = null, OriginWards = null, WidenedMeals = null };
         // Một vùng nhiều nơi lưu đủ các vòng tròn; một nơi thì xóa vùng cũ.
         return trip.TripArea is { } area ? applied with { OriginMode = "pinned", OriginLatitude = area.Latitude, OriginLongitude = area.Longitude,
-            OriginLabel = area.Label, RadiusKm = area.RadiusKm, NamedAreaLabel = area.Label, OriginZone = area.Zone } : applied;
+            OriginLabel = area.Label, RadiusKm = area.RadiusKm, NamedAreaLabel = area.Label, OriginZone = area.Zone, OriginWards = area.Wards } : applied;
     }
 
     /// <summary>One day of the itinerary for chat; says how far the search reaches when the place has few restaurants nearby.</summary>
     public static string Describe(AgentDayArea area) => area.Zone is { Length: > 1 } ? $"ngày {area.DayNumber} trong khu {AgentReplyBuilder.Safe(area.Label)}" :
+        area.Wards is { Length: > 0 } wards ? $"ngày {area.DayNumber} ở {AgentReplyBuilder.Safe(area.Label)} (chỉ quán thuộc {AgentReplyBuilder.Safe(string.Join(", ", wards))})" :
         $"ngày {area.DayNumber} quanh {AgentReplyBuilder.Safe(area.Label)}" +
         (area.District is { } district ? $" (khu {AgentReplyBuilder.Safe(district)})" : "") +
         (area.RadiusKm > WideRadiusKm ? $" (quanh đó còn ít quán nên mình chọn quán gần nhất, trong khoảng {area.RadiusKm:0} km)" : "");

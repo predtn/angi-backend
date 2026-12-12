@@ -240,4 +240,44 @@ public sealed class AgentDishSuggestionPolicyTests
             .Should().Be("ANGI chưa có quán ở Hưng Yên, nhưng nơi này nổi tiếng với:\n" + AgentDishSuggestionPolicy.AiLabel +
                 "\n- Nhãn lồng: đặc sản nổi tiếng của Hưng Yên (chưa có trên ANGI, chỉ để tham khảo)\n- Chả gà Tiểu Quan: chả gà giã tay (chưa có trên ANGI, chỉ để tham khảo)\nBạn muốn tìm ở Hà Nội không?");
     }
+
+    // TEST-13: Dishes with no taste ranking and no community backing are listed under their own label after the community group.
+    /// <summary>The catalog group has its own label and never borrows the community's.</summary>
+    [Fact]
+    public void FillSlots_CatalogDishes_ShowUnderTheirOwnLabel()
+    {
+        // STEP-01: Prepare a mixed suggestion with one community dish and one catalog dish.
+        var suggestion = new AgentDishSuggestion([new("Phở bò", "Quán A", 50000, null, Basis: AgentSuggestionBasis.Community),
+            new("Bún chả", "Quán B", 45000, null, Basis: AgentSuggestionBasis.Catalog)], false, false, "") { Mixed = true };
+
+        // STEP-02: Fill the list into a reply.
+        var reply = AgentDishSuggestionPolicy.FillSlots("Mình gợi ý nhé: {dishes}", suggestion);
+
+        // STEP-03: Assert each group's label and that the catalog group follows the community group.
+        reply.Should().Contain($"{AgentDishSuggestionPolicy.CommunityLabel}\n- Phở bò ở Quán A, khoảng 50.000 đồng")
+            .And.Contain($"{AgentDishSuggestionPolicy.CatalogLabel}\n- Bún chả ở Quán B, khoảng 45.000 đồng");
+        reply.IndexOf(AgentDishSuggestionPolicy.CatalogLabel, StringComparison.Ordinal).Should().BeGreaterThan(reply.IndexOf(AgentDishSuggestionPolicy.CommunityLabel, StringComparison.Ordinal));
+    }
+
+    // TEST-14: A specialty suggestion is one list under the specialty label, whatever each dish's basis: each line starts with its specialty and ends with
+    // what backs the dish, and a dish with nothing behind it has no mark; the specialties ANGI lacks follow under their own label.
+    /// <summary>Specialties are never split into taste, community and catalog groups.</summary>
+    [Fact]
+    public void FillSlots_Specialties_OneListWithMarks()
+    {
+        // STEP-01: Prepare a specialty suggestion with a liked dish that fits the taste, a dish with no backing, and a name ANGI lacks.
+        var suggestion = new AgentDishSuggestion([
+            new("Phở bò chín", "Phở Thúy", 45000, null, Basis: AgentSuggestionBasis.Community, Specialty: "Phở", Marks: "👍 2 lượt thích · 🎯 hợp khẩu vị của bạn"),
+            new("Bún chả chấm", "Yến Bún Chả", 45000, null, Basis: AgentSuggestionBasis.Catalog, Specialty: "Bún chả")], true, false, "")
+            { Mixed = true, Specialty = true, AiOnly = [new("Bún thang", "Bún nước thanh")] };
+
+        // STEP-02: Fill the list into a reply.
+        var reply = AgentDishSuggestionPolicy.FillSlots("Đặc sản nè: {dishes}", suggestion);
+
+        // STEP-03: Assert the single list, each line's specialty and mark, no basis group and the AI names after it.
+        reply.Should().Contain($"{AgentDishSuggestionPolicy.SpecialtyLabel}\n- Phở: Phở bò chín ở Phở Thúy, khoảng 45.000 đồng (👍 2 lượt thích · 🎯 hợp khẩu vị của bạn)" +
+            "\n- Bún chả: Bún chả chấm ở Yến Bún Chả, khoảng 45.000 đồng\n\n" + AgentDishSuggestionPolicy.SpecialtyAiLabel);
+        reply.Should().NotContain(AgentDishSuggestionPolicy.PersonalizedLabel).And.NotContain(AgentDishSuggestionPolicy.CommunityLabel)
+            .And.NotContain(AgentDishSuggestionPolicy.CatalogLabel);
+    }
 }

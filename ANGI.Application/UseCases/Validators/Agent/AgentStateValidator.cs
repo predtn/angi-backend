@@ -81,10 +81,11 @@ public sealed class AgentStateValidator : AbstractValidator<AgentState>
             .WithMessage("Bán kính cần một điểm xuất phát.");
         RuleFor(x => x.DayAreas).Must((state, values) => values is null || values.Length <= maxDays && values.All(x => x is not null && ValidScope(state, x.DayNumber, null) &&
                 !string.IsNullOrWhiteSpace(x.Label) && x.Label.Length <= 200 && x.Latitude is >= -90m and <= 90m && x.Longitude is >= -180m and <= 180m && x.RadiusKm is >= 1m and <= 50m &&
-                ValidZone(x.Zone)) &&
+                ValidZone(x.Zone) && ValidWards(x.Wards)) &&
             values.Select(x => x.DayNumber).Distinct().Count() == values.Length)
             .WithMessage("Nơi đến theo ngày không hợp lệ.");
         RuleFor(x => x.OriginZone).Must(ValidZone).WithMessage("Khu vực gồm nhiều nơi không hợp lệ.");
+        RuleFor(x => x.OriginWards).Must(ValidWards).WithMessage("Danh sách phường của khu vực không hợp lệ.");
         RuleFor(x => x.WidenedMeals).Must((state, values) => values is null || values.Length <= maxDays * 5 && values.All(x => x is not null && ValidScope(state, x.DayNumber, x.MealSlot) &&
                 x.RadiusKm is >= 1m and <= 50m) && values.Select(x => (x.DayNumber, x.MealSlot)).Distinct().Count() == values.Length)
             .WithMessage("Bữa được nới phạm vi tìm quán không hợp lệ.");
@@ -104,7 +105,13 @@ public sealed class AgentStateValidator : AbstractValidator<AgentState>
     /// <summary>A zone holds at most a few located circles, each a real point with a radius the searches allow.</summary>
     private static bool ValidZone(AgentZoneCircle[]? zone) => zone is null || zone.Length is > 0 and <= 12 && zone.All(circle => circle is not null &&
         !string.IsNullOrWhiteSpace(circle.Label) && circle.Label.Length <= 200 && circle.Latitude is >= -90m and <= 90m && circle.Longitude is >= -180m and <= 180m &&
-        circle.RadiusKm is >= 1m and <= 50m);
+        circle.RadiusKm is >= 1m and <= 50m && ValidWards(circle.Wards));
+
+    /// <summary>The wards of a place named as a ward: a few non-empty names of the length restaurant records hold.</summary>
+    private static bool ValidWards(string[]? wards) => wards is null || wards.Length is > 0 and <= MaxWards && wards.All(ward => !string.IsNullOrWhiteSpace(ward) && ward.Length <= 100);
+
+    /// <summary>Most wards one named place may hold.</summary>
+    public const int MaxWards = 12;
 
     private static bool ValidScope(AgentState state, short? day, string? meal) =>
         (!day.HasValue || day >= 1 && day <= state.NumDays) && (meal is null || day.HasValue && Meals.Contains(meal));

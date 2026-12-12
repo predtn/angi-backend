@@ -25,7 +25,7 @@ public sealed class AgentPlaceResolverTests
     public void IsProvince_NameWithoutPrefix_IsTheCatalogProvince(string place, bool expected) =>
         AgentPlaceResolver.IsProvince(place, ["Thành phố Hà Nội", "Tỉnh Lào Cai"]).Should().Be(expected);
 
-    // TEST-02: The reported itinerary resolves without asking for the province; districts come from addresses, the landmark from the official name the model gave in parts, and the far place from the map with the widest radius allowed (12 km).
+    // TEST-02: The reported itinerary resolves without asking for the province; districts come from addresses, the landmark from the official name the model gave in parts, and the far place from the map; each is a point searched within PointRadiusKm, never widened.
     /// <summary>Ensures the failed test message now yields a place for each day, the map being called only for the names addresses cannot answer.</summary>
     [Fact]
     public async Task LocateAsync_ReportedItinerary_ResolvesEachDay()
@@ -48,10 +48,10 @@ public sealed class AgentPlaceResolverTests
         trip.LastDay.Should().Be(3);
         trip.DayAreas.Select(area => area.Label).Should().Equal("Hoàn Kiếm", "Lăng Bác", "Hòa Lạc");
         trip.DayAreas[0].Latitude.Should().Be(21.03m);
-        trip.DayAreas[0].RadiusKm.Should().Be(3m);
+        trip.DayAreas[0].RadiusKm.Should().Be(AgentPlaceResolver.PointRadiusKm);
         trip.DayAreas[1].Latitude.Should().Be(21.0368m, "the landmark uses the map's point for its official name, not the neighbourhood its popular name resembles");
         trip.DayAreas[1].Longitude.Should().Be(105.8347m);
-        trip.DayAreas[2].RadiusKm.Should().Be(AgentPlaceResolver.WideRadiusKm, "a far place with few restaurants is searched no wider than 12 km (user decision 2026-12-02)");
+        trip.DayAreas[2].RadiusKm.Should().Be(AgentPlaceResolver.PointRadiusKm, "a place with few restaurants is never widened; a plan there is refused instead");
         // STEP-03: Verify the district found in addresses never reached the map.
         search.Verify(x => x.SearchAsync(It.Is<string>(query => query.StartsWith("Hoàn")), It.IsAny<decimal?>(), It.IsAny<decimal?>(), It.IsAny<CancellationToken>()), Times.Never);
     }
@@ -197,16 +197,17 @@ public sealed class AgentPlaceResolverTests
         unknown.Province.Should().Be("Hà Nội");
     }
 
-    // TEST-10: The radius is the smallest step holding enough restaurants; a thin area takes a wider step than a dense one.
-    /// <summary>Ensures a thin district still has enough restaurants for every meal.</summary>
+    // TEST-10: A name matching an address part that is not a ward is a point searched within PointRadiusKm, however few restaurants are near it.
+    /// <summary>A thin area is never widened to gather more restaurants.</summary>
     [Fact]
-    public async Task LocateAsync_ThinArea_TakesWiderRadius()
+    public async Task LocateAsync_ThinArea_KeepsThePointRadius()
     {
-        // STEP-01: Locate the stops; assert trip.DayAreas.Single().RadiusKm is 8m.
+        // STEP-01: Locate Hoang Mai, which has 5 restaurants about 6 km from the others.
         var trip = await Locate(Resolver(null), "Hà Nội", (1, "Hoàng Mai"));
 
-        // Hoàng Mai chỉ có 5 quán, cách Hoàn Kiếm khoảng 6 km nên 8 km mới gom đủ.
-        trip!.DayAreas.Single().RadiusKm.Should().Be(8m);
+        // STEP-02: Assert the fixed point radius and no ward binding.
+        trip!.DayAreas.Single().RadiusKm.Should().Be(AgentPlaceResolver.PointRadiusKm);
+        trip.DayAreas.Single().Wards.Should().BeNull();
     }
 
     // TEST-11: Stops the model read are located day by day; a stop with no place is a day with no fixed place, the province comes from the first place known, and a place the map cannot confirm is unresolved.
@@ -691,4 +692,37 @@ public sealed class AgentPlaceResolverTests
 
     /// <summary>Builds a day area at a fixed Hà Nội point.</summary>
     private static AgentDayArea Area(short day, string label) => new(day, label, 21.03m, 105.85m, 3m);
+
+    // TEST-36: A ward name is bounded by that ward: the day keeps the ward, its radius reaches only the ward's farthest restaurant, and a restaurant of
+    // the ward next door inside that circle is not part of the day's area.
+    /// <summary>"Hoàn Kiếm" holds Phường Hoàn Kiếm only, not Phường Cửa Nam beside it.</summary>
+    [Fact]
+    public async Task LocateAsync_WardName_IsBoundedByTheWard()
+    {
+        // STEP-01: Build four restaurants in Phường Hoàn Kiếm, about 1.1 km apart at most, and twenty in Phường Cửa Nam inside that circle.
+        AgentCatalogPlace[] places =
+        [
+            new("Thành phố Hà Nội", "Phố Hàng Khay", 21.0260m, 105.8530m, "Phường Hoàn Kiếm"),
+            new("Thành phố Hà Nội", "Phố Lý Quốc Sư", 21.0310m, 105.8480m, "Phường Hoàn Kiếm"),
+            new("Thành phố Hà Nội", "Phố Hàng Hòm", 21.0330m, 105.8490m, "Phường Hoàn Kiếm"),
+            new("Thành phố Hà Nội", "Phố Hàng Cá", 21.0360m, 105.8500m, "Phường Hoàn Kiếm"),
+            .. Enumerable.Range(0, 20).Select(_ => new AgentCatalogPlace("Thành phố Hà Nội", "Phố Hàm Long", 21.0280m, 105.8500m, "Phường Cửa Nam"))
+        ];
+        var catalog = new Mock<IAgentCatalogRepository>();
+        catalog.Setup(x => x.GetPublicPlacesAsync(It.IsAny<CancellationToken>())).ReturnsAsync(places);
+        var resolver = new AgentPlaceResolver(catalog.Object, new Mock<IPlaceSearchService>(MockBehavior.Strict).Object);
+
+        // STEP-02: Locate day 1 at Hoan Kiem and build the day's area.
+        var trip = await resolver.LocateAsync(null, [new AgentLocateStop([1], "Hoàn Kiếm")], new AgentState { Province = "Thành phố Hà Nội" }, ["Thành phố Hà Nội"], default);
+        var day = trip.DayAreas.Single();
+        var area = AgentScopedPlanning.Area(new AgentState { NumDays = 1, DayAreas = [day] }, 1)!;
+
+        // STEP-03: Assert the ward, a radius just past the farthest of its restaurants, and that only its own restaurants are inside.
+        day.Wards.Should().Equal("Phường Hoàn Kiếm");
+        day.RadiusKm.Should().Be(1m);
+        places.Take(4).Should().OnlyContain(place => area.Contains(place.Latitude, place.Longitude, place.Ward));
+        area.Contains(21.0280m, 105.8500m, "Phường Cửa Nam").Should().BeFalse();
+        AgentPlaceResolver.Describe(day).Should().Be("ngày 1 ở Hoàn Kiếm (chỉ quán thuộc Phường Hoàn Kiếm)");
+    }
+
 }

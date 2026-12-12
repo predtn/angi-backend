@@ -7,11 +7,12 @@ public sealed record AgentCatalogPlace(string Province, string? Address, decimal
 /// <summary>A map search result; it is only a candidate until its name is checked against what the user wrote.</summary>
 public sealed record AgentPlaceCandidate(string Name, string? Address, string? Type, decimal Latitude, decimal Longitude);
 
-/// <summary>A place the user named, located and sized so that enough restaurants fall inside the radius.</summary>
+/// <summary>A place the user named, located with the area its restaurants are searched in.</summary>
 /// <param name="Zone">For a zone the model read as several places ("nội đô" = Hoàn Kiếm, Ba Đình…): every located circle, the first one equal to this match; null for one place.</param>
 /// <param name="Missed">For a zone: the places the model listed that could not be located.</param>
+/// <param name="Wards">For a place named as a ward: the wards whose restaurants are the place's own; the radius only bounds them. Null for a point.</param>
 public sealed record AgentPlaceMatch(string Province, string Label, decimal Latitude, decimal Longitude, decimal RadiusKm, string? District = null,
-    AgentZoneCircle[]? Zone = null, string[]? Missed = null);
+    AgentZoneCircle[]? Zone = null, string[]? Missed = null, string[]? Wards = null);
 
 /// <summary>A place named for one or more days of the trip, with the kind and parts the model read for it.</summary>
 public sealed record AgentItineraryStop(short[] Days, string Place, bool Explicit, string? Kind = null, string[]? Parts = null);
