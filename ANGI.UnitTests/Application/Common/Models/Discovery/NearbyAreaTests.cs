@@ -43,4 +43,23 @@ public sealed class NearbyAreaTests
         mixed.Tightened(3m).Circles().Select(circle => circle.RadiusKm).Should().Equal(3m, 1m);
         Zone.DistanceTo(21.03m, 105.79m).Should().BeLessThan(0.01);
     }
+    // TEST-04: A circle bound to wards holds only restaurants of those wards, whatever their distance; a restaurant without a ward is outside it, and a
+    // plain circle ignores wards. The database narrows by ward only when every circle has wards.
+    /// <summary>A named ward never takes in the ward next door.</summary>
+    [Fact]
+    public void Contains_WardBoundCircle_HoldsOnlyItsWards()
+    {
+        // STEP-01: Build a circle bound to Phường Hoàn Kiếm and a zone adding a plain circle.
+        var ward = new NearbyArea(21.03m, 105.85m, 2m) { Wards = ["Phường Hoàn Kiếm"] };
+        var mixed = ward with { Also = [new NearbyArea(21.03m, 105.79m, 2m)] };
+
+        // STEP-02: Assert which restaurants are inside, and the wards the database may narrow by.
+        ward.Contains(21.031m, 105.851m, "Phường Hoàn Kiếm").Should().BeTrue();
+        ward.Contains(21.031m, 105.851m, "Phường Cửa Nam").Should().BeFalse();
+        ward.Contains(21.031m, 105.851m).Should().BeFalse();
+        mixed.Contains(21.03m, 105.791m, "Phường Cầu Giấy").Should().BeTrue();
+        ward.AllWards().Should().Equal("Phường Hoàn Kiếm");
+        mixed.AllWards().Should().BeNull();
+        ward.Should().NotBe(new NearbyArea(21.03m, 105.85m, 2m));
+    }
 }

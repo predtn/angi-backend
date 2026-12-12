@@ -3,7 +3,8 @@ namespace ANGI.Application.Common.Models.Discovery;
 /// <summary>
 /// A circle around a point, shared by every "restaurants near me" filter (DISH-01, DISH-03, RM-06, RM-10): the database
 /// narrows with <see cref="BoundingBox"/>, then <see cref="Contains"/> keeps the restaurants truly within the radius.
-/// An Agent zone ("nội đô") adds more circles in <see cref="Also"/>: a restaurant inside any of them is inside the area.
+/// An Agent zone ("nội đô") adds more circles in <see cref="Also"/>: a restaurant inside any of them is inside the area. A circle drawn around a ward
+/// (<see cref="Wards"/>) holds only the restaurants of that ward, so a named ward never takes in the wards around it.
 /// </summary>
 public sealed record NearbyArea(decimal Latitude, decimal Longitude, decimal RadiusKm)
 {
@@ -12,6 +13,9 @@ public sealed record NearbyArea(decimal Latitude, decimal Longitude, decimal Rad
 
     /// <summary>More circles of the same area, for a zone made of several places; null for a single circle.</summary>
     public NearbyArea[]? Also { get; init; }
+
+    /// <summary>The wards a restaurant must be in to count as inside this circle, as restaurant records write them; null for a plain circle.</summary>
+    public string[]? Wards { get; init; }
 
     /// <summary>Every circle of the area, this one first.</summary>
     public IEnumerable<NearbyArea> Circles() => Also is { Length: > 0 } more ? [this with { Also = null }, .. more] : [this];
@@ -35,9 +39,16 @@ public sealed record NearbyArea(decimal Latitude, decimal Longitude, decimal Rad
             Longitude + (decimal)deltaLongitude);
     }
 
-    /// <summary>Whether a point lies within the radius of any circle (great-circle distance).</summary>
-    public bool Contains(decimal latitude, decimal longitude) =>
-        Circles().Any(circle => DistanceKm(circle.Latitude, circle.Longitude, latitude, longitude) <= (double)circle.RadiusKm);
+    /// <summary>Whether a restaurant lies within the radius of any circle (great-circle distance) and, for a circle bound to wards, in one of its wards.</summary>
+    /// <param name="ward">The restaurant's ward; a restaurant without one is never inside a circle bound to wards.</param>
+    public bool Contains(decimal latitude, decimal longitude, string? ward = null) =>
+        Circles().Any(circle => DistanceKm(circle.Latitude, circle.Longitude, latitude, longitude) <= (double)circle.RadiusKm && circle.Holds(ward));
+
+    /// <summary>The wards of every circle when each circle is bound to wards, so the database can narrow by ward; null when a circle has none.</summary>
+    public string[]? AllWards() => Circles().All(circle => circle.Wards is { Length: > 0 }) ? Circles().SelectMany(circle => circle.Wards!).Distinct().ToArray() : null;
+
+    private bool Holds(string? ward) => Wards is not { Length: > 0 } wards ||
+        ward is not null && wards.Any(name => string.Equals(name.Trim(), ward.Trim(), StringComparison.OrdinalIgnoreCase));
 
     /// <summary>Distance from a point to the nearest centre of the area.</summary>
     public double DistanceTo(decimal latitude, decimal longitude) => Circles().Min(circle => DistanceKm(circle.Latitude, circle.Longitude, latitude, longitude));
@@ -51,9 +62,9 @@ public sealed record NearbyArea(decimal Latitude, decimal Longitude, decimal Rad
         RadiusKm = Math.Min(RadiusKm, radiusKm), Also = Also?.Select(circle => circle with { RadiusKm = Math.Min(circle.RadiusKm, radiusKm) }).ToArray()
     };
 
-    /// <summary>Two areas are equal when they hold the same circles in the same order.</summary>
+    /// <summary>Two areas are equal when they hold the same circles, with the same wards, in the same order.</summary>
     public bool Equals(NearbyArea? other) => other is not null && Latitude == other.Latitude && Longitude == other.Longitude && RadiusKm == other.RadiusKm &&
-        (Also ?? []).SequenceEqual(other.Also ?? []);
+        (Wards ?? []).SequenceEqual(other.Wards ?? []) && (Also ?? []).SequenceEqual(other.Also ?? []);
 
     public override int GetHashCode() => HashCode.Combine(Latitude, Longitude, RadiusKm, Also?.Length ?? 0);
 

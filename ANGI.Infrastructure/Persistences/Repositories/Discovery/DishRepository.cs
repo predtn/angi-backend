@@ -65,10 +65,10 @@ public sealed class DishRepository : IDishRepository
         // Có khu vực: SQL đã lọc sơ theo ô vuông, tại đây C# tính đúng bán kính rồi mới lấy tối đa maxCount món.
         // The bounding box keeps the rows few; the exact radius is checked here, keeping the order.
         var inBox = await ordered
-            .Select(dish => new { dish.Id, dish.Restaurant.Latitude, dish.Restaurant.Longitude })
+            .Select(dish => new { dish.Id, dish.Restaurant.Latitude, dish.Restaurant.Longitude, dish.Restaurant.Ward })
             .ToListAsync(ct);
         return inBox
-            .Where(row => filter.Area.Contains(row.Latitude, row.Longitude))
+            .Where(row => filter.Area.Contains(row.Latitude, row.Longitude, row.Ward))
             .Select(row => row.Id)
             .Take(maxCount)
             .ToArray();
@@ -81,8 +81,8 @@ public sealed class DishRepository : IDishRepository
         if (await FilteredAsync(filter, ct) is not { } query) return 0;
         if (filter.Area is null) return await query.CountAsync(ct);
         // The exact radius is checked on the rows of the bounding box, as the candidate search does.
-        var inBox = await query.Select(dish => new { dish.Restaurant.Latitude, dish.Restaurant.Longitude }).ToListAsync(ct);
-        return inBox.Count(row => filter.Area.Contains(row.Latitude, row.Longitude));
+        var inBox = await query.Select(dish => new { dish.Restaurant.Latitude, dish.Restaurant.Longitude, dish.Restaurant.Ward }).ToListAsync(ct);
+        return inBox.Count(row => filter.Area.Contains(row.Latitude, row.Longitude, row.Ward));
     }
 
     /// <summary>The candidate query with every condition of the filter, the radius as a bounding box; null when a requested tag does not exist.</summary>
@@ -224,6 +224,9 @@ public sealed class DishRepository : IDishRepository
                                         dish.Restaurant.Latitude <= maxLatitude &&
                                         dish.Restaurant.Longitude >= minLongitude &&
                                         dish.Restaurant.Longitude <= maxLongitude);
+            // Một khu chỉ gồm các phường được nêu thì SQL chỉ lấy quán thuộc các phường đó; phường của từng vòng được kiểm lại ở hàm gọi.
+            if (area.AllWards() is { } wards)
+                query = query.Where(dish => dish.Restaurant.Ward != null && wards.Contains(dish.Restaurant.Ward));
         }
 
         return query;

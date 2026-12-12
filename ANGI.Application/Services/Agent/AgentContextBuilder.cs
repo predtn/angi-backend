@@ -21,7 +21,7 @@ public sealed class AgentContextBuilder(IAgentRepository repository, IRoadmapRep
         var state = request.ConfirmedState is { } confirmed
             ? confirmed with { SourceRoadmapUpdatedAt = stored.SourceRoadmapUpdatedAt, HistoryStartSequence = stored.HistoryStartSequence, TranscriptStartSequence = stored.TranscriptStartSequence,
                 Preferences = stored.Preferences, PendingPlanningRequest = stored.PendingPlanningRequest, PendingSave = null, DishOffered = null, PlanningIntake = stored.PlanningIntake,
-                DayAreas = stored.DayAreas, PendingDayArea = stored.PendingDayArea, NamedAreaLabel = stored.NamedAreaLabel, OriginZone = stored.OriginZone, WidenedMeals = stored.WidenedMeals,
+                DayAreas = stored.DayAreas, PendingDayArea = stored.PendingDayArea, NamedAreaLabel = stored.NamedAreaLabel, OriginZone = stored.OriginZone, OriginWards = stored.OriginWards, WidenedMeals = stored.WidenedMeals,
                 OfferedDishes = stored.OfferedDishes, CatalogChoices = stored.CatalogChoices, BudgetOffer = stored.BudgetOffer, LastSuggestion = stored.LastSuggestion, OfferedLists = stored.OfferedLists }
             : stored;
         // Roadmap đã gắn có thể bị xóa hay sửa tay ở trang lịch trong lúc chat còn bản nháp. Lượt này vẫn đi qua model thay vì trả 404/409

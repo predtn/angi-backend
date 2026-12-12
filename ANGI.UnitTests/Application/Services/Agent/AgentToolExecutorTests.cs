@@ -264,8 +264,9 @@ public sealed class AgentToolExecutorTests
     }
 
     // TEST-11: Specialties the model names are found among the filtered dishes, also without the province's name ("Phở bò Hà Nội" is "Phở bò" on
-    // menus), and the ones ANGI lacks are named back; the wish step no longer picks specialties from names alone.
-    /// <summary>suggest_dish with specialties shows the found ones in the groups and lists the missing ones.</summary>
+    // menus), and the ones ANGI lacks are named back; the wish step no longer picks specialties from names alone. The found ones are one list under
+    // the specialty label, each line led by its specialty, with no taste or community group.
+    /// <summary>suggest_dish with specialties shows the found ones as one list and lists the missing ones.</summary>
     [Fact]
     public async Task ExecuteAsync_SuggestSpecialties_FindsThemOnAngi()
     {
@@ -287,7 +288,8 @@ public sealed class AgentToolExecutorTests
         DishNames(result).Should().Equal("Phở bò");
         result.GetProperty("specialty").GetBoolean().Should().BeTrue();
         result.GetProperty("specialtiesNotOnAngi").EnumerateArray().Select(name => name.GetString()).Should().Equal("Bún thang");
-        context.DishSuggestion!.FixedReply.Should().Contain(AgentDishSuggestionPolicy.SpecialtyCommunityLabel).And.Contain(AgentDishSuggestionPolicy.SpecialtyAiLabel);
+        context.DishSuggestion!.FixedReply.Should().Contain($"{AgentDishSuggestionPolicy.SpecialtyLabel}\n- Phở Hà Nội: Phở bò ở").And.Contain(AgentDishSuggestionPolicy.SpecialtyAiLabel)
+            .And.NotContain(AgentDishSuggestionPolicy.CommunityLabel).And.NotContain(AgentDishSuggestionPolicy.PersonalizedLabel);
     }
 
     // TEST-12: Without a pick step a wish cannot be applied: the list is the ordinary ranking and the result says wishApplied=false, so the reply
@@ -1497,9 +1499,9 @@ public sealed class AgentToolExecutorTests
         telemetry.Verify(x => x.Record("tool_argument_error", 7, It.IsAny<long?>(), It.IsAny<long?>(), It.IsAny<object?>()), Times.Once);
     }
 
-    // TEST-54: A start date already past is refused to the model and leaves the trip with no start date, so the old day does not come back when the
-    // model calls again without one.
-    /// <summary>Keeps the state in step with a reply saying the plan now has no start date.</summary>
+    // TEST-54: A start date already past is refused to the model and leaves the trip with no start date, so the old day does not come back; no plan
+    // is made in that turn, so a second ranking without the date is refused too.
+    /// <summary>Keeps the state in step with a reply saying the day has passed, and asks for another day instead of planning.</summary>
     [Fact]
     public async Task ExecuteAsync_PastStartDate_RefusesAndClearsTheStartDate()
     {
@@ -1513,10 +1515,17 @@ public sealed class AgentToolExecutorTests
         // STEP-02: Run a ranking whose state moves the start to yesterday.
         var result = await tools.ExecuteAsync(context, Call(Input() with { State = context.State with { StartDate = new DateOnly(2026, 12, 10) } }), CancellationToken.None);
 
-        // STEP-03: Assert the call is refused with the reason, nothing is ranked and the trip has no start date.
-        result.GetProperty("status").GetString().Should().Be("invalid_arguments");
-        result.GetProperty("warnings")[0].GetString().Should().Contain("10/12/2026");
+        // STEP-03: Assert the call is refused with the reason, the turn may not plan and the trip has no start date.
+        result.GetProperty("status").GetString().Should().Be("past_start_date");
+        result.GetProperty("instruction").GetString().Should().Contain("10/12/2026");
+        context.PlanRefusal.Should().Contain("10/12/2026");
         context.State.StartDate.Should().BeNull();
+
+        // STEP-04: Run the ranking again without a start date, as the model did, and assert it is refused too.
+        var again = await tools.ExecuteAsync(context, Call(Input()), CancellationToken.None);
+        again.GetProperty("status").GetString().Should().Be("plan_refused");
+
+        // STEP-05: Verify nothing was ranked.
         reco.VerifyNoOtherCalls();
     }
 
@@ -2042,10 +2051,11 @@ public sealed class AgentToolExecutorTests
         System.Text.RegularExpressions.Regex.Unescape(result.GetRawText()).Contains("ANGI chưa có quán nào ở Hoàn Kiếm").Should().Be(empty);
     }
 
-    // TEST-74: A meal with no dish in its named place searches further step by step, stops at the first step with a dish and records it; the day's other meals keep their radius.
-    /// <summary>Implements the chosen rule: only the empty meal widens, with no question and no extra model call.</summary>
+    // TEST-74: One meal with no dish in its named place refuses the whole plan, though another meal of the day has one: no meal is searched wider,
+    // nothing is recorded as widened, the result says why, and a second ranking in the turn is refused too.
+    /// <summary>Implements the chosen rule: a place too thin for every meal gets no plan, never dishes from the areas around it.</summary>
     [Fact]
-    public async Task ExecuteAsync_MealWithoutDishInNamedPlace_WidensOnlyThatMeal()
+    public async Task ExecuteAsync_MealWithoutDishInNamedPlace_RefusesTheWholePlan()
     {
         // STEP-01: Unpack (tools, filters, context) from WideningScenario() and set context.State to a copy of context.State.
         var (tools, filters, context) = WideningScenario((filter) => filter.CompatibleMealTimeCode == "lunch" || filter.Area?.RadiusKm >= 8m ? new[] { filter.CompatibleMealTimeCode == "lunch" ? 2 : 1 } : []);
@@ -2054,12 +2064,16 @@ public sealed class AgentToolExecutorTests
         // STEP-02: Run tools.ExecuteAsync with context and keep result.
         var result = await tools.ExecuteAsync(context, Call(Input()), CancellationToken.None);
 
-        // STEP-03: Assert filters.Where(filtered).Select(filtered) equals 3m, context.State.WidenedMeals equals a new AgentWidenedMeal and 2 more.
-        filters.Where(filter => filter.CompatibleMealTimeCode == "breakfast").Select(filter => filter.Area!.RadiusKm).Should().Equal(3m, 5m, 8m);
+        // STEP-03: Assert each meal was searched once at 3 km, nothing widened, and the refusal.
+        filters.Where(filter => filter.CompatibleMealTimeCode == "breakfast").Select(filter => filter.Area!.RadiusKm).Should().Equal(3m);
         filters.Where(filter => filter.CompatibleMealTimeCode == "lunch").Select(filter => filter.Area!.RadiusKm).Should().Equal(3m);
-        context.State.WidenedMeals.Should().Equal(new AgentWidenedMeal(1, "breakfast", 8m));
-        context.Grants.Single(grant => grant.MealSlot == "breakfast").Constraints.WidenedMeals.Should().Equal(new AgentWidenedMeal(1, "breakfast", 8m));
-        result.GetProperty("mealCoverage").EnumerateArray().Should().OnlyContain(meal => meal.GetProperty("availableCount").GetInt32() > 0);
+        context.State.WidenedMeals.Should().BeNull();
+        result.GetProperty("status").GetString().Should().Be("place_too_few_restaurants");
+        result.GetProperty("place").GetString().Should().Be("Hoàn Kiếm");
+
+        // STEP-04: Run the ranking again and assert it is refused for the same reason.
+        var again = await tools.ExecuteAsync(context, Call(Input()), CancellationToken.None);
+        again.GetProperty("status").GetString().Should().Be("plan_refused");
     }
 
     // TEST-75: The same search keeps the old behaviour everywhere else; covers the whole province, GPS and a map origin.
@@ -2088,10 +2102,11 @@ public sealed class AgentToolExecutorTests
         context.State.WidenedMeals.Should().BeNull();
     }
 
-    // TEST-76: With nothing even at the largest radius the meal is reported as a real gap, and no wider radius is recorded.
-    /// <summary>Ensures widening has an end, and that the existing coverage question still covers the last case.</summary>
+    // TEST-76: A plan whose only meal has no dish in the day's named place is refused: the place is searched once, no wider radius is recorded, the trip
+    // stays as it was, and with no web search set up the instruction says so and asks for well-known dishes instead.
+    /// <summary>A named place with no dish for a meal never gets dishes from around it.</summary>
     [Fact]
-    public async Task ExecuteAsync_NoDishAtLargestRadius_ReportsGap()
+    public async Task ExecuteAsync_NoDishInNamedPlace_RefusesThePlan()
     {
         // STEP-01: Unpack (tools, filters, context) from WideningScenario() and set context.State to a copy of context.State.
         var (tools, filters, context) = WideningScenario(_ => []);
@@ -2100,10 +2115,12 @@ public sealed class AgentToolExecutorTests
         // STEP-02: Run tools.ExecuteAsync with context.
         await tools.ExecuteAsync(context, Call(Input()), CancellationToken.None);
 
-        // STEP-03: Assert filters.Select(filtered) equals 30m, context.State.WidenedMeals is null and context.MealCoverage.Single().AvailableCount is 0.
-        filters.Select(filter => filter.Area!.RadiusKm).Should().Equal(30m, 50m);
+        // STEP-03: Assert the one search, the refusal with its reason, the unchanged trip and no web search.
+        filters.Select(filter => filter.Area!.RadiusKm).Should().Equal(30m);
         context.State.WidenedMeals.Should().BeNull();
-        context.MealCoverage.Single().AvailableCount.Should().Be(0);
+        context.PlanRefusal.Should().StartWith("ANGI mới có 0 quán ở Hoàn Kiếm, chưa đủ để lập lịch 1 ngày");
+        context.NoDataWeb.Should().BeNull();
+        context.ArrangedPicks.Should().BeEmpty();
     }
 
     // TEST-77: A later search that finds dishes inside the radius drops the recorded widening, and only for that meal.
@@ -2572,11 +2589,11 @@ public sealed class AgentToolExecutorTests
         result.GetProperty("outsideTrip").EnumerateArray().Select(day => day.GetInt16()).Should().Equal(stated ? [3] : new short[] { 2, 3 });
     }
 
-    // TEST-93: A province without data sent on its own after other days of the same message were located is one day of that itinerary, not the whole message:
-    // the trip is not refused ("ngày 1 Yên Sở, ngày 2 Hồ Gươm, ngày 3 Phú Thọ", the model sent Phú Thọ again by itself).
-    /// <summary>A lone province without data after located days refuses only that day, not the trip.</summary>
+    // TEST-93: A province without data sent on its own after other days of the same message were located still refuses the message: no day of it is
+    // planned in the trip's province instead ("ngày 1 Yên Sở, ngày 2 Hồ Gươm, ngày 3 Phú Thọ", the model sent Phú Thọ again by itself).
+    /// <summary>A lone province without data after located days refuses the turn's planning.</summary>
     [Fact]
-    public async Task ExecuteAsync_ProvinceWithoutDataAfterOtherDaysLocated_IsNotTheWholeMessage()
+    public async Task ExecuteAsync_ProvinceWithoutDataAfterOtherDaysLocated_RefusesTheMessage()
     {
         // STEP-01: Prepare a two-day trip with no plan.
         var fixture = AgentTestData.Validator();
@@ -2588,17 +2605,17 @@ public sealed class AgentToolExecutorTests
         await tools.ExecuteAsync(context, LocateCall(null, new AgentLocateStop([1], "Cầu Giấy")), CancellationToken.None);
         var result = await tools.ExecuteAsync(context, LocateCall(null, new AgentLocateStop([2], "Hưng Yên", "province")), CancellationToken.None);
 
-        // STEP-03: Assert the trip is not refused and day 1 keeps its place.
-        result.GetProperty("status").GetString().Should().NotBe("province_without_data");
-        context.NoDataPlaces.Should().BeEmpty();
-        context.State.DayAreas.Should().ContainSingle(area => area.DayNumber == 1 && area.Label == "Cầu Giấy");
+        // STEP-03: Assert the message is refused and the turn may not plan.
+        result.GetProperty("status").GetString().Should().Be("province_without_data");
+        context.NoDataPlaces.Should().Equal("Hưng Yên");
+        AgentToolExecutor.PlanRefused(context).Should().Contain("Hưng Yên");
     }
 
-    // TEST-94: A whole-trip area becomes the search circle; a name nowhere on ANGI is reported as not found and changes nothing.
+    // TEST-94: A whole-trip area becomes the search circle; a name nowhere on ANGI is reported as not found, changes nothing and refuses the turn's planning.
     /// <summary>"Cầu Giấy" for the whole trip and a place outside the data take different paths.</summary>
     [Theory]
     [InlineData("Cầu Giấy", "located")]
-    [InlineData("Đà Nẵng", "not_found")]
+    [InlineData("Đà Nẵng", "place_not_found")]
     public async Task ExecuteAsync_LocatePlacesTripArea_SetsCircleOrReports(string area, string status)
     {
         // STEP-01: Create fixture through AgentTestData.Validator and get context with no plan.
@@ -2609,21 +2626,22 @@ public sealed class AgentToolExecutorTests
         // STEP-02: Run tools.ExecuteAsync with the call; a place not found with no parts first goes back once for its ward, then is reported.
         var tools = PlaceTools(fixture.Dishes.Object, fixture.Tags.Object, fixture.Routes.Object);
         var result = await tools.ExecuteAsync(context, LocateCall(area), CancellationToken.None);
-        if (status == "not_found")
+        if (status == "place_not_found")
         {
             result.GetProperty("status").GetString().Should().Be("invalid_arguments");
             result.GetProperty("warnings")[0].GetString().Should().Contain(area).And.Contain("parts");
             result = await tools.ExecuteAsync(context, LocateCall(area), CancellationToken.None);
         }
 
-        // STEP-03: Assert the status and the state.
+        // STEP-03: Assert the status, the state and whether the turn may still plan.
         result.GetProperty("status").GetString().Should().Be(status);
         context.State.OriginMode.Should().Be(status == "located" ? "pinned" : "none");
         context.State.Province.Should().Be(status == "located" ? "Hà Nội" : null);
+        (context.PlanRefusal is not null).Should().Be(status == "place_not_found");
     }
 
     // TEST-95: A place not found whose parts only repeat its own name goes back once for its ward, as one with no parts does, so the day is not left
-    // silently on the whole province. Sent again, it is reported.
+    // silently on the whole province. Sent again, it is reported and nothing is stored.
     /// <summary>The first call asks for parts; the same call again reports the place as not found.</summary>
     [Fact]
     public async Task ExecuteAsync_LocatePlacesPartsRepeatingTheName_AskOnceForTheWard()
@@ -2642,8 +2660,9 @@ public sealed class AgentToolExecutorTests
         // STEP-03: Assert the first asks for parts and the second reports the place.
         first.GetProperty("status").GetString().Should().Be("invalid_arguments");
         first.GetProperty("warnings")[0].GetString().Should().Contain("Bảo tàng Xyz").And.Contain("parts");
-        second.GetProperty("status").GetString().Should().NotBe("invalid_arguments");
-        second.GetProperty("unresolved")[0].GetString().Should().Be("Bảo tàng Xyz");
+        second.GetProperty("status").GetString().Should().Be("place_not_found");
+        second.GetProperty("notFound")[0].GetString().Should().Be("Bảo tàng Xyz");
+        context.State.DayAreas.Should().BeNullOrEmpty();
     }
 
     // TEST-96: A province ANGI has no restaurant in, the only place named ("lập lịch food tour Hưng Yên"), changes nothing and is reported
@@ -2868,14 +2887,14 @@ public sealed class AgentToolExecutorTests
         result.GetProperty("catalogProvinces").EnumerateArray().Select(name => name.GetString()).Should().Contain(name => name!.Contains("Hà Nội"));
     }
 
-    // TEST-104: Around a named place with nothing that fits, the suggestion reaches further step by step, never past WideRadiusKm, and says how far it went;
-    // a sparse place ("buffet ở Xã Đàn", Sóc Sơn) starts at WideRadiusKm instead of the 50 km it needs for 20 restaurants.
-    /// <summary>Dishes far away are never shown as "quanh" a place.</summary>
+    // TEST-104: A suggestion around a named point is searched once, within PointRadiusKm, whatever the number of restaurants around; with nothing inside
+    // it says how far it looked and never reaches into the areas around. Covers a dish inside the point's radius and one only farther out.
+    /// <summary>Dishes outside a named place are never shown as "quanh" that place.</summary>
     [Theory]
-    [InlineData(25, 8, new[] { 3.0, 5.0, 8.0 }, "suggested")]
-    [InlineData(25, 99, new[] { 3.0, 5.0, 8.0, 12.0 }, "nothing_found")]
-    [InlineData(5, 99, new[] { 12.0 }, "nothing_found")]
-    public async Task ExecuteAsync_SuggestAroundPlace_ReachesNoFurtherThanWideRadius(int restaurants, double foundFromKm, double[] searched, string status)
+    [InlineData(25, 1, "suggested")]
+    [InlineData(25, 8, "nothing_found")]
+    [InlineData(5, 99, "nothing_found")]
+    public async Task ExecuteAsync_SuggestAroundPlace_SearchesOnlyThePlace(int restaurants, double foundFromKm, string status)
     {
         // STEP-01: Restaurants at Cau Giay, and dishes that only appear once the circle is wide enough.
         var fixture = AgentTestData.Validator(AgentTestData.Dish(221));
@@ -2894,27 +2913,19 @@ public sealed class AgentToolExecutorTests
         // STEP-02: Run tools.ExecuteAsync with a suggest_dish call around Cau Giay.
         var result = await tools.ExecuteAsync(context, SuggestCallIn("Cầu Giấy"), CancellationToken.None);
 
-        // STEP-03: Assert the radii searched, the status and how far the result says it reached.
-        radii.Distinct().Select(radius => (double)radius).Should().Equal(searched);
+        // STEP-03: Assert the one radius searched, the status and that the result never says it reached further.
+        radii.Should().Equal(AgentPlaceResolver.PointRadiusKm);
         result.GetProperty("status").GetString().Should().Be(status);
-        // searchedKm only when nothing fitted, widenedKm only when the search had to reach further: sent on every success, the model repeated the radius each time.
-        if (status == "suggested")
-        {
-            result.GetProperty("widenedKm").GetDecimal().Should().Be(8m);
-            result.GetProperty("searchedKm").ValueKind.Should().Be(JsonValueKind.Null);
-        }
-        else
-        {
-            result.GetProperty("searchedKm").GetDecimal().Should().Be((decimal)searched[^1]);
-            result.GetProperty("widenedKm").ValueKind.Should().Be(JsonValueKind.Null);
-        }
+        result.GetProperty("widenedKm").ValueKind.Should().Be(JsonValueKind.Null);
+        if (status == "nothing_found") result.GetProperty("searchedKm").GetDecimal().Should().Be(AgentPlaceResolver.PointRadiusKm);
     }
 
-    // TEST-105: A whole-trip zone stores all its circles and leaves the wording to the model; a zone with no place found keeps the province it named.
-    /// <summary>"Nội đô Hà Nội" read as several places searches all of them; when none is found the trip still knows it is in Hà Nội.</summary>
+    // TEST-105: A whole-trip zone stores all its circles and leaves the wording to the model; a zone with no place found is reported as not found and
+    // stores nothing.
+    /// <summary>"Nội đô Hà Nội" read as several places searches all of them; when none is found nothing changes and the turn may not plan.</summary>
     [Theory]
     [InlineData(new[] { "Cầu Giấy", "Hoàn Kiếm" }, "located")]
-    [InlineData(new[] { "abcde xyz" }, "zone_unresolved")]
+    [InlineData(new[] { "abcde xyz" }, "place_not_found")]
     public async Task ExecuteAsync_LocatePlacesZone_StoresCirclesOrKeepsProvince(string[] parts, string status)
     {
         // STEP-01: Create fixture and context with no plan, and the call of a zone.
@@ -2928,7 +2939,7 @@ public sealed class AgentToolExecutorTests
 
         // STEP-03: Assert the status, the stored zone and the report the model words.
         result.GetProperty("status").GetString().Should().Be(status);
-        context.State.Province.Should().Be("Hà Nội");
+        context.State.Province.Should().Be(status == "located" ? "Hà Nội" : null);
         var zone = result.GetProperty("zones")[0];
         zone.GetProperty("searchScope").GetString().Should().Be(status == "located" ? "zone" : "province");
         context.State.OriginZone?.Length.Should().Be(status == "located" ? 2 : null);
@@ -4453,7 +4464,8 @@ public sealed class AgentToolExecutorTests
     }
 
     // TEST-164: One amount for lunch and dinner together (mealsBudget 100k) limits each meal to the amount minus the other meal's cheapest dish, so no
-    // 150k dish shows; the cheapest of each meal and their sum say the amount fits, and each meal lists its dishes under the community label.
+    // 150k dish shows; the cheapest of each meal and their sum say the amount fits, and each meal lists its dishes, none liked yet, under the label of
+    // other dishes on ANGI rather than the community's.
     /// <summary>Lunch is capped at 55k and dinner at 60k; cheapestTotal is 85k and fits; the list keeps its basis labels per meal.</summary>
     [Fact]
     public async Task ExecuteAsync_SuggestSeveralMealsWithOneAmount_CapsEachMealByTheOthersCheapest()
@@ -4487,9 +4499,10 @@ public sealed class AgentToolExecutorTests
         result.GetProperty("mealsBudgetFits").GetBoolean().Should().BeTrue();
         result.GetProperty("capByMeal").EnumerateArray().Select(meal => meal.GetProperty("maxPrice").GetDecimal()).Should().Equal(55000, 60000);
 
-        // STEP-04: Assert the list shows each meal under its label with the community group label inside.
+        // STEP-04: Assert the list shows each meal under its label with the group label of other dishes on ANGI inside.
         var reply = AgentDishSuggestionPolicy.FillSlots("Được nhé. {dishes}", context.DishSuggestion);
-        reply.Should().Contain("Bữa trưa:").And.Contain("Bữa tối:").And.Contain(AgentDishSuggestionPolicy.CommunityLabel).And.NotContain("150.000");
+        reply.Should().Contain("Bữa trưa:").And.Contain("Bữa tối:").And.Contain(AgentDishSuggestionPolicy.CatalogLabel)
+            .And.NotContain(AgentDishSuggestionPolicy.CommunityLabel).And.NotContain("150.000");
     }
 
     // TEST-165: A dish name matches only when its words stand together and in order; a query without accents is compared without them.
@@ -4885,5 +4898,195 @@ public sealed class AgentToolExecutorTests
         context.NoDataWeb.Should().Be(AgentToolExecutor.CurrentPositionLabel);
         query.Should().Contain("21.0300, 105.8500");
         AgentOrchestrator.NoDataWebReply(context.NoDataWeb!).Should().StartWith("ANGI chưa có quán nào trong vòng 10 km quanh vị trí hiện tại của bạn");
+    }
+
+    // TEST-183: Each found specialty is marked with what backs it, in one list: a dish with likes says how many and keeps the community basis, a dish
+    // with neither likes nor a well-reviewed restaurant has no mark and the catalog basis.
+    /// <summary>Phở bò with likes is marked with its likes; Bún chả with none has no mark.</summary>
+    [Fact]
+    public async Task ExecuteAsync_SuggestSpecialties_MarksWhatBacksEachDish()
+    {
+        // STEP-01: Prepare a liked and an unliked specialty, each at its own restaurant, and tools with no taste profile.
+        var liked = Named(1, "Phở bò", ProdTags.Main, ProdTags.Noodle); liked.LikeCount = 2; liked.RestaurantId = 1;
+        var unliked = Named(2, "Bún chả", ProdTags.Main, ProdTags.Noodle); unliked.RestaurantId = 2;
+        var fixture = AgentTestData.Validator(liked, unliked);
+        fixture.Tags.Setup(x => x.GetTagsAsync(null, It.IsAny<CancellationToken>())).ReturnsAsync(ProdTags.All);
+        fixture.Dishes.Setup(x => x.GetCandidateIdsAsync(It.IsAny<DishCandidateFilter>(), It.IsAny<int>(), It.IsAny<CancellationToken>())).ReturnsAsync([1, 2]);
+        var context = AgentTestData.Context();
+        context.State = new AgentState { Province = "Thành phố Hà Nội" };
+        var tools = new AgentToolExecutor(fixture.Dishes.Object, fixture.Tags.Object, Mock.Of<IRecommendationService>(), new(), new(fixture.Routes.Object), new(), Mock.Of<IAgentTelemetry>());
+        var call = new AgentToolCall("s", "suggest_dish", JsonSerializer.SerializeToElement(new AgentSuggestionInput(TagIds: [], ExcludeTagIds: [], TasteTargets: [], Count: 10, Mixed: true,
+            Specialties: [new AgentSpecialty("Phở bò", "Món phở nổi tiếng", []), new AgentSpecialty("Bún chả", "Thịt nướng ăn với bún", [])]), AgentJson.Options));
+
+        // STEP-02: Run the suggestion.
+        await tools.ExecuteAsync(context, call, CancellationToken.None);
+
+        // STEP-03: Assert each dish's basis and mark, both lines in the one specialty list.
+        context.DishSuggestion!.Dishes.Should().Contain(dish => dish.Name == "Phở bò" && dish.Basis == AgentSuggestionBasis.Community && dish.Marks == "👍 2 lượt thích")
+            .And.Contain(dish => dish.Name == "Bún chả" && dish.Basis == AgentSuggestionBasis.Catalog && dish.Marks == null);
+        context.DishSuggestion.FixedReply.Should().Contain("- Phở bò: Phở bò ở").And.Contain("(👍 2 lượt thích)").And.Contain("- Bún chả: Bún chả ở")
+            .And.NotContain(AgentDishSuggestionPolicy.CommunityLabel);
+    }
+
+    // TEST-184: An ordinary suggestion of several dishes puts under the community label only dishes with more likes than dislikes or a restaurant
+    // reviewed well by at least 3 people; covers a liked dish, a dish of a well-reviewed restaurant, and a dish with neither, which is shown apart.
+    /// <summary>The community group is backed by likes or reviews; the rest of the list is labelled as other dishes on ANGI.</summary>
+    [Fact]
+    public async Task ExecuteAsync_SuggestMixed_CommunityGroupHoldsOnlyBackedDishes()
+    {
+        // STEP-01: Prepare three main dishes at three restaurants: one liked, one at a well-reviewed restaurant, one with neither.
+        var liked = Named(1, "Phở bò", ProdTags.Main); liked.LikeCount = 1; liked.RestaurantId = 1;
+        var reviewed = Named(2, "Cơm gà", ProdTags.Main); reviewed.RestaurantId = 2; reviewed.Restaurant.RatingCount = 5; reviewed.Restaurant.RatingAvg = 4.5m;
+        var plain = Named(3, "Bún riêu", ProdTags.Main); plain.RestaurantId = 3; plain.Restaurant.RatingCount = 5; plain.Restaurant.RatingAvg = 3.5m;
+        var fixture = AgentTestData.Validator(liked, reviewed, plain);
+        fixture.Tags.Setup(x => x.GetTagsAsync(null, It.IsAny<CancellationToken>())).ReturnsAsync(ProdTags.All);
+        fixture.Dishes.Setup(x => x.GetCandidateIdsAsync(It.IsAny<DishCandidateFilter>(), It.IsAny<int>(), It.IsAny<CancellationToken>())).ReturnsAsync([1, 2, 3]);
+        var context = AgentTestData.Context();
+        context.State = new AgentState { Province = "Thành phố Hà Nội" };
+        var tools = new AgentToolExecutor(fixture.Dishes.Object, fixture.Tags.Object, Mock.Of<IRecommendationService>(), new(), new(fixture.Routes.Object), new(), Mock.Of<IAgentTelemetry>());
+        var call = new AgentToolCall("s", "suggest_dish", JsonSerializer.SerializeToElement(new AgentSuggestionInput(TagIds: [], ExcludeTagIds: [], TasteTargets: [], Count: 3), AgentJson.Options));
+
+        // STEP-02: Run the suggestion.
+        await tools.ExecuteAsync(context, call, CancellationToken.None);
+
+        // STEP-03: Assert the liked and the well-reviewed dish are the community's and the third is shown as another dish on ANGI.
+        context.DishSuggestion!.Dishes.Where(dish => dish.Basis == AgentSuggestionBasis.Community).Select(dish => dish.Name).Should().BeEquivalentTo(["Phở bò", "Cơm gà"]);
+        context.DishSuggestion.Dishes.Should().ContainSingle(dish => dish.Basis == AgentSuggestionBasis.Catalog).Which.Name.Should().Be("Bún riêu");
+    }
+
+    // TEST-185: A place the model says lies in a province without data ("Quận 1" of Thành phố Hồ Chí Minh) refuses the whole itinerary, even beside a day
+    // located in the trip's province, and stores nothing; a town the model read as a province but placed in a catalog province is located as usual.
+    /// <summary>Covers a no-data district next to a located day, and a town read as a province inside Hà Nội.</summary>
+    [Theory]
+    [InlineData("Quận 1", "ward", "Thành phố Hồ Chí Minh", "province_without_data")]
+    [InlineData("Thị xã Giấy", "province", "Hà Nội", "located")]
+    public async Task ExecuteAsync_LocatePlacesInProvinceWithoutData_RefusesTheItinerary(string place, string kind, string province, string status)
+    {
+        // STEP-01: Prepare a two-day trip with no plan, and stops for the place and for Cầu Giấy.
+        var fixture = AgentTestData.Validator();
+        var context = AgentTestData.Context();
+        context.State = new AgentState { Province = "Hà Nội", NumDays = 2 };
+        var before = context.State;
+        var call = LocateCall(null, new AgentLocateStop([1], place, kind, ["Cầu Giấy"], province), new AgentLocateStop([2], "Cầu Giấy", "ward", null, "Hà Nội"));
+
+        // STEP-02: Run the call.
+        var result = await PlaceTools(fixture.Dishes.Object, fixture.Tags.Object, fixture.Routes.Object).ExecuteAsync(context, call, CancellationToken.None);
+
+        // STEP-03: Assert the status, and that a refusal stores nothing and blocks planning while a located town stores both days.
+        result.GetProperty("status").GetString().Should().Be(status);
+        if (status == "province_without_data")
+        {
+            result.GetProperty("provincesWithoutData").EnumerateArray().Select(name => name.GetString()).Should().Equal("Quận 1 (Thành phố Hồ Chí Minh)");
+            context.State.Should().BeSameAs(before);
+            AgentToolExecutor.PlanRefused(context).Should().NotBeNull();
+        }
+        else
+        {
+            context.State.DayAreas!.Select(area => area.DayNumber).Should().BeEquivalentTo(new short[] { 1, 2 });
+            AgentToolExecutor.PlanRefused(context).Should().BeNull();
+        }
+    }
+
+    // TEST-186: Once a turn may not plan (a place not found), get_recommendation and edit_plan answer plan_refused with the instruction and rank nothing,
+    // so the model cannot fall back to dishes from the whole province.
+    /// <summary>Both planning tools are refused after a place the turn could not find.</summary>
+    [Fact]
+    public async Task ExecuteAsync_PlanningToolsAfterPlaceNotFound_AreRefused()
+    {
+        // STEP-01: Prepare tools over a mocked ranking and a context whose turn could not find a place.
+        var fixture = AgentTestData.Validator(); var reco = new Mock<IRecommendationService>();
+        var tools = new AgentToolExecutor(fixture.Dishes.Object, fixture.Tags.Object, reco.Object, new(), new(fixture.Routes.Object), new(), Mock.Of<IAgentTelemetry>());
+        var context = AgentTestData.Context();
+        context.PlanRefusal = string.Format(System.Globalization.CultureInfo.InvariantCulture, AgentToolExecutor.PlaceNotFoundRefusal, "phố Hoa Hồng Vàng", "");
+
+        // STEP-02: Call get_recommendation and edit_plan.
+        var ranking = await tools.ExecuteAsync(context, Call(Input()), CancellationToken.None);
+        var edit = await tools.ExecuteAsync(context, Call(new AgentEditOp("add", DayNumber: 1, MealSlot: "lunch", DishName: "Phở bò")), CancellationToken.None);
+
+        // STEP-03: Assert both are refused with the instruction naming the place.
+        foreach (var result in new[] { ranking, edit })
+        {
+            result.GetProperty("status").GetString().Should().Be("plan_refused");
+            result.GetProperty("instruction").GetString().Should().Contain("phố Hoa Hồng Vàng");
+        }
+
+        // STEP-04: Verify nothing was ranked.
+        reco.VerifyNoOtherCalls();
+    }
+    // TEST-187: A specialty named with its province ("Phở Hà Nội") is found by the single word left without the province, only in dish names that word
+    // begins, so a dish merely holding it ("Bánh phở chiên") is not that specialty.
+    /// <summary>"Phở Hà Nội" finds Phở bò chín, not Bánh phở chiên, and is not listed as missing from ANGI.</summary>
+    [Fact]
+    public async Task ExecuteAsync_SuggestSpecialties_ProvinceNameLeavesOneWord()
+    {
+        // STEP-01: Prepare a phở dish and a dish only holding the word, at different restaurants.
+        var pho = Named(1, "Phở bò chín", ProdTags.Main, ProdTags.Noodle); pho.RestaurantId = 1;
+        var fried = Named(2, "Bánh phở chiên", ProdTags.Main, ProdTags.Noodle); fried.RestaurantId = 2;
+        var fixture = AgentTestData.Validator(pho, fried);
+        fixture.Tags.Setup(x => x.GetTagsAsync(null, It.IsAny<CancellationToken>())).ReturnsAsync(ProdTags.All);
+        fixture.Dishes.Setup(x => x.GetCandidateIdsAsync(It.IsAny<DishCandidateFilter>(), It.IsAny<int>(), It.IsAny<CancellationToken>())).ReturnsAsync([1, 2]);
+        var context = AgentTestData.Context();
+        context.State = new AgentState { Province = "Thành phố Hà Nội" };
+        var tools = new AgentToolExecutor(fixture.Dishes.Object, fixture.Tags.Object, Mock.Of<IRecommendationService>(), new(), new(fixture.Routes.Object), new(), Mock.Of<IAgentTelemetry>());
+        var call = new AgentToolCall("s", "suggest_dish", JsonSerializer.SerializeToElement(new AgentSuggestionInput(TagIds: [], ExcludeTagIds: [], TasteTargets: [], Count: 10, Mixed: true,
+            Specialties: [new AgentSpecialty("Phở Hà Nội", "Món phở nổi tiếng", [])]), AgentJson.Options));
+
+        // STEP-02: Run the suggestion.
+        var result = await tools.ExecuteAsync(context, call, CancellationToken.None);
+
+        // STEP-03: Assert only the phở dish is shown under its specialty and nothing is listed as missing.
+        DishNames(result).Should().Equal("Phở bò chín");
+        context.DishSuggestion!.Dishes.Single().Specialty.Should().Be("Phở Hà Nội");
+        result.GetProperty("specialtiesNotOnAngi").EnumerateArray().Should().BeEmpty();
+    }
+
+    // TEST-188: Each specialty shows at most two restaurants, chosen by likes, then the restaurant's rating; a second dish of a restaurant already shown
+    // for that specialty is skipped, and a dish with neither likes nor rating waits behind them.
+    /// <summary>Phở: the liked dish, then the well-rated restaurant; the same restaurant's other phở and the unrated phở are left out.</summary>
+    [Fact]
+    public async Task ExecuteAsync_SuggestSpecialties_TwoRestaurantsByLikesThenRating()
+    {
+        // STEP-01: Prepare four phở dishes: liked at restaurant 1, another at restaurant 1, one at a well-rated restaurant 2, one at an unrated restaurant 3.
+        var liked = Named(1, "Phở bò chín", ProdTags.Main, ProdTags.Noodle); liked.RestaurantId = 1; liked.LikeCount = 3;
+        var sameRestaurant = Named(2, "Phở bò tái", ProdTags.Main, ProdTags.Noodle); sameRestaurant.RestaurantId = 1; sameRestaurant.LikeCount = 1;
+        var rated = Named(3, "Phở gà", ProdTags.Main, ProdTags.Noodle); rated.RestaurantId = 2; rated.Restaurant.RatingAvg = 4.5m; rated.Restaurant.RatingCount = 10;
+        var plain = Named(4, "Phở trộn", ProdTags.Main, ProdTags.Noodle); plain.RestaurantId = 3;
+        var fixture = AgentTestData.Validator(plain, rated, sameRestaurant, liked);
+        fixture.Tags.Setup(x => x.GetTagsAsync(null, It.IsAny<CancellationToken>())).ReturnsAsync(ProdTags.All);
+        fixture.Dishes.Setup(x => x.GetCandidateIdsAsync(It.IsAny<DishCandidateFilter>(), It.IsAny<int>(), It.IsAny<CancellationToken>())).ReturnsAsync([4, 3, 2, 1]);
+        var context = AgentTestData.Context();
+        context.State = new AgentState { Province = "Thành phố Hà Nội" };
+        var tools = new AgentToolExecutor(fixture.Dishes.Object, fixture.Tags.Object, Mock.Of<IRecommendationService>(), new(), new(fixture.Routes.Object), new(), Mock.Of<IAgentTelemetry>());
+        var call = new AgentToolCall("s", "suggest_dish", JsonSerializer.SerializeToElement(new AgentSuggestionInput(TagIds: [], ExcludeTagIds: [], TasteTargets: [], Count: 10, Mixed: true,
+            Specialties: [new AgentSpecialty("Phở", "Món phở nổi tiếng", [])]), AgentJson.Options));
+
+        // STEP-02: Run the suggestion.
+        await tools.ExecuteAsync(context, call, CancellationToken.None);
+
+        // STEP-03: Assert the two dishes shown, in order, with what backs each.
+        context.DishSuggestion!.Dishes.Select(dish => dish.Name).Should().Equal("Phở bò chín", "Phở gà");
+        context.DishSuggestion.Dishes.Select(dish => dish.Marks).Should().Equal("👍 3 lượt thích", "⭐ quán 4,5/5, 10 đánh giá");
+    }
+
+    // TEST-189: A plan refused because its named place has too few restaurants starts a web search for that place when one is left, and the turn's reply
+    // opens with the reason instead of saying ANGI has no data there.
+    /// <summary>The refusal says how many restaurants ANGI has there and searches the web for the place.</summary>
+    [Fact]
+    public async Task ExecuteAsync_PlaceTooFewRestaurants_SearchesTheWeb()
+    {
+        // STEP-01: Prepare a one-day plan at Hoan Kiem whose breakfast has no dish there, and a web search that records its words.
+        var (tools, _, context) = WideningScenario(filter => filter.CompatibleMealTimeCode == "lunch" ? [2] : []);
+        context.State = context.State with { Province = "Da Nang", NumDays = 1, MealSlots = ["breakfast", "lunch"], DayAreas = [new(1, "Hoàn Kiếm", 16.05m, 108.2m, 3m)] };
+        string? query = null;
+        context.WebStarter = words => { query = words; return Task.FromResult(new AgentWebResult("ok", [], null, 1, 0, 0, 0, 0, 1, 5)); };
+
+        // STEP-02: Run the ranking.
+        var result = await tools.ExecuteAsync(context, Call(Input()), CancellationToken.None);
+
+        // STEP-03: Assert the web search for the place and the reply's opening.
+        result.GetProperty("webSearch").GetBoolean().Should().BeTrue();
+        query.Should().Contain("Hoàn Kiếm, Da Nang");
+        context.NoDataWeb.Should().Be("Hoàn Kiếm");
+        context.NoDataWebOpening.Should().StartWith("ANGI mới có 0 quán ở Hoàn Kiếm, chưa đủ để lập lịch 1 ngày").And.EndWith("mình tìm tham khảo trên web cho bạn nè:");
     }
 }
