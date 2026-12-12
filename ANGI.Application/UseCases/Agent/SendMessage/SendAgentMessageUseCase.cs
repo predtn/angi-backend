@@ -243,6 +243,14 @@ public sealed class SendAgentMessageUseCase(IValidator<SendAgentMessageRequestDt
             // turn resolve it to a branch with a longer name (Round 3, AG-22: a branch was picked on the first turn without asking).
             if (context is { AmbiguousNames.Count: > 0 })
                 prepared = prepared with { State = prepared.State with { CatalogChoices = [.. (prepared.State.CatalogChoices ?? []).Concat(context.AmbiguousNames).Distinct().TakeLast(10)] } };
+            // Every turn path ends here, so a slot no path could fill (the model wrote {dishes} after a search that found nothing) is removed once for all
+            // of them, before the web block is added.
+            var (spoken, dropped) = AgentReplySlots.Clean(prepared.Reply, prepared.Snapshot);
+            if (dropped.Length > 0)
+            {
+                telemetry.Record("reply_slot_dropped", id, message.TurnId, attemptId, new { dropped, prepared.Action });
+                prepared = prepared with { Reply = spoken };
+            }
             // STEP-33: The web search ends within its own timeout (a failure, timeout or used-up daily limit gives a short notice, not an error); on a web turn
             // its block is the whole reply.
             // A dish ANGI holds under no name this turn: the reply gets what the web knows about where to eat it, within the user's daily web searches (when
