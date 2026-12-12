@@ -129,7 +129,8 @@ public static class AgentDishSuggestionPolicy
                 ? $"{heading}\n{string.Join('\n', indexes.Where(index => suggestion.Dishes[index].Basis == basis).Select(index => Line(suggestion.Dishes[index], index)))}" : "";
             var body = indexes.Length == 0 ? "- Chưa có món phù hợp."
                 : indexes.Any(index => suggestion.Dishes[index].Basis is not null)
-                    ? string.Join('\n', new[] { Basis(AgentSuggestionBasis.Personalized, PersonalizedLabel), Basis(AgentSuggestionBasis.Community, CommunityLabel) }.Where(part => part.Length > 0))
+                    ? string.Join('\n', new[] { Basis(AgentSuggestionBasis.Personalized, PersonalizedLabel), Basis(AgentSuggestionBasis.Community, CommunityLabel),
+                        Basis(AgentSuggestionBasis.Catalog, CatalogLabel) }.Where(part => part.Length > 0))
                     : string.Join('\n', indexes.Select(index => Line(suggestion.Dishes[index], index)));
             parts.Add($"{char.ToUpperInvariant(label[0])}{label[1..]}:\n{body}");
             at += group.Count;
@@ -199,9 +200,12 @@ public static class AgentDishSuggestionPolicy
     public const string CommunityByTasteLabel = "👥 Đúng vị bạn nêu, được cộng đồng ANGI yêu thích:";
     // The AI group follows what was asked (a meal, a taste, a kind), so its label no longer says "đặc trưng nơi này".
     public const string AiLabel = "✨ Theo hiểu biết của AI:";
-    public const string SpecialtyPersonalizedLabel = "🎯 Đặc sản hợp khẩu vị của bạn:";
-    public const string SpecialtyCommunityLabel = "👥 Đặc sản được cộng đồng ANGI yêu thích:";
+    // A place's specialties are one list, specialty by specialty: what backs each dish (likes, rating, taste) is a mark on its line, never a group of its own,
+    // so one specialty is never split between groups.
+    public const string SpecialtyLabel = "📍 Đặc sản có trên ANGI:";
     public const string SpecialtyAiLabel = "✨ Đặc sản AI biết, chưa có trên ANGI:";
+    // Dishes that fit the request with neither a taste ranking nor community likes or reviews behind them.
+    public const string CatalogLabel = "📍 Món khác có trên ANGI:";
     public const string NoTasteNote = "(Bạn chưa có hồ sơ khẩu vị nên chưa có nhóm hợp khẩu vị riêng; làm khảo sát khẩu vị để mình gợi ý sát hơn nhé.)";
 
     /// <summary>
@@ -217,11 +221,18 @@ public static class AgentDishSuggestionPolicy
                 (suggestion.AiArea is not null ? " (ANGI chưa có quán quanh đây, chỉ để tham khảo)" : " (chưa có trên ANGI, chỉ để tham khảo)")));
         string Group(string basis) => string.Join('\n', suggestion.Dishes.Select((dish, index) => (dish, index)).Where(pair => pair.dish.Basis == basis)
             .Select(pair => Line(pair.dish, pair.index) + (pair.dish.Note is { Length: > 0 } note ? $" ({note}; có trên ANGI)" : "")));
-        var personal = Group(AgentSuggestionBasis.Personalized);
-        if (personal.Length > 0) groups.Add($"{(suggestion.Specialty ? SpecialtyPersonalizedLabel : PersonalizedLabel)}\n{personal}");
-        else if (suggestion.NoTasteProfile) groups.Add(NoTasteNote);
-        var communityLabel = suggestion.Specialty ? SpecialtyCommunityLabel : suggestion.CommunityByTaste ? CommunityByTasteLabel : CommunityLabel;
-        if (Group(AgentSuggestionBasis.Community) is { Length: > 0 } community) groups.Add($"{communityLabel}\n{community}");
+        if (suggestion.Specialty)
+            groups.Add($"{SpecialtyLabel}\n" + string.Join('\n', suggestion.Dishes.Select((dish, index) => (dish.Specialty is { Length: > 0 } specialty ? $"- {specialty}: " : "- ") +
+                Line(dish, index)[2..] + (dish.Marks is { Length: > 0 } marks ? $" ({marks})" : ""))));
+        else
+        {
+            var personal = Group(AgentSuggestionBasis.Personalized);
+            if (personal.Length > 0) groups.Add($"{PersonalizedLabel}\n{personal}");
+            else if (suggestion.NoTasteProfile) groups.Add(NoTasteNote);
+            var communityLabel = suggestion.CommunityByTaste ? CommunityByTasteLabel : CommunityLabel;
+            if (Group(AgentSuggestionBasis.Community) is { Length: > 0 } community) groups.Add($"{communityLabel}\n{community}");
+            if (Group(AgentSuggestionBasis.Catalog) is { Length: > 0 } catalog) groups.Add($"{CatalogLabel}\n{catalog}");
+        }
         var ai = Group(AgentSuggestionBasis.AiKnowledge);
         var names = string.Join('\n', suggestion.AiOnly.Select(dish => $"- {dish.Name}{(dish.Reason.Length > 0 ? $": {dish.Reason}" : "")}" +
             (dish.OnAngi ? " (có trên ANGI, xem ở trên)" : suggestion.AiArea is not null ? " (ANGI chưa có quán quanh đây, chỉ để tham khảo)"

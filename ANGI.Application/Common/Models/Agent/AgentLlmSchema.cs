@@ -132,10 +132,11 @@ public static class AgentLlmSchema
         ["locate_places"] = Obj(new()
         {
             ["tripArea"] = Nullable(Scalar("string")), ["tripAreaKind"] = Nullable(Choice(PlaceKinds)), ["tripAreaParts"] = Nullable(ArrayOf(Scalar("string"))),
+            ["tripAreaProvince"] = Nullable(Scalar("string")),
             ["stops"] = ArrayOf(Obj(new()
             {
                 ["days"] = ArrayOf(Scalar("integer")), ["place"] = Nullable(Scalar("string")),
-                ["kind"] = Nullable(Choice(PlaceKinds)), ["parts"] = Nullable(ArrayOf(Scalar("string")))
+                ["kind"] = Nullable(Choice(PlaceKinds)), ["parts"] = Nullable(ArrayOf(Scalar("string"))), ["province"] = Nullable(Scalar("string"))
             }))
         })
     };

@@ -83,6 +83,9 @@ public sealed record AgentState
     /// </summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public AgentZoneCircle[]? OriginZone { get; init; }
+    /// <summary>Backend-owned wards of a whole-trip place named as a ward ("Hoàn Kiếm"): only restaurants in them count as inside the trip's area.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string[]? OriginWards { get; init; }
     /// <summary>Backend-owned meals with no dish inside their named place, searched further out; only these meals may use the wider radius.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public AgentWidenedMeal[]? WidenedMeals { get; init; }
@@ -165,17 +168,27 @@ public sealed record AgentFarMeal(short DayNumber, string MealSlot, double? Near
 /// <summary>Where the traveler is on one day; that day's dishes are searched within the radius around this point.</summary>
 /// <param name="District">The district around that point, shown to the user so a wrongly located place is noticed before any dish is chosen.</param>
 /// <param name="Zone">For a zone read as several places: every circle of the day's area, the first one equal to this point and radius; null for one place.</param>
-public sealed record AgentDayArea(short DayNumber, string Label, decimal Latitude, decimal Longitude, decimal RadiusKm, string? District = null, AgentZoneCircle[]? Zone = null)
+/// <param name="Wards">For a place named as a ward: the wards its restaurants must be in, so the day never takes in the wards around it; null otherwise.</param>
+public sealed record AgentDayArea(short DayNumber, string Label, decimal Latitude, decimal Longitude, decimal RadiusKm, string? District = null, AgentZoneCircle[]? Zone = null,
+    string[]? Wards = null)
 {
-    /// <summary>Equal when every field and every zone circle match, so a day read back from storage equals the day it was saved from.</summary>
+    /// <summary>Equal when every field, every ward and every zone circle match, so a day read back from storage equals the day it was saved from.</summary>
     public bool Equals(AgentDayArea? other) => other is not null && DayNumber == other.DayNumber && Label == other.Label && Latitude == other.Latitude &&
-        Longitude == other.Longitude && RadiusKm == other.RadiusKm && District == other.District && (Zone ?? []).SequenceEqual(other.Zone ?? []);
+        Longitude == other.Longitude && RadiusKm == other.RadiusKm && District == other.District && (Wards ?? []).SequenceEqual(other.Wards ?? []) &&
+        (Zone ?? []).SequenceEqual(other.Zone ?? []);
 
     public override int GetHashCode() => HashCode.Combine(DayNumber, Label, Latitude, Longitude, RadiusKm, District, Zone?.Length ?? 0);
 }
 
-/// <summary>One located place of a zone: a circle the zone's dishes may fall in.</summary>
-public sealed record AgentZoneCircle(string Label, decimal Latitude, decimal Longitude, decimal RadiusKm);
+/// <summary>One located place of a zone: a circle the zone's dishes may fall in, bound to its wards when the place is a ward.</summary>
+public sealed record AgentZoneCircle(string Label, decimal Latitude, decimal Longitude, decimal RadiusKm, string[]? Wards = null)
+{
+    /// <summary>Equal when every field and every ward match, so a circle read back from storage equals the circle it was saved from.</summary>
+    public bool Equals(AgentZoneCircle? other) => other is not null && Label == other.Label && Latitude == other.Latitude && Longitude == other.Longitude &&
+        RadiusKm == other.RadiusKm && (Wards ?? []).SequenceEqual(other.Wards ?? []);
+
+    public override int GetHashCode() => HashCode.Combine(Label, Latitude, Longitude, RadiusKm, Wards?.Length ?? 0);
+}
 
 /// <summary>One meal whose search reached this radius around its named place, because nearer restaurants have nothing for it.</summary>
 public sealed record AgentWidenedMeal(short DayNumber, string MealSlot, decimal RadiusKm);
@@ -399,10 +412,15 @@ public sealed class AgentContext
     /// so it does not repeat the dishes just arranged for those days.
     /// </summary>
     public Dictionary<(short DayNumber, string MealSlot), string> ArrangedNames { get; } = [];
-    /// <summary>Meals this turn left empty because no dish was close enough: none within 12 km of the place named for the day, or none within 10 km of the day's other meals.</summary>
+    /// <summary>Meals this turn left empty because no dish was close enough: none inside the place named for the day, or none within 10 km of the day's other meals.</summary>
     public List<AgentFarMeal> FarMeals { get; } = [];
     /// <summary>Provinces without ANGI data that were the only places located this turn: no plan is drafted in this turn (AgentOrchestrator).</summary>
     public List<string> NoDataPlaces { get; } = [];
+    /// <summary>
+    /// Why no plan may be made or changed this turn (a place that could not be found, a start date already past), as the instruction the model gets:
+    /// get_recommendation and edit_plan refuse, and a draft goes back once, then is dropped (AgentOrchestrator). Null when planning is allowed.
+    /// </summary>
+    public string? PlanRefusal { get; set; }
     /// <summary>How far the first meal of each day the backend arranged this turn is from the place named for that day; a draft starting beyond 12 km and more than 1 km farther than this goes back once (AgentOrchestrator.FarStarts).</summary>
     public Dictionary<short, double> ClusteredStartKm { get; } = [];
     /// <summary>Starts this turn's web search for the given words; null when the web search is not available. Set by the use case, called at most once.</summary>
@@ -413,6 +431,8 @@ public sealed class AgentContext
     public Func<bool>? WebLeft { get; set; }
     /// <summary>The province without ANGI data this turn searched the web for: the turn answers with the web places alone.</summary>
     public string? NoDataWeb { get; set; }
+    /// <summary>The opening of that web reply when the place has some ANGI data but too little for the plan; null for a place with none.</summary>
+    public string? NoDataWebOpening { get; set; }
     /// <summary>The web search running beside this turn (asked by the composer's web switch or by the read step's webSearch flag).</summary>
     public Task<AgentWebResult>? WebTask { get; set; }
 
@@ -438,8 +458,10 @@ public sealed record AgentMealCoverage(short DayNumber, string MealSlot, int Ava
 /// from common knowledge that the catalog holds); set by the backend, never by the model.</param>
 /// <param name="Note">For an ai_knowledge dish, the model's one-line reason.</param>
 /// <param name="Hours">The restaurant's weekly opening hours in short form ('T2–CN 07:00–22:00'), or a note that it has not listed them.</param>
+/// <param name="Specialty">For a specialty suggestion: the specialty this dish is found for ("Phở"), shown before it.</param>
+/// <param name="Marks">For a specialty suggestion: what backs the dish, in words (likes, the restaurant's rating, a fit with the user's taste); null for none.</param>
 public sealed record AgentSuggestedDish(string Name, string Restaurant, decimal Price, string? Address, string? Meals = null, int DishId = 0, long RestaurantId = 0,
-    string? Basis = null, string? Note = null, string? Hours = null);
+    string? Basis = null, string? Note = null, string? Hours = null, string? Specialty = null, string? Marks = null);
 
 /// <summary>A dish the model named from common knowledge for a broad suggestion: its name and a one-line reason. OnAngi marks a name the catalog holds that
 /// the list above already shows. Aliases are other usual spellings the model gives ("Cafe trứng" for "Cà phê trứng"), used only for the catalog lookup.</summary>
@@ -450,6 +472,8 @@ public static class AgentSuggestionBasis
 {
     public const string Personalized = "personalized";
     public const string Community = "community";
+    /// <summary>On ANGI and fitting the request, with neither a taste ranking nor community likes or reviews behind it.</summary>
+    public const string Catalog = "catalog";
     public const string AiKnowledge = "ai_knowledge";
 }
 

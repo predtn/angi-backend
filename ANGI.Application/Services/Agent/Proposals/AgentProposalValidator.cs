@@ -205,7 +205,7 @@ public sealed class AgentProposalValidator(IDishRepository dishes, ITagRepositor
             if (!ProvinceSearch.Same(dish.Restaurant.ProvinceName, state.Province) ||
                 state.ExcludeTagIds.Any(tagSet.Contains) || !AgentScopedPlanning.FitsTags(tagSet, state.TagIds, allTags) ||
                 state.MaxPricePerMeal.HasValue && dish.Price > state.MaxPricePerMeal ||
-                AgentScopedPlanning.MealArea(state, item.DayNumber, item.MealSlot) is { } area && !area.Contains(dish.Restaurant.Latitude, dish.Restaurant.Longitude))
+                AgentScopedPlanning.MealArea(state, item.DayNumber, item.MealSlot) is { } area && !area.Contains(dish.Restaurant.Latitude, dish.Restaurant.Longitude, dish.Restaurant.Ward))
                 errors.Add($"Món {item.DishId} không đáp ứng ràng buộc chuyến đi.");
             if (grant is not null && (!unchanged || refreshed))
             {
@@ -214,7 +214,7 @@ public sealed class AgentProposalValidator(IDishRepository dishes, ITagRepositor
                     AgentScopedPlanning.Fingerprint(state, item.DayNumber, item.MealSlot))
                     errors.Add($"Món {item.DishId} được lấy theo khẩu vị khác; cần lấy gợi ý lại.");
                 if (applied.MaxPricePerMeal.HasValue && dish.Price > applied.MaxPricePerMeal || applied.ExcludeTagIds.Any(tagSet.Contains) || !AgentScopedPlanning.FitsTags(tagSet, applied.TagIds, allTags) ||
-                    AgentScopedPlanning.MealArea(applied, item.DayNumber, item.MealSlot) is { } issued && !issued.Contains(dish.Restaurant.Latitude, dish.Restaurant.Longitude))
+                    AgentScopedPlanning.MealArea(applied, item.DayNumber, item.MealSlot) is { } issued && !issued.Contains(dish.Restaurant.Latitude, dish.Restaurant.Longitude, dish.Restaurant.Ward))
                     errors.Add($"Món {item.DishId} không còn đáp ứng điều kiện lúc lấy ứng viên.");
             }
             // A dish the user put on this meal goes there even when its tags list another meal: only dishes the backend picked are

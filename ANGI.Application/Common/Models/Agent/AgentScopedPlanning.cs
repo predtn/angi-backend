@@ -143,18 +143,25 @@ public static class AgentScopedPlanning
     /// <summary>The circle a day's dishes must fall in: the day's own place when the itinerary names one, otherwise the whole trip's origin and radius.</summary>
     /// <remarks>A zone read as several places is every one of its circles.</remarks>
     public static NearbyArea? Area(AgentState state, short day) => state.DayAreas?.FirstOrDefault(x => x.DayNumber == day) is { } place
-        ? Circles(place.Zone, place.Latitude, place.Longitude, place.RadiusKm)
+        ? Circles(place.Zone, place.Latitude, place.Longitude, place.RadiusKm, place.Wards)
         : state.RadiusKm is { } radius && state.OriginLatitude is { } latitude && state.OriginLongitude is { } longitude
-            ? Circles(state.OriginMode == "pinned" ? state.OriginZone : null, latitude, longitude, radius) : null;
+            ? Circles(state.OriginMode == "pinned" ? state.OriginZone : null, latitude, longitude, radius, NamedOrigin(state) ? state.OriginWards : null) : null;
+
+    /// <summary>True while the trip's origin is still the area the user named in words; a point picked later on the map or by GPS is not, so its wards no longer apply.</summary>
+    private static bool NamedOrigin(AgentState state) => state.OriginMode == "pinned" && state.NamedAreaLabel is not null && state.NamedAreaLabel == state.OriginLabel;
 
     /// <summary>
     /// The circle of a point, with the zone's other circles when the zone still starts at this point; a zone left behind by a later origin (a point on
     /// the map, GPS) is ignored. Each place keeps its own radius until the radius changes, which then applies to every place of the zone.
+    /// A place named as a ward keeps its wards, so only that ward's restaurants count, whatever the radius.
     /// </summary>
-    public static NearbyArea Circles(AgentZoneCircle[]? zone, decimal latitude, decimal longitude, decimal radiusKm)
+    public static NearbyArea Circles(AgentZoneCircle[]? zone, decimal latitude, decimal longitude, decimal radiusKm, string[]? wards = null)
     {
-        if (zone is not { Length: > 1 } || zone[0].Latitude != latitude || zone[0].Longitude != longitude) return new(latitude, longitude, radiusKm);
-        var area = new NearbyArea(latitude, longitude, zone[0].RadiusKm) { Also = zone[1..].Select(circle => new NearbyArea(circle.Latitude, circle.Longitude, circle.RadiusKm)).ToArray() };
+        if (zone is not { Length: > 1 } || zone[0].Latitude != latitude || zone[0].Longitude != longitude) return new(latitude, longitude, radiusKm) { Wards = wards };
+        var area = new NearbyArea(latitude, longitude, zone[0].RadiusKm)
+        {
+            Wards = zone[0].Wards, Also = zone[1..].Select(circle => new NearbyArea(circle.Latitude, circle.Longitude, circle.RadiusKm) { Wards = circle.Wards }).ToArray()
+        };
         return radiusKm == zone[0].RadiusKm ? area : area.WithRadius(radiusKm);
     }
 
@@ -191,7 +198,7 @@ public static class AgentScopedPlanning
     /// and for an origin from GPS or the map, whose search order stays as it was.
     /// </summary>
     public static NearbyArea? NamedArea(AgentState state, short day) => state.DayAreas?.FirstOrDefault(x => x.DayNumber == day) is { } place
-        ? Circles(place.Zone, place.Latitude, place.Longitude, place.RadiusKm)
+        ? Circles(place.Zone, place.Latitude, place.Longitude, place.RadiusKm, place.Wards)
         : state.NamedAreaLabel is not null && state.NamedAreaLabel == state.OriginLabel ? Area(state, day) : null;
 
     /// <summary>Detects affected existing meals, preserving explicit future-only taste changes.</summary>

@@ -691,7 +691,7 @@ public sealed class AgentOrchestratorTests
     {
         // STEP-01: Get context over a one-day plan and script the model.
         var plan = AgentTestData.Snapshot(AgentTestData.Item());
-        plan = plan with { State = plan.State with { Province = "Hà Nội", NumDays = 1, DayAreas = area == "same" ? [new(1, "Hoàn Kiếm", 21.03m, 105.85m, 3m)] : null } };
+        plan = plan with { State = plan.State with { Province = "Hà Nội", NumDays = 1, DayAreas = area == "same" ? [new(1, "Hoàn Kiếm", 21.03m, 105.85m, AgentPlaceResolver.PointRadiusKm)] : null } };
         var context = AgentTestData.Context(plan);
         context.State = plan.State;
         context.Request.Content = "ngày đó tôi ở Hoàn Kiếm";
@@ -2125,5 +2125,33 @@ public sealed class AgentOrchestratorTests
 
         // STEP-02: Assert the result of AgentOrchestrator.LongLegs.
         AgentOrchestrator.LongLegs(items, new Dictionary<short, double> { [1] = 1.1 }).Should().BeEmpty();
+    }
+
+    // TEST-85: In a turn that may not plan (a place not found), a drafted plan goes back once with the refusal as feedback, and a second draft is turned
+    // into an answer: no plan is shown.
+    /// <summary>A plan drafted after a place could not be found never reaches the user.</summary>
+    [Fact]
+    public async Task RunAsync_PlanRefused_SendsTheDraftBackThenDropsIt()
+    {
+        // STEP-01: Prepare a one-meal trip whose turn could not find a place, and a model that drafts a plan both times.
+        var state = AgentTestData.State() with { NumDays = 1, MealSlots = ["lunch"] };
+        var context = IntakeContext("lập lịch 1 ngày ở phố Hoa Hồng Vàng", state);
+        context.Grants.Add(new(1, "lunch", [1], Guid.NewGuid(), state));
+        context.PlanRefusal = string.Format(System.Globalization.CultureInfo.InvariantCulture, AgentToolExecutor.PlaceNotFoundRefusal, "phố Hoa Hồng Vàng", "");
+        var draft = new AgentOutput { Action = "create_proposal", Reply = "Mình chưa tìm được phố này nên lập lịch cả thành phố.", State = context.State, Scope = new(),
+            Items = [AgentTestData.Item(1, "d1-l")] };
+        var llm = new Mock<IAgentLlmService>();
+        llm.Setup(x => x.RunAsync(context, It.IsAny<bool>(), It.IsAny<CancellationToken>())).ReturnsAsync(new AgentLlmStep([], draft));
+
+        // STEP-02: Run the turn.
+        var result = await Create(llm.Object, catalog: [AgentTestData.Dish(1)]).RunAsync(context, default);
+
+        // STEP-03: Assert no plan is shown and the reply is the model's own.
+        result.Snapshot.Should().BeNull();
+        result.Reply.Should().Contain("chưa tìm được");
+
+        // STEP-04: Verify one repair call carried the refusal.
+        llm.Verify(x => x.RunAsync(context, true, It.IsAny<CancellationToken>()), Times.Once);
+        context.RepairFeedback.Should().Contain("phố Hoa Hồng Vàng");
     }
 }
