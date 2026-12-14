@@ -2076,6 +2076,24 @@ public sealed class AgentToolExecutorTests
         again.GetProperty("status").GetString().Should().Be("plan_refused");
     }
 
+    /// <summary>The refusal names the days of the plan asked in this call: a one-day plan asked over a three-day trip is refused as one day.</summary>
+    [Fact]
+    public async Task ExecuteAsync_ShortPlaceAfterLongerTrip_StatesTheAskedDays()
+    {
+        // STEP-01: A three-day trip; the call asks one day in a place with no breakfast.
+        var (tools, _, context) = WideningScenario(filter => filter.CompatibleMealTimeCode == "lunch" ? [2] : []);
+        var asked = context.State with { NumDays = 1, MealSlots = ["breakfast", "lunch"] };
+        context.State = context.State with { NumDays = 3, MealSlots = ["breakfast", "lunch"], DayAreas = [new(1, "Sơn Tây", 16.05m, 108.2m, 3m)] };
+
+        // STEP-02: Run the one-day plan call.
+        var result = await tools.ExecuteAsync(context, Call(Input() with { State = asked }), CancellationToken.None);
+
+        // STEP-03: Assert the refusal says one day and the trip keeps its three days.
+        result.GetProperty("status").GetString().Should().Be("place_too_few_restaurants");
+        context.PlanRefusal.Should().Contain("lập lịch 1 ngày").And.NotContain("3 ngày");
+        context.State.NumDays.Should().Be(3);
+    }
+
     // TEST-75: The same search keeps the old behaviour everywhere else; covers the whole province, GPS and a map origin.
     /// <summary>Guards the user's rule that the new case must not change meals already handled: they report a gap instead of widening.</summary>
     [Theory]
@@ -2587,6 +2605,27 @@ public sealed class AgentToolExecutorTests
         context.State.NumDays.Should().Be((short)(stated ? 2 : 1));
         context.MovedDays.Should().Equal(stated ? [1, 2] : new short[] { 1 });
         result.GetProperty("outsideTrip").EnumerateArray().Select(day => day.GetInt16()).Should().Equal(stated ? [3] : new short[] { 2, 3 });
+    }
+
+    /// <summary>A trip area alone over a shorter plan covers every day of the duration this message states ("lập lịch 2 ngày Long Biên" over a one-day plan).</summary>
+    [Fact]
+    public async Task ExecuteAsync_TripAreaOverShorterPlan_CoversEveryStatedDay()
+    {
+        // STEP-01: Prepare a one-day plan and a read that heard two days.
+        var fixture = AgentTestData.Validator();
+        var plan = AgentTestData.Snapshot(AgentTestData.Item());
+        var context = AgentTestData.Context(plan with { State = plan.State with { Province = "Hà Nội", NumDays = 1 } });
+        context.State = context.State with { Province = "Hà Nội", NumDays = 1 };
+        context.ReadState = context.State with { NumDays = 2 };
+
+        // STEP-02: Locate the trip area alone.
+        var result = await PlaceTools(fixture.Dishes.Object, fixture.Tags.Object, fixture.Routes.Object).ExecuteAsync(context, LocateCall("Cầu Giấy"), CancellationToken.None);
+
+        // STEP-03: Assert both days hold the place and none is named back.
+        context.State.NumDays.Should().Be(2);
+        context.MovedDays.Should().Equal([1, 2]);
+        context.State.DayAreas!.Select(area => area.DayNumber).Should().Equal([1, 2]);
+        result.GetProperty("outsideTrip").EnumerateArray().Should().BeEmpty();
     }
 
     // TEST-93: A province without data sent on its own after other days of the same message were located still refuses the message: no day of it is

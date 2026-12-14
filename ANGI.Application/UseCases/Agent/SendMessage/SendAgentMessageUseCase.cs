@@ -206,23 +206,15 @@ public sealed class SendAgentMessageUseCase(IValidator<SendAgentMessageRequestDt
                 // Nhánh 2: người dùng chủ động muốn lưu ("lưu lịch này cho tôi") mà backend chưa hỏi.
                 else if (prepared.Action == "request_save")
                 {
-                    // Muốn lưu là lưu đúng lịch đang hiển thị: câu hỏi đang mở, thay đổi đang chờ hay điều kiện đã đổi sau bản nháp đều bỏ, quay về điều kiện của bản nháp.
+                    // Lưu đúng lịch đang hiển thị: bỏ câu hỏi đang mở và thay đổi đang chờ, quay về điều kiện của bản nháp.
                     context.State = AgentConfirmationPolicy.SaveBasis(asked, context.CurrentProposal);
-                    // Chỉ chuẩn bị lưu khi bản nháp còn khớp điều kiện chuyến đi.
-                    // - Khớp: SaveTurnAsync chuẩn bị lệnh ghi roadmap. Đã có ngày bắt đầu thì lưu luôn; chưa có thì model tự hỏi ngày
-                    //   (model được báo saveNeedsStartDate=true). Người dùng nói "để sau" thì vẫn lưu được, không cần ngày.
-                    // - Không khớp: không ghi gì, giữ câu model viết. Model đã được báo planMatchesTrip=false nên tự giải thích
-                    //   là lịch chưa theo điều kiện mới, thay vì người dùng nhận lỗi 409.
-                    // - Đã lưu rồi: lưu lại trả đúng kết quả lần lưu trước, giống bấm nút lưu lần hai.
+                    // Lưu khi bản nháp đã lưu rồi (trả lại kết quả lần trước) hoặc còn khớp điều kiện chuyến đi; không khớp thì không ghi gì, giữ câu model viết.
                     if (context.CurrentProposal is { Status: "committed" } || AgentConfirmationPolicy.PlanMatchesTrip(context.State, context.CurrentProposal))
                         prepared = await SaveTurnAsync(conversation, userId, context, AgentConfirmationPolicy.SaveWish(context, today), ct, prepared.Reply);
                     else telemetry.Record("save_skipped", id, message.TurnId, attemptId, new { reason = context.CurrentProposal?.Status == "ready" ? "plan_mismatch" : "no_ready_plan" });
                 }
-                // Nhánh 3: backend đang hỏi "lưu không?" nhưng người dùng nói chuyện khác: chào hỏi, hỏi về món, câu ngoài phạm vi,
-                //          hoặc trả lời mà model chưa hiểu (SaveUnclear, ví dụ "ok" khi đang hỏi ngày nào).
-                //          Câu đó không trả lời câu hỏi lưu nhưng cũng không hủy nó, nên giữ lại pendingSave cho lượt sau.
-                //          Ngoại lệ: nếu lượt này Agent vừa gợi ý món (DishOffered) thì "ok" kế tiếp là đáp lời gợi ý món,
-                //          không được hiểu thành đồng ý lưu lịch, nên không giữ pendingSave.
+                // Nhánh 3: đang hỏi "lưu không?" mà người dùng nói chuyện khác hoặc trả lời chưa rõ: câu hỏi lưu vẫn còn cho lượt sau,
+                //          trừ khi lượt này vừa gợi ý món (khi đó "ok" kế tiếp là đáp lời gợi ý món, không phải đồng ý lưu).
                 else if (pendingSave is not null && prepared.State.DishOffered != true && prepared.Action is "chat" or "food_info" or "out_of_scope" or AgentOrchestrator.SaveUnclear)
                     prepared = prepared with { State = prepared.State with { PendingSave = pendingSave } };
                 // (f) Tương tự cho lời mời gợi ý món: nếu người dùng chen vào một câu chat, hỏi về món hay câu ngoài phạm vi,
