@@ -637,7 +637,8 @@ public sealed class AgentToolExecutor(IDishRepository dishes, ITagRepository tag
         // STEP-01: Count the restaurants of the place, as the reply states them.
         var places = catalogSearch is null ? [] : await catalogSearch.GetPublicPlacesAsync(ct);
         var count = places.Count(place => area.Contains(place.Latitude, place.Longitude, place.Ward));
-        var days = callStart.NumDays ?? context.State.NumDays;
+        // The days of the plan asked in this call, not those of the trip it is refused against.
+        var days = context.State.NumDays ?? callStart.NumDays;
         // STEP-02: Keep the trip as it was and refuse any plan of this turn.
         context.State = callStart;
         context.ArrangedPicks.Clear();
@@ -2245,11 +2246,14 @@ public sealed class AgentToolExecutor(IDishRepository dishes, ITagRepository tag
         if (tripArea is null && stops.Length == 0)
             return ArgumentError(context, "locate_places không có nơi nào: tool này chỉ ghi nơi đến của chuyến đi. Nếu người dùng đang tìm món, đồ uống hay một loại quán quanh một nơi " +
                 "thì gọi suggest_dish với area là nơi đó và loại món họ muốn; nếu họ nêu nơi đến của chuyến thì gọi lại locate_places với tripArea hoặc stops.");
+        // The duration the read step heard in this message wins over the plan's, shorter ("lập lịch 1 ngày" over a 3-day plan) or longer; a read that
+        // stated none keeps the plan's. Places, missed days and the reported numDays all follow it, so the next call plans the days the user asked for.
+        var heardDays = context.ReadState?.NumDays ?? context.ReadTrip.NumDays ?? context.State.NumDays;
         // Over a plan the days hold the places, so a trip area is read through them, never refused: beside stops it only repeats the trip ("Hà Nội" with
-        // three named days), and a refusal would make the model ask which days the user meant; alone it is the place of every day.
+        // three named days), and a refusal would make the model ask which days the user meant; alone it is the place of every day of the duration asked.
         if (hasPlan && tripArea is not null)
         {
-            if (stops.Length == 0 && context.State.NumDays is { } days and > 0)
+            if (stops.Length == 0 && heardDays is { } days and > 0)
                 stops = [new AgentLocateStop(Enumerable.Range(1, days).Select(day => (short)day).ToArray(), tripArea, input.TripAreaKind, input.TripAreaParts, input.TripAreaProvince)];
             tripArea = null;
         }
@@ -2261,9 +2265,6 @@ public sealed class AgentToolExecutor(IDishRepository dishes, ITagRepository tag
             return ArgumentError(context, ZonePartsMissing);
         // STEP-02: Over a plan, keep only the days it has, and name the others so the model can ask about extending the trip.
         // The duration this message states counts too, so "ngày 1 Yên Sở, ngày 2 Hồ Gươm, ngày 3 Phú Thọ" over a one-day plan moves every day it names.
-        // The duration the read step heard in this message wins over the plan's, shorter ("lập lịch 1 ngày" over a 3-day plan) or longer; a read that
-        // stated none keeps the plan's. Places, missed days and the reported numDays all follow it, so the next call plans the days the user asked for.
-        var heardDays = context.ReadState?.NumDays ?? context.ReadTrip.NumDays ?? context.State.NumDays;
         var locateState = heardDays is { } heard && heard != context.State.NumDays ? context.State with { NumDays = heard } : context.State;
         var planDays = heardDays ?? 0;
         var outsideTrip = hasPlan ? stops.SelectMany(stop => stop.Days!).Where(day => day > planDays).Distinct().ToArray() : [];
