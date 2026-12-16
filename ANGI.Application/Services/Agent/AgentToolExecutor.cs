@@ -408,8 +408,10 @@ public sealed class AgentToolExecutor(IDishRepository dishes, ITagRepository tag
             var place = askedProvince.Trim();
             context.State = callStart;
             if (!context.NoDataPlaces.Contains(place)) context.NoDataPlaces.Add(place);
-            var days = state.NumDays is { } numDays && ProvinceSearch.Same(place, state.Province) ? numDays : (short?)null;
-            var web = StartNoDataWeb(context, place, $"Lịch ăn uống {(days is { } d ? Math.Min((int)d, 3) : 3)} ngày ở {place}: mỗi ngày bữa sáng, trưa, tối, món nên ăn và quán nên thử.");
+            // The days asked for this plan: those the read heard, else those of the call's state, whether or not the model also set the province there.
+            // The query states them all, so for more days than the web gives the result says it covers only the first ones.
+            var days = context.ReadState?.NumDays ?? context.ReadTrip.NumDays ?? state.NumDays;
+            var web = StartNoDataWeb(context, place, $"Lịch ăn uống {days ?? AgentWebRequest.MaxDays} ngày ở {place}: mỗi ngày bữa sáng, trưa, tối, món nên ăn và quán nên thử.", days);
             return new
             {
                 status = "province_without_data", rankingMode = "none", requestId = (Guid?)null, items = Array.Empty<object>(), provincesWithoutData = new[] { place }, webSearch = web,
@@ -649,8 +651,7 @@ public sealed class AgentToolExecutor(IDishRepository dishes, ITagRepository tag
         telemetry.Record("place_too_few_restaurants", context.ConversationId, context.TurnId, context.AttemptId, new { place = label, restaurants = count, days });
         // STEP-03: Start a web search for the place, answered with the web places under the reason as its opening.
         var place = string.IsNullOrWhiteSpace(callStart.Province) ? label : $"{label}, {callStart.Province}";
-        var web = StartNoDataWeb(context, label, $"Lịch ăn uống {(days is { } n ? Math.Min((int)n, AgentWebRequest.MaxDays) : AgentWebRequest.MaxDays)} ngày ở {place}: " +
-            "mỗi ngày bữa sáng, trưa, tối, món nên ăn và quán nên thử.");
+        var web = StartNoDataWeb(context, label, $"Lịch ăn uống {days ?? AgentWebRequest.MaxDays} ngày ở {place}: mỗi ngày bữa sáng, trưa, tối, món nên ăn và quán nên thử.", days);
         if (web) context.NoDataWebOpening = $"{reason}, mình tìm tham khảo trên web cho bạn nè:";
         return new
         {
@@ -970,13 +971,14 @@ public sealed class AgentToolExecutor(IDishRepository dishes, ITagRepository tag
         : state.OfferedDishes ?? [];
 
     /// <summary>
-    /// Starts the turn's web search for a province ANGI has no data in, when the web search is set up and the user has a search left today; the turn
+    /// Starts the turn's web search for a place ANGI has no data in, when the web search is set up and the user has a search left today; the turn
     /// then answers with the web places (AgentOrchestrator, NoDataWeb). False means no search started, so the reply falls back to the model's knowledge.
     /// </summary>
-    private bool StartNoDataWeb(AgentContext context, string place, string query)
+    /// <param name="days">The days of the schedule asked, so the result keeps none past them; null for a search that is not a schedule.</param>
+    private bool StartNoDataWeb(AgentContext context, string place, string query, short? days = null)
     {
         if (context.WebStarter is null || context.WebLeft?.Invoke() == false) return false;
-        context.StartWeb(query);
+        context.StartWeb(query, days);
         context.NoDataWeb = place;
         telemetry.Record("no_data_web", context.ConversationId, context.TurnId, context.AttemptId, new { place });
         return true;
@@ -2192,7 +2194,7 @@ public sealed class AgentToolExecutor(IDishRepository dishes, ITagRepository tag
             StartNoDataWeb(context, noData, $"{(input.Specialties is { Length: > 0 } ? "Đặc sản" : "Món ngon")} nên ăn ở {noData} và quán nên thử.");
         return new { status = suggestion.AreaNotFound is not null ? context.SuggestionNoDataProvince ? "province_without_data" : "area_not_found" : suggestion.Dishes.Length == 0 ? "nothing_found" : "suggested", suggestion.Personalized, suggestion.AroundPin, suggestion.HasPlan, suggestion.Area, suggestion.AreaNotFound,
             catalogProvinces,
-            webSearch = noDataWeb ? true : (bool?)null,
+            webSearch = noDataWeb || context.NoDataWeb is not null ? true : (bool?)null,
             webSearchesUsedUp = suggestion.AreaNotFound is not null && context.SuggestionNoDataProvince && !noDataWeb && context.WebStarter is not null ? true : (bool?)null,
             nearestPriceBelow = suggestion.PriceBelow, nearestPriceAbove = suggestion.PriceAbove,
             // The per-meal share of the trip budget this search used, so the reply can say "150k cho 3 ngày thì mỗi bữa khoảng 16k".
@@ -2528,7 +2530,16 @@ public sealed class AgentToolExecutor(IDishRepository dishes, ITagRepository tag
                 $"{area.Latitude.ToString("0.0000", System.Globalization.CultureInfo.InvariantCulture)}, {area.Longitude.ToString("0.0000", System.Globalization.CultureInfo.InvariantCulture)}" +
                 (near is null ? "." : $" ({near})."));
         }
-        // STEP-07: Record how far the search reached, the cheapest match and the candidates kept for ranking.
+        // STEP-07: With no ANGI restaurant at all inside a place the user named, search the web there, as a plan there does.
+        // Only a place with no restaurant counts: one whose restaurants just miss the asked price, dish or meal keeps the ordinary empty answer.
+        if (named is { Zone: null } place && area is not null && qualified.Length == 0 && catalogSearch is not null &&
+            !(await catalogSearch.GetPublicPlacesAsync(ct)).Any(restaurant => area.Contains(restaurant.Latitude, restaurant.Longitude, restaurant.Ward)) &&
+            StartNoDataWeb(context, place.Label, $"{nameQuery ?? "Món ngon"} nên ăn ở {place.Label}, {place.Province} và quán nên thử."))
+            // A ward is searched within its boundary; a point (a landmark, or a name only the map knows) only within its radius, so the reply says how far.
+            context.NoDataWebOpening = place.Wards is { Length: > 0 }
+                ? $"ANGI chưa có quán nào ở {AgentReplyBuilder.Safe(place.Label)}, mình tìm tham khảo trên web cho bạn nè:"
+                : $"ANGI chưa có quán nào trong vòng {area.RadiusKm:0.#} km quanh {AgentReplyBuilder.Safe(place.Label)}, mình tìm tham khảo trên web cho bạn nè:";
+        // STEP-08: Record how far the search reached, the cheapest match and the candidates kept for ranking.
         // How far the search around the named place reached, and whether that is further than the place's own radius; the reply states both.
         context.SuggestionSearchedKm = named is { Zone: null } ? area?.RadiusKm : null;
         context.SuggestionWidenedKm = named is not null && area is not null && area.RadiusKm > reach[0] && qualified.Length > 0 ? area.RadiusKm : null;
@@ -2546,7 +2557,7 @@ public sealed class AgentToolExecutor(IDishRepository dishes, ITagRepository tag
         telemetry.Record("candidates_kept", context.ConversationId, context.TurnId, context.AttemptId, new { source = "suggest", meal = filter.CompatibleMealTimeCode,
             fromSql = pool.Count, nameQuery, chosen = chosenIds?.Count, @checked = matching.Count(), distinct = qualified.Length, notShown = fresh.Length,
             priceRule = input.MinPrice is not null || filter.MaxPrice is not null ? "price" : "none", kept = candidates.Length });
-        // STEP-08: Return AgentDishSuggestionPolicy.Suggestion early when candidates.Length is 0.
+        // STEP-09: Return AgentDishSuggestionPolicy.Suggestion early when candidates.Length is 0.
         var aroundPin = named is null && area is not null && state.OriginMode == "pinned";
         var hasPlan = AgentIntakePolicy.HasPlan(context);
         // "Món được like nhiều nhất" / "rate cao nhất" is a ranking question: the true top of the whole match, dishes already shown included,
@@ -2571,11 +2582,11 @@ public sealed class AgentToolExecutor(IDishRepository dishes, ITagRepository tag
             return nothing with { PriceBelow = below.Length > 0 ? below.Max() : null, PriceAbove = above.Length > 0 ? above.Min() : null };
         }
         var count = Math.Clamp(input.Count, 1, AgentDishSuggestionPolicy.MaxCount);
-        // STEP-09: Specialties ("món đặc trưng Hà Nội", "đặc sản Hà Thành"): the model names them from common knowledge and the backend finds them on ANGI.
+        // STEP-10: Specialties ("món đặc trưng Hà Nội", "đặc sản Hà Thành"): the model names them from common knowledge and the backend finds them on ANGI.
         // Picked from names alone, the wish step called bún bò Huế and hến xúc bánh đa Hà Nội specialties.
         if (input.Specialties is { Length: > 0 } specialties && nameQuery is null && !chosen && usedNames is null)
             return await SpecialtyAsync(context, state, [.. specialties.Select(item => new AgentAiDish(item.Name ?? "", item.Reason ?? "", Aliases: item.Aliases))], qualified, count, filter.Province, aroundPin, hasPlan, placeLabel, areaNotFound, mealAsked, distance, ct);
-        // STEP-10: A wish no filter can express ("độc lạ", "ăn cho no", "mời sếp"): the model picks from the filtered dishes and only ids of that list are
+        // STEP-11: A wish no filter can express ("độc lạ", "ăn cho no", "mời sếp"): the model picks from the filtered dishes and only ids of that list are
         // kept, because a taste ranking alone cannot tell what fits such a wish ("món đặc trưng Hà Nội" is not abalone or ramen). Dishes that fit are never
         // padded with ones that do not; when the pick step fails, the list is ranked as before and the reply is told the wish was not applied.
         // Only a wish picks: picking for every request from the raw message was less accurate and costs a model call each time.
@@ -2610,9 +2621,9 @@ public sealed class AgentToolExecutor(IDishRepository dishes, ITagRepository tag
             if (pick is not null && candidates.Length == 0)
                 return AgentDishSuggestionPolicy.Suggestion([], aroundPin, false, hasPlan, placeLabel, areaNotFound, mealAsked) with { WishApplied = true };
         }
-        // STEP-11: Check the rule in the computed value.EnsureAsync.
+        // STEP-12: Check the rule in the computed value.EnsureAsync.
         var taste = await (preferences ?? new AgentPreferenceService(recommendation)).EnsureAsync(state, context.UserId, ct);
-        // STEP-12: Prepare ids through candidates.Select(filtered).ToArray, targets, vector from AgentTasteOntology.Apply, result, ranked and order.
+        // STEP-13: Prepare ids through candidates.Select(filtered).ToArray, targets, vector from AgentTasteOntology.Apply, result, ranked and order.
         var ids = candidates.Select(dish => dish.Id).ToArray();
         // A suggestion ranks by the taste profile and the taste stated for it only, for this ranking alone: the trip's taste belongs to the plan, so "món chua"
         // after a spicy plan is not ranked as sour and spicy.
@@ -2646,7 +2657,7 @@ public sealed class AgentToolExecutor(IDishRepository dishes, ITagRepository tag
             int[] Within(int[] group) => group.OrderBy(id => rank.GetValueOrDefault(id, int.MaxValue)).ThenBy(id => Array.IndexOf(group, id)).ToArray();
             order = [.. Within(best), .. Within(good)];
         }
-        // STEP-13: Prepare personalized, then return the result of AgentDishSuggestionPolicy.Suggestion.
+        // STEP-14: Prepare personalized, then return the result of AgentDishSuggestionPolicy.Suggestion.
         // Chỉ tính là theo khẩu vị khi người dùng có hồ sơ khẩu vị và reco xác nhận đã xếp bằng vector: reco bỏ qua vector của người chưa có tương tác nào, nên khẩu vị vừa nói một mình chưa đủ.
         var personalized = taste.Preferences?.BaselineVector?.Any(value => value != 0) == true && vector is not null && ranked.Length > 0 && result?.VectorSource == "conversation";
         // Development trace: what the taste ranking was asked for and what came first, to check a taste ("món ngọt") that a kind tag would have filtered.
@@ -2666,7 +2677,7 @@ public sealed class AgentToolExecutor(IDishRepository dishes, ITagRepository tag
         var varied = ordered.Where(dish => (perRestaurant[dish.RestaurantId] = perRestaurant.GetValueOrDefault(dish.RestaurantId) + 1) <= AgentDishSuggestionPolicy.MaxPerRestaurant).Take(count).ToList();
         varied.AddRange(ordered.Where(dish => !varied.Contains(dish)).Take(count - varied.Count));
         var province = filter.Province;
-        // STEP-14: Every suggestion of two or more dishes shows them by basis: the taste ranking's top half when the user has a taste profile, then the most
+        // STEP-15: Every suggestion of two or more dishes shows them by basis: the taste ranking's top half when the user has a taste profile, then the most
         // liked (or best rated, when asked) of the rest, then the AI group; a dish name or a price order too, and each meal of a suggestion by meal. Only a
         // request for one dish, or a wish the pick step could not apply, keeps one list.
         if (input.Mixed && count >= 2 && wishApplied != false)

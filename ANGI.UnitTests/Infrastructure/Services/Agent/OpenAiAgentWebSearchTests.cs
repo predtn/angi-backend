@@ -82,17 +82,22 @@ public sealed class OpenAiAgentWebSearchTests
             AgentWebBlock.Label + " · 15 giây:\nNgày 1:\n- Sáng: Phở – Sáng 1\n- Trưa: Phở – Trưa 1\n- Tối: Phở – Tối 1\nNgày 2:\n- Sáng: Phở – Sáng 2");
     }
 
-    // TEST-03: A place the schedule already used stays (no empty meal) and is marked with the day it first appeared.
-    /// <summary>A place repeated in the schedule stays and is marked with the day it first appeared.</summary>
+    // TEST-03: A restaurant the schedule already used is dropped from its later meal (that meal stays empty), whatever the case of its name.
+    /// <summary>A restaurant repeated in the schedule keeps only its first meal.</summary>
     [Fact]
-    public void Block_MarksRepeatedPlace()
+    public void Capped_DropsRepeatedRestaurant()
     {
-        // STEP-01: Prepare web.
-        var web = new AgentWebResult("ok", [new("Phở Gà Nguyệt", null, null, null, null, 1, "breakfast"), new("Bún chả", null, null, null, null, 1, "lunch"),
-            new("Phở gà Nguyệt", null, null, null, null, 2, "dinner")], null, 3, 0, 0, 0, 20_000);
+        // STEP-01: Prepare places with the first restaurant repeated at a later meal in another case.
+        AgentWebPlace[] places = [new("Phở Gà Nguyệt", "Phở gà", null, null, null, 1, "breakfast"), new("Bún chả", "Bún chả", null, null, null, 1, "lunch"),
+            new("phở gà nguyệt", "Phở gà", null, null, null, 1, "dinner"), new("Bánh cuốn", "Bánh cuốn", null, null, null, 2, "breakfast")];
 
-        // STEP-02: Assert the result of AgentWebBlock.Block.
-        AgentWebBlock.Block(web).Should().EndWith("Ngày 1:\n- Sáng: Phở Gà Nguyệt\n- Trưa: Bún chả\nNgày 2:\n- Tối: Phở gà Nguyệt (quán đã gợi ý ở Ngày 1)");
+        // STEP-02: Cap the places for a two-day schedule.
+        var capped = OpenAiAgentWebSearch.Capped(places, 2);
+
+        // STEP-03: Assert the repeat is gone and the block shows day 1 without dinner.
+        capped.Select(place => place.Name).Should().Equal("Phở Gà Nguyệt", "Bún chả", "Bánh cuốn");
+        AgentWebBlock.Block(new AgentWebResult("ok", capped, null, 3, 0, 0, 0, 20_000)).Should()
+            .EndWith("Ngày 1:\n- Sáng: Phở gà – Phở Gà Nguyệt\n- Trưa: Bún chả – Bún chả\nNgày 2:\n- Sáng: Bánh cuốn – Bánh cuốn");
     }
 
     // TEST-04: A schedule line is the dish, the place and the first two address parts, without plus code, postal code, country or the provider's reason
@@ -196,6 +201,38 @@ public sealed class OpenAiAgentWebSearchTests
         // STEP-04: Assert the result of Search and refused.Calls.
         (await Search(refused).SearchAsync(new AgentWebRequest(7, "phở", null, null), CancellationToken.None)).Status.Should().Be("failed");
         refused.Calls.Should().Be(1);
+    }
+
+    // TEST-09: A query that states its own place goes to the provider as it is, even with the days known; those days (1, 2, 3, 4) cap the schedule kept,
+    // never past three, and the schema asks for a dish as text for every place.
+    /// <summary>The Agent's query is sent as written, its days only cap the schedule kept, and every place needs a dish.</summary>
+    [Theory]
+    [InlineData(1, 1)]
+    [InlineData(2, 2)]
+    [InlineData(3, 3)]
+    [InlineData(4, 3)]
+    public async Task SearchAsync_QueryWithDays_SentAsWrittenAndCapped(short days, int keptDays)
+    {
+        // STEP-01: Answer with three days of three meals, each at its own restaurant, and keep the request sent.
+        JsonElement sent = default;
+        var handler = new Handler(async request =>
+        {
+            sent = JsonDocument.Parse(await request.Content!.ReadAsStringAsync()).RootElement.Clone();
+            var places = Enumerable.Range(1, 3).SelectMany(day => AgentWebRequest.Meals.Select(meal =>
+                new { name = $"Quán {day}-{meal}", dish = "Phở", address = (string?)null, url = (string?)null, why = (string?)null, day = (int?)day, meal })).ToArray();
+            return Answer(new { places, note = (string?)null }, searches: 2);
+        });
+        var query = $"Lịch ăn uống {days} ngày ở Thành phố Đà Nẵng: mỗi ngày bữa sáng, trưa, tối, món nên ăn và quán nên thử.";
+
+        // STEP-02: Search with the query, no place and the days asked.
+        var result = await Search(handler).SearchAsync(new AgentWebRequest(7, query, null, days), CancellationToken.None);
+
+        // STEP-03: Assert the input is the query alone, the dish is required text and only the asked days are kept.
+        sent.GetProperty("input").GetString().Should().Be(query);
+        var item = sent.GetProperty("text").GetProperty("format").GetProperty("schema").GetProperty("properties").GetProperty("places").GetProperty("items");
+        item.GetProperty("properties").GetProperty("dish").GetProperty("type").GetString().Should().Be("string");
+        result.Places.Should().HaveCount(keptDays * 3);
+        result.Places.Max(place => place.Day).Should().Be(keptDays);
     }
 
     /// <summary>A provider answer that ran searches but has no final message.</summary>

@@ -5,7 +5,7 @@ namespace ANGI.Application.Services.Agent.Conversation;
 /// <summary>
 /// Writes the web search result under the turn's reply, as its own labelled block: the label and how long it took
 /// (so the wait is visible), then one line per place with its source; a schedule is grouped under "Ngày N:" with the meal at the start of each line.
-/// A place the schedule already used is kept and marked with the day it first appeared: dropping it would leave that meal empty.
+/// The search result already holds each restaurant once (OpenAiAgentWebSearch.Capped).
 /// The backend writes the label, the headings and the facts so a web place is never presented as an ANGI dish; the provider's words are only the place
 /// facts and the note.
 /// </summary>
@@ -32,19 +32,15 @@ public static class AgentWebBlock
             return $"🌐 Mình chưa tìm được trên web lần này (sau {seconds} giây), bạn thử lại sau nhé.";
         var head = $"{Label} · {seconds} giây:";
         if (web.Places.Length == 0) return $"{head}\nMình chưa thấy địa điểm nào đủ tin cậy trên web.";
-        var firstDay = new Dictionary<string, int>();
         string Line(AgentWebPlace place)
         {
-            var key = AgentScopedPlanning.Normalize(place.Name) ?? place.Name;
-            var repeat = place.Day is not null && firstDay.TryGetValue(key, out var first) ? $" (quán đã gợi ý ở Ngày {first})" : "";
-            if (place.Day is { } day) firstDay.TryAdd(key, day);
             var meal = place.Meal is { } slot && MealNames.TryGetValue(slot, out var name) ? $"{name}: " : "";
             var dish = string.IsNullOrWhiteSpace(place.Dish) ? "" : $"{Safe(place.Dish)} – ";
             var address = Short(place.Address) is { } shortAddress ? $" ({shortAddress})" : "";
             // A schedule line names the dish and the place; the reason is kept only in a plain list of places, where it says why each one is there.
             var why = place.Day is null && !string.IsNullOrWhiteSpace(place.Why) ? $": {Safe(place.Why)}" : "";
             var url = Uri.TryCreate(place.Url, UriKind.Absolute, out var link) && link.Scheme is "https" or "http" ? $" {link.AbsoluteUri}" : "";
-            return $"- {meal}{dish}{Safe(place.Name)}{repeat}{address}{why}{url}";
+            return $"- {meal}{dish}{Safe(place.Name)}{address}{why}{url}";
         }
         var lines = web.Places.Any(place => place.Day is not null)
             ? web.Places.GroupBy(place => place.Day).SelectMany(day => day.Select(Line).Prepend($"Ngày {day.Key}:"))
