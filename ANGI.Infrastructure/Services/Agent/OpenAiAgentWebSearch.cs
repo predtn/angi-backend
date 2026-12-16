@@ -105,8 +105,9 @@ public sealed class OpenAiAgentWebSearch(HttpClient http, IOptions<AiSettings> s
             {
                 ["model"] = settings.Value.Model,
                 ["instructions"] = Rules,
-                // The Agent sends only the query its model wrote (Place and NumDays null), so the input is that query as is.
-                ["input"] = request.Place is null && request.NumDays is null ? request.Message.Trim()
+                // The Agent sends only the query, which already states the place and any days (Place null), so the input is that query as is;
+                // NumDays then only caps the days kept.
+                ["input"] = request.Place is null ? request.Message.Trim()
                     : $"Tin nhắn: {request.Message.Trim()}\nNơi đang nói tới: {request.Place ?? "chưa rõ, đọc trong tin nhắn"}" +
                     (request.NumDays is { } days ? $"\nSố ngày chuyến đi: {days}" : ""),
                 ["tools"] = new object[] { new { type = "web_search", search_context_size = "low", user_location = new { type = "approximate", country = "VN" } } },

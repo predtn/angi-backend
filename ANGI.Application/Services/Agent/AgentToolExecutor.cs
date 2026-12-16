@@ -408,8 +408,10 @@ public sealed class AgentToolExecutor(IDishRepository dishes, ITagRepository tag
             var place = askedProvince.Trim();
             context.State = callStart;
             if (!context.NoDataPlaces.Contains(place)) context.NoDataPlaces.Add(place);
-            var days = state.NumDays is { } numDays && ProvinceSearch.Same(place, state.Province) ? numDays : (short?)null;
-            var web = StartNoDataWeb(context, place, $"Lịch ăn uống {(days is { } d ? Math.Min((int)d, 3) : 3)} ngày ở {place}: mỗi ngày bữa sáng, trưa, tối, món nên ăn và quán nên thử.");
+            // The days asked for this plan: those the read heard, else those of the call's state, whether or not the model also set the province there.
+            // The query states them all, so for more days than the web gives the result says it covers only the first ones.
+            var days = context.ReadState?.NumDays ?? context.ReadTrip.NumDays ?? state.NumDays;
+            var web = StartNoDataWeb(context, place, $"Lịch ăn uống {days ?? AgentWebRequest.MaxDays} ngày ở {place}: mỗi ngày bữa sáng, trưa, tối, món nên ăn và quán nên thử.", days);
             return new
             {
                 status = "province_without_data", rankingMode = "none", requestId = (Guid?)null, items = Array.Empty<object>(), provincesWithoutData = new[] { place }, webSearch = web,
@@ -649,8 +651,7 @@ public sealed class AgentToolExecutor(IDishRepository dishes, ITagRepository tag
         telemetry.Record("place_too_few_restaurants", context.ConversationId, context.TurnId, context.AttemptId, new { place = label, restaurants = count, days });
         // STEP-03: Start a web search for the place, answered with the web places under the reason as its opening.
         var place = string.IsNullOrWhiteSpace(callStart.Province) ? label : $"{label}, {callStart.Province}";
-        var web = StartNoDataWeb(context, label, $"Lịch ăn uống {(days is { } n ? Math.Min((int)n, AgentWebRequest.MaxDays) : AgentWebRequest.MaxDays)} ngày ở {place}: " +
-            "mỗi ngày bữa sáng, trưa, tối, món nên ăn và quán nên thử.");
+        var web = StartNoDataWeb(context, label, $"Lịch ăn uống {days ?? AgentWebRequest.MaxDays} ngày ở {place}: mỗi ngày bữa sáng, trưa, tối, món nên ăn và quán nên thử.", days);
         if (web) context.NoDataWebOpening = $"{reason}, mình tìm tham khảo trên web cho bạn nè:";
         return new
         {
@@ -970,13 +971,14 @@ public sealed class AgentToolExecutor(IDishRepository dishes, ITagRepository tag
         : state.OfferedDishes ?? [];
 
     /// <summary>
-    /// Starts the turn's web search for a province ANGI has no data in, when the web search is set up and the user has a search left today; the turn
+    /// Starts the turn's web search for a place ANGI has no data in, when the web search is set up and the user has a search left today; the turn
     /// then answers with the web places (AgentOrchestrator, NoDataWeb). False means no search started, so the reply falls back to the model's knowledge.
     /// </summary>
-    private bool StartNoDataWeb(AgentContext context, string place, string query)
+    /// <param name="days">The days of the schedule asked, so the result keeps none past them; null for a search that is not a schedule.</param>
+    private bool StartNoDataWeb(AgentContext context, string place, string query, short? days = null)
     {
         if (context.WebStarter is null || context.WebLeft?.Invoke() == false) return false;
-        context.StartWeb(query);
+        context.StartWeb(query, days);
         context.NoDataWeb = place;
         telemetry.Record("no_data_web", context.ConversationId, context.TurnId, context.AttemptId, new { place });
         return true;

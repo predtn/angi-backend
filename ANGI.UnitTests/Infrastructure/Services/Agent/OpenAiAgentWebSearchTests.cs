@@ -198,6 +198,36 @@ public sealed class OpenAiAgentWebSearchTests
         refused.Calls.Should().Be(1);
     }
 
+    // TEST-09: A query that states its own place goes to the provider as it is, even with the days known; those days (1, 2, 3, 4) cap the schedule kept,
+    // never past three.
+    /// <summary>The Agent's query is sent as written and its days only cap the schedule kept.</summary>
+    [Theory]
+    [InlineData(1, 1)]
+    [InlineData(2, 2)]
+    [InlineData(3, 3)]
+    [InlineData(4, 3)]
+    public async Task SearchAsync_QueryWithDays_SentAsWrittenAndCapped(short days, int keptDays)
+    {
+        // STEP-01: Answer with three days of three meals, each at its own restaurant, and keep the request sent.
+        JsonElement sent = default;
+        var handler = new Handler(async request =>
+        {
+            sent = JsonDocument.Parse(await request.Content!.ReadAsStringAsync()).RootElement.Clone();
+            var places = Enumerable.Range(1, 3).SelectMany(day => AgentWebRequest.Meals.Select(meal =>
+                new { name = $"Quán {day}-{meal}", dish = "Phở", address = (string?)null, url = (string?)null, why = (string?)null, day = (int?)day, meal })).ToArray();
+            return Answer(new { places, note = (string?)null }, searches: 2);
+        });
+        var query = $"Lịch ăn uống {days} ngày ở Thành phố Đà Nẵng: mỗi ngày bữa sáng, trưa, tối, món nên ăn và quán nên thử.";
+
+        // STEP-02: Search with the query, no place and the days asked.
+        var result = await Search(handler).SearchAsync(new AgentWebRequest(7, query, null, days), CancellationToken.None);
+
+        // STEP-03: Assert the input is the query alone and only the asked days are kept.
+        sent.GetProperty("input").GetString().Should().Be(query);
+        result.Places.Should().HaveCount(keptDays * 3);
+        result.Places.Max(place => place.Day).Should().Be(keptDays);
+    }
+
     /// <summary>A provider answer that ran searches but has no final message.</summary>
     private static HttpResponseMessage NoMessage() => new(HttpStatusCode.OK)
     {
