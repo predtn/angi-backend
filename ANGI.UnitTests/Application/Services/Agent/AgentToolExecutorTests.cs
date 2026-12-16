@@ -2762,7 +2762,7 @@ public sealed class AgentToolExecutorTests
         context.State = new AgentState { Province = "Hà Nội", NumDays = 2, MealSlots = ["breakfast", "lunch", "dinner"] };
         var before = context.State;
         string? query = null;
-        context.WebStarter = words => { query = words; return Task.FromResult(new AgentWebResult("ok", [], null, 1, 0, 0, 0, 0, 1, 5)); };
+        context.WebStarter = (words, _) => { query = words; return Task.FromResult(new AgentWebResult("ok", [], null, 1, 0, 0, 0, 0, 1, 5)); };
         context.WebLeft = () => left;
         context.Request.Content = "lập lịch đi ăn ở Thành phố Hồ Chí Minh 3 ngày";
         var tools = PlaceTools(fixture.Dishes.Object, fixture.Tags.Object, fixture.Routes.Object);
@@ -2858,7 +2858,7 @@ public sealed class AgentToolExecutorTests
         var context = AgentTestData.Context();
         context.State = new AgentState();
         string? query = null;
-        context.WebStarter = words => { query = words; return Task.FromResult(new AgentWebResult("ok", [], null, 1, 0, 0, 0, 0, 1, 5)); };
+        context.WebStarter = (words, _) => { query = words; return Task.FromResult(new AgentWebResult("ok", [], null, 1, 0, 0, 0, 0, 1, 5)); };
         context.WebLeft = () => left;
         var call = new AgentToolCall("s", "suggest_dish", JsonSerializer.SerializeToElement(new AgentSuggestionInput(TagIds: [], ExcludeTagIds: [], TasteTargets: [],
             Area: "Hưng Yên", AreaKind: "province"), AgentJson.Options));
@@ -4926,7 +4926,7 @@ public sealed class AgentToolExecutorTests
         var context = AgentTestData.Context();
         context.State = new AgentState { Province = "Hà Nội", OriginMode = "gps", OriginLatitude = 21.03m, OriginLongitude = 105.85m, OriginLabel = "Vị trí hiện tại", RadiusKm = 3m };
         string? query = null;
-        context.WebStarter = words => { query = words; return Task.FromResult(new AgentWebResult("ok", [], null, 1, 0, 0, 0, 0, 1, 5)); };
+        context.WebStarter = (words, _) => { query = words; return Task.FromResult(new AgentWebResult("ok", [], null, 1, 0, 0, 0, 0, 1, 5)); };
 
         // STEP-02: Suggest with no place named.
         var result = await tools.ExecuteAsync(context, SuggestCall(), CancellationToken.None);
@@ -5117,7 +5117,7 @@ public sealed class AgentToolExecutorTests
         var (tools, _, context) = WideningScenario(filter => filter.CompatibleMealTimeCode == "lunch" ? [2] : []);
         context.State = context.State with { Province = "Da Nang", NumDays = 1, MealSlots = ["breakfast", "lunch"], DayAreas = [new(1, "Hoàn Kiếm", 16.05m, 108.2m, 3m)] };
         string? query = null;
-        context.WebStarter = words => { query = words; return Task.FromResult(new AgentWebResult("ok", [], null, 1, 0, 0, 0, 0, 1, 5)); };
+        context.WebStarter = (words, _) => { query = words; return Task.FromResult(new AgentWebResult("ok", [], null, 1, 0, 0, 0, 0, 1, 5)); };
 
         // STEP-02: Run the ranking.
         var result = await tools.ExecuteAsync(context, Call(Input()), CancellationToken.None);
@@ -5127,5 +5127,77 @@ public sealed class AgentToolExecutorTests
         query.Should().Contain("Hoàn Kiếm, Da Nang");
         context.NoDataWeb.Should().Be("Hoàn Kiếm");
         context.NoDataWebOpening.Should().StartWith("ANGI mới có 0 quán ở Hoàn Kiếm, chưa đủ để lập lịch 1 ngày").And.EndWith("mình tìm tham khảo trên web cho bạn nè:");
+    }
+
+    // TEST-190: A plan in a province without data searches the web for the days asked, read first from what the read step heard, then from the call's
+    // state even when the model left the state's province empty; days past the web's three are still stated, so its note can say only the first are shown.
+    // Covers 2 and 4 days in the state with the province only in the call, and 1 day heard over 3 in the state.
+    /// <summary>The web schedule for a province without data covers the days asked, not a fixed three.</summary>
+    [Theory]
+    [InlineData(null, 2, 2)]
+    [InlineData(null, 4, 4)]
+    [InlineData(1, 3, 1)]
+    public async Task ExecuteAsync_PlanInProvinceWithoutData_SearchesWebForTheAskedDays(int? heardDays, int stateDays, int askedDays)
+    {
+        // STEP-01: Prepare a Hanoi trip of three days, what the read heard, and a web starter that records its words and days.
+        var fixture = AgentTestData.Validator();
+        var context = AgentTestData.Context();
+        context.State = new AgentState { Province = "Hà Nội", NumDays = 3, MealSlots = ["breakfast", "lunch", "dinner"] };
+        context.ReadTrip = (null, (short?)heardDays);
+        var before = context.State;
+        string? query = null;
+        short? days = null;
+        context.WebStarter = (words, asked) => { query = words; days = asked; return Task.FromResult(new AgentWebResult("ok", [], null, 1, 0, 0, 0, 0, 1, 5)); };
+        var tools = PlaceTools(fixture.Dishes.Object, fixture.Tags.Object, fixture.Routes.Object);
+
+        // STEP-02: Run get_recommendation for Da Nang with the province only in the call and the days in a state without province.
+        var result = await tools.ExecuteAsync(context, Call(Input() with { Province = "Thành phố Đà Nẵng", State = before with { Province = null, NumDays = (short)stateDays } }),
+            CancellationToken.None);
+
+        // STEP-03: Assert the web search states the asked days and passes them on, and the trip stays as it was.
+        result.GetProperty("status").GetString().Should().Be("province_without_data");
+        query.Should().StartWith($"Lịch ăn uống {askedDays} ngày ở Thành phố Đà Nẵng");
+        days.Should().Be((short)askedDays);
+        context.State.Province.Should().Be("Hà Nội");
+    }
+
+    // TEST-191: A suggestion at a place the user named that holds no ANGI restaurant at all searches the web there, with the province, and the reply
+    // opens by saying ANGI has no restaurant there; a place whose restaurants only miss the conditions keeps the plain nothing_found without a search.
+    /// <summary>suggest_dish searches the web only for a named place with no ANGI restaurant inside.</summary>
+    [Theory]
+    [InlineData("Long Biên", true)]
+    [InlineData("Cầu Giấy", false)]
+    public async Task ExecuteAsync_SuggestAtPlaceWithoutRestaurants_SearchesTheWeb(string area, bool searched)
+    {
+        // STEP-01: Prepare restaurants only at Cau Giay, a map that places Long Bien about 10 km away, no dish matching anywhere, and a recording web starter.
+        var fixture = AgentTestData.Validator(AgentTestData.Dish(221));
+        fixture.Dishes.Setup(x => x.GetCandidateIdsAsync(It.IsAny<DishCandidateFilter>(), It.IsAny<int>(), It.IsAny<CancellationToken>())).ReturnsAsync(Array.Empty<int>());
+        var catalog = new Mock<IAgentCatalogRepository>();
+        catalog.Setup(x => x.GetProvincesAsync(It.IsAny<CancellationToken>())).ReturnsAsync(["Hà Nội"]);
+        catalog.Setup(x => x.GetPublicPlacesAsync(It.IsAny<CancellationToken>())).ReturnsAsync(Enumerable.Range(0, 25)
+            .Select(_ => new AgentCatalogPlace("Hà Nội", "1 Trần Thái Tông, P. Dịch Vọng, Cầu Giấy, Hà Nội", 21.03m, 105.79m)).ToArray());
+        var map = new Mock<IPlaceSearchService>();
+        map.Setup(x => x.SearchAsync(It.IsAny<string>(), It.IsAny<decimal?>(), It.IsAny<decimal?>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync([new AgentPlaceCandidate("Long Biên", "Hà Nội, Việt Nam", "locality", 21.05m, 105.89m)]);
+        var tools = new AgentToolExecutor(fixture.Dishes.Object, fixture.Tags.Object, Mock.Of<IRecommendationService>(), new(), new(fixture.Routes.Object), new(),
+            Mock.Of<IAgentTelemetry>(), catalogSearch: catalog.Object, places: new AgentPlaceResolver(catalog.Object, map.Object));
+        var context = AgentTestData.Context();
+        context.State = new AgentState();
+        string? query = null;
+        context.WebStarter = (words, _) => { query = words; return Task.FromResult(new AgentWebResult("ok", [], null, 1, 0, 0, 0, 0, 1, 5)); };
+
+        // STEP-02: Run tools.ExecuteAsync with a suggest_dish call at the place.
+        var result = await tools.ExecuteAsync(context, SuggestCallIn(area), CancellationToken.None);
+
+        // STEP-03: Assert the status, and the web search with its opening only for the place without restaurants.
+        result.GetProperty("status").GetString().Should().Be("nothing_found");
+        (context.WebTask is not null).Should().Be(searched);
+        context.NoDataWeb.Should().Be(searched ? area : null);
+        if (searched)
+        {
+            query.Should().Be("Món ngon nên ăn ở Long Biên, Hà Nội và quán nên thử.");
+            result.GetProperty("webSearch").GetBoolean().Should().BeTrue();
+            context.NoDataWebOpening.Should().Be("ANGI chưa có quán nào trong vòng 2 km quanh Long Biên, mình tìm tham khảo trên web cho bạn nè:");
+        }
     }
 }

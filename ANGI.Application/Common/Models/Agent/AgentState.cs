@@ -423,8 +423,11 @@ public sealed class AgentContext
     public string? PlanRefusal { get; set; }
     /// <summary>How far the first meal of each day the backend arranged this turn is from the place named for that day; a draft starting beyond 12 km and more than 1 km farther than this goes back once (AgentOrchestrator.FarStarts).</summary>
     public Dictionary<short, double> ClusteredStartKm { get; } = [];
-    /// <summary>Starts this turn's web search for the given words; null when the web search is not available. Set by the use case, called at most once.</summary>
-    public Func<string, Task<AgentWebResult>>? WebStarter { get; set; }
+    /// <summary>
+    /// Starts this turn's web search for the given words and, for a schedule, the days asked (the search keeps no day past them); null when the web search
+    /// is not available. Set by the use case, called at most once.
+    /// </summary>
+    public Func<string, short?, Task<AgentWebResult>>? WebStarter { get; set; }
     /// <summary>The composer's web switch is on: the read step still runs, so the model writes the web query with the conversation's context.</summary>
     public bool WebSwitch { get; set; }
     /// <summary>Whether the user still has a web search today; null when unknown (taken as yes). Set by the use case.</summary>
@@ -436,10 +439,10 @@ public sealed class AgentContext
     /// <summary>The web search running beside this turn (asked by the composer's web switch or by the read step's webSearch flag).</summary>
     public Task<AgentWebResult>? WebTask { get; set; }
 
-    /// <summary>Starts the web search once for the given words, sent as they are; later calls keep the running one.</summary>
-    public void StartWeb(string query)
+    /// <summary>Starts the web search once for the given words, sent as they are, and the schedule's days when known; later calls keep the running one.</summary>
+    public void StartWeb(string query, short? days = null)
     {
-        if (WebTask is null && WebStarter is { } start) WebTask = start(query);
+        if (WebTask is null && WebStarter is { } start) WebTask = start(query, days);
     }
     /// <summary>
     /// The first accepted get_recommendation call of this turn: later calls of the same turn keep its fromOffered, offered lists and wish, so the model

@@ -179,7 +179,8 @@ public sealed class SendAgentMessageUseCase(IValidator<SendAgentMessageRequestDt
                 // With the web switch on, the read step still runs, so the model writes the query with the conversation's context.
                 if (web is not null)
                 {
-                    context.WebStarter = query => web.SearchAsync(new AgentWebRequest(userId, query, null, null), ct);
+                    // The days go along only for a schedule the backend asked for, so the result keeps no day past them; the query already states them.
+                    context.WebStarter = (query, days) => web.SearchAsync(new AgentWebRequest(userId, query, null, days), ct);
                     context.WebSwitch = request.WebSearch;
                     // A province without ANGI data searches the web on its own only while the user has a search left today.
                     context.WebLeft = () => web.HasSearchLeft(userId);

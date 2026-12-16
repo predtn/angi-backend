@@ -1995,7 +1995,7 @@ public sealed class AgentOrchestratorTests
         var state = new AgentState { Province = "Da Nang", NumDays = 2, MealSlots = ["breakfast", "lunch", "dinner"] };
         var context = IntakeContext("lập lịch ăn ở Thành phố Hồ Chí Minh 2 ngày", state);
         context.IntakeComplete = true;
-        context.WebStarter = _ => Task.FromResult(new AgentWebResult("ok", [], null, 1, 0, 0, 0, 0, 1, 5));
+        context.WebStarter = (_, _) => Task.FromResult(new AgentWebResult("ok", [], null, 1, 0, 0, 0, 0, 1, 5));
         var rank = new AgentToolCall("r", "get_recommendation", System.Text.Json.JsonSerializer.SerializeToElement(
             new AgentRecommendationInput(Province: "Thành phố Hồ Chí Minh", Scope: "full", TagIds: [], ExcludeTagIds: [], ExcludeDishIds: [], TopK: 30), AgentJson.Options));
         var llm = new Mock<IAgentLlmService>();
