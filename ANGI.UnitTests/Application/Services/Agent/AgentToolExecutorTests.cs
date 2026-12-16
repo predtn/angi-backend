@@ -5161,4 +5161,43 @@ public sealed class AgentToolExecutorTests
         context.State.Province.Should().Be("Hà Nội");
     }
 
+    // TEST-191: A suggestion at a place the user named that holds no ANGI restaurant at all searches the web there, with the province, and the reply
+    // opens by saying ANGI has no restaurant there; a place whose restaurants only miss the conditions keeps the plain nothing_found without a search.
+    /// <summary>suggest_dish searches the web only for a named place with no ANGI restaurant inside.</summary>
+    [Theory]
+    [InlineData("Long Biên", true)]
+    [InlineData("Cầu Giấy", false)]
+    public async Task ExecuteAsync_SuggestAtPlaceWithoutRestaurants_SearchesTheWeb(string area, bool searched)
+    {
+        // STEP-01: Prepare restaurants only at Cau Giay, a map that places Long Bien about 10 km away, no dish matching anywhere, and a recording web starter.
+        var fixture = AgentTestData.Validator(AgentTestData.Dish(221));
+        fixture.Dishes.Setup(x => x.GetCandidateIdsAsync(It.IsAny<DishCandidateFilter>(), It.IsAny<int>(), It.IsAny<CancellationToken>())).ReturnsAsync(Array.Empty<int>());
+        var catalog = new Mock<IAgentCatalogRepository>();
+        catalog.Setup(x => x.GetProvincesAsync(It.IsAny<CancellationToken>())).ReturnsAsync(["Hà Nội"]);
+        catalog.Setup(x => x.GetPublicPlacesAsync(It.IsAny<CancellationToken>())).ReturnsAsync(Enumerable.Range(0, 25)
+            .Select(_ => new AgentCatalogPlace("Hà Nội", "1 Trần Thái Tông, P. Dịch Vọng, Cầu Giấy, Hà Nội", 21.03m, 105.79m)).ToArray());
+        var map = new Mock<IPlaceSearchService>();
+        map.Setup(x => x.SearchAsync(It.IsAny<string>(), It.IsAny<decimal?>(), It.IsAny<decimal?>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync([new AgentPlaceCandidate("Long Biên", "Hà Nội, Việt Nam", "locality", 21.05m, 105.89m)]);
+        var tools = new AgentToolExecutor(fixture.Dishes.Object, fixture.Tags.Object, Mock.Of<IRecommendationService>(), new(), new(fixture.Routes.Object), new(),
+            Mock.Of<IAgentTelemetry>(), catalogSearch: catalog.Object, places: new AgentPlaceResolver(catalog.Object, map.Object));
+        var context = AgentTestData.Context();
+        context.State = new AgentState();
+        string? query = null;
+        context.WebStarter = (words, _) => { query = words; return Task.FromResult(new AgentWebResult("ok", [], null, 1, 0, 0, 0, 0, 1, 5)); };
+
+        // STEP-02: Run tools.ExecuteAsync with a suggest_dish call at the place.
+        var result = await tools.ExecuteAsync(context, SuggestCallIn(area), CancellationToken.None);
+
+        // STEP-03: Assert the status, and the web search with its opening only for the place without restaurants.
+        result.GetProperty("status").GetString().Should().Be("nothing_found");
+        (context.WebTask is not null).Should().Be(searched);
+        context.NoDataWeb.Should().Be(searched ? area : null);
+        if (searched)
+        {
+            query.Should().Be("Món ngon nên ăn ở Long Biên, Hà Nội và quán nên thử.");
+            result.GetProperty("webSearch").GetBoolean().Should().BeTrue();
+            context.NoDataWebOpening.Should().Be("ANGI chưa có quán nào trong vòng 2 km quanh Long Biên, mình tìm tham khảo trên web cho bạn nè:");
+        }
+    }
 }
