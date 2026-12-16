@@ -51,7 +51,7 @@ public sealed class OpenAiAgentWebSearch(HttpClient http, IOptions<AiSettings> s
                 items = new
                 {
                     type = "object", additionalProperties = false, required = new[] { "name", "dish", "address", "url", "why", "day", "meal" },
-                    properties = new { name = Text, dish = OptionalText, address = OptionalText, url = OptionalText, why = OptionalText, day = OptionalDay, meal = OptionalMeal }
+                    properties = new { name = Text, dish = Text, address = OptionalText, url = OptionalText, why = OptionalText, day = OptionalDay, meal = OptionalMeal }
                 }
             },
             note = OptionalText
@@ -176,14 +176,16 @@ public sealed class OpenAiAgentWebSearch(HttpClient http, IOptions<AiSettings> s
 
     /// <summary>
     /// The caps on what the provider returned. A place with a day and a meal makes the answer a schedule: only places with a day inside the cap (and the
-    /// trip's days when known) and a known meal stay, one per day and meal, ordered by day then breakfast, lunch, dinner. Otherwise the first
+    /// trip's days when known) and a known meal stay, one per day and meal, ordered by day then breakfast, lunch, dinner, and a restaurant stays only at
+    /// its first meal, so the schedule never sends the user back to one place (its later meal stays empty). Otherwise the first
     /// <see cref="AgentWebRequest.MaxPlaces"/> places stay, without day or meal.
     /// </summary>
     public static AgentWebPlace[] Capped(AgentWebPlace[] places, short? numDays)
     {
         var lastDay = Math.Min(AgentWebRequest.MaxDays, numDays is > 0 ? numDays.Value : AgentWebRequest.MaxDays);
         var scheduled = places.Where(place => place.Day is { } day && day >= 1 && day <= lastDay && place.Meal is not null && AgentWebRequest.Meals.Contains(place.Meal))
-            .DistinctBy(place => (place.Day, place.Meal)).OrderBy(place => place.Day).ThenBy(place => Array.IndexOf(AgentWebRequest.Meals, place.Meal)).ToArray();
+            .DistinctBy(place => (place.Day, place.Meal)).OrderBy(place => place.Day).ThenBy(place => Array.IndexOf(AgentWebRequest.Meals, place.Meal))
+            .DistinctBy(place => AgentScopedPlanning.Normalize(place.Name) ?? place.Name).ToArray();
         return scheduled.Length > 0 ? scheduled
             : places.Take(AgentWebRequest.MaxPlaces).Select(place => place with { Day = null, Meal = null }).ToArray();
     }
