@@ -152,6 +152,8 @@ public sealed class AgentProposalValidator(IDishRepository dishes, ITagRepositor
         // changed: món mới hoặc được chọn lại trong lượt này; added: vị trí đổi sang món khác món nguồn.
         var changed = new HashSet<string>(StringComparer.Ordinal);
         var added = new HashSet<string>(StringComparer.Ordinal);
+        // Items the user named for their meal in an edit (see AgentCandidateGrant.Named).
+        var namedKeys = new HashSet<string>(StringComparer.Ordinal);
         foreach (var item in snapshot.Items)
         {
             if (!catalog.TryGetValue(item.DishId, out var dish) || !IsPublic(dish))
@@ -202,10 +204,13 @@ public sealed class AgentProposalValidator(IDishRepository dishes, ITagRepositor
             if (requested.DifferentFromPlan && snapshot.Items.Any(other => other.DishId == item.DishId &&
                 (other.DayNumber != item.DayNumber || other.MealSlot != item.MealSlot)))
                 errors.Add($"Món {item.DishId} bị lặp ở bữa khác trong lịch; chưa đáp ứng yêu cầu khác món.");
+            // A dish the user named for this meal in an edit is kept whatever the trip's area, price cap, tags or opening hours: they asked for it.
+            var named = grant?.Named == true;
+            if (named) namedKeys.Add(item.ItemKey);
             if (!ProvinceSearch.Same(dish.Restaurant.ProvinceName, state.Province) ||
-                state.ExcludeTagIds.Any(tagSet.Contains) || !AgentScopedPlanning.FitsTags(tagSet, state.TagIds, allTags) ||
+                !named && (state.ExcludeTagIds.Any(tagSet.Contains) || !AgentScopedPlanning.FitsTags(tagSet, state.TagIds, allTags) ||
                 state.MaxPricePerMeal.HasValue && dish.Price > state.MaxPricePerMeal ||
-                AgentScopedPlanning.MealArea(state, item.DayNumber, item.MealSlot) is { } area && !area.Contains(dish.Restaurant.Latitude, dish.Restaurant.Longitude, dish.Restaurant.Ward))
+                AgentScopedPlanning.MealArea(state, item.DayNumber, item.MealSlot) is { } area && !area.Contains(dish.Restaurant.Latitude, dish.Restaurant.Longitude, dish.Restaurant.Ward)))
                 errors.Add($"Món {item.DishId} không đáp ứng ràng buộc chuyến đi.");
             if (grant is not null && (!unchanged || refreshed))
             {
@@ -213,17 +218,17 @@ public sealed class AgentProposalValidator(IDishRepository dishes, ITagRepositor
                 if (AgentScopedPlanning.Fingerprint(applied, item.DayNumber, item.MealSlot) !=
                     AgentScopedPlanning.Fingerprint(state, item.DayNumber, item.MealSlot))
                     errors.Add($"Món {item.DishId} được lấy theo khẩu vị khác; cần lấy gợi ý lại.");
-                if (applied.MaxPricePerMeal.HasValue && dish.Price > applied.MaxPricePerMeal || applied.ExcludeTagIds.Any(tagSet.Contains) || !AgentScopedPlanning.FitsTags(tagSet, applied.TagIds, allTags) ||
-                    AgentScopedPlanning.MealArea(applied, item.DayNumber, item.MealSlot) is { } issued && !issued.Contains(dish.Restaurant.Latitude, dish.Restaurant.Longitude, dish.Restaurant.Ward))
+                if (!named && (applied.MaxPricePerMeal.HasValue && dish.Price > applied.MaxPricePerMeal || applied.ExcludeTagIds.Any(tagSet.Contains) || !AgentScopedPlanning.FitsTags(tagSet, applied.TagIds, allTags) ||
+                    AgentScopedPlanning.MealArea(applied, item.DayNumber, item.MealSlot) is { } issued && !issued.Contains(dish.Restaurant.Latitude, dish.Restaurant.Longitude, dish.Restaurant.Ward)))
                     errors.Add($"Món {item.DishId} không còn đáp ứng điều kiện lúc lấy ứng viên.");
             }
             // A dish the user put on this meal goes there even when its tags list another meal: only dishes the backend picked are
             // checked, so "iced tea vào bữa sáng" no longer shows "không phù hợp bữa đã chọn" on the card. A dish edit_plan put where the user said is theirs too.
             var asked = requested.DishId == item.DishId || requested.DishName is not null && AgentScopedPlanning.FitsName(requested.DishName, dish.Name) ||
-                placedHere;
+                placedHere || named;
             if (!asked && !FitsMeal(dish, item.MealSlot)) errors.Add($"Món {item.DishId} không phù hợp bữa đã chọn.");
             // Checked on the trip day's weekday once the start date is known, otherwise on any day of the week; a restaurant without hours passes.
-            if (!MealHours.IsOpen([.. dish.Restaurant.BusinessHours], item.MealSlot, MealHours.Weekdays(state.StartDate, [item.DayNumber])))
+            if (!named && !MealHours.IsOpen([.. dish.Restaurant.BusinessHours], item.MealSlot, MealHours.Weekdays(state.StartDate, [item.DayNumber])))
                 errors.Add($"Món {item.DishId} {ClosedMarker} {item.MealSlot} ngày {item.DayNumber} theo giờ mở cửa quán đã khai.");
             if (confirm && item.Price != dish.Price) errors.Add($"Giá món {item.DishId} đã thay đổi; cần xem đề xuất mới.");
             normalized.Add(item with { Price = dish.Price, DishName = dish.Name, RestaurantName = dish.Restaurant.Name,
@@ -242,11 +247,12 @@ public sealed class AgentProposalValidator(IDishRepository dishes, ITagRepositor
         var mainTag = allTags.FirstOrDefault(tag => tag.TagType == TagType.Category && tag.Code == AgentScopedPlanning.MainTagCode);
         if (!confirm && mainTag is not null)
             foreach (var (day, meal) in normalized.Where(x => changed.Contains(x.ItemKey)).Select(x => (x.DayNumber, x.MealSlot)).Distinct())
-                if (AgentScopedPlanning.RequiresMain(state, day, meal, allTags) &&
+                if (AgentScopedPlanning.RequiresMain(state, day, meal, allTags) && !normalized.Any(x => x.DayNumber == day && x.MealSlot == meal && namedKeys.Contains(x.ItemKey)) &&
                     !normalized.Any(x => x.DayNumber == day && x.MealSlot == meal && catalog[x.DishId].DishTags.Any(tag => tag.TagId == mainTag.Id)))
                     errors.Add($"Bữa {meal} ngày {day} cần ít nhất một món chính; đồ uống, tráng miệng và món ăn vặt chỉ là món phụ trừ khi người dùng yêu cầu riêng cho bữa đó.");
         var total = normalized.Sum(x => x.Price);
-        if (state.BudgetAmount.HasValue && total > state.BudgetAmount) errors.Add(BudgetExceeded);
+        // A dish the user named is placed even over the trip budget; the total above it is shown as a warning.
+        if (state.BudgetAmount.HasValue && total > state.BudgetAmount) (namedKeys.Count > 0 ? warnings : errors).Add(BudgetExceeded);
         var repeats = !confirm && errors.Count == 0 && freshGrants is { Count: > 0 }
             // Món dự phòng (chưa gửi cho model) cũng là lựa chọn thay thế hợp lệ, nên lặp vẫn tránh được khi grant chính đã dùng hết.
             ? await AvoidableRepeatsAsync(normalized, added, state, [.. freshGrants, .. spareGrants ?? []], catalog, allTags, mainTag, ct) : [];

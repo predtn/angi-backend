@@ -2154,4 +2154,43 @@ public sealed class AgentOrchestratorTests
         llm.Verify(x => x.RunAsync(context, true, It.IsAny<CancellationToken>()), Times.Once);
         context.RepairFeedback.Should().Contain("phố Hoa Hồng Vàng");
     }
+
+    // TEST-86: A draft the model sends with no dish after the ranking is filled whole from the arrangement; its reply was written without that plan
+    // ("chưa thể cập nhật" over a plan that changed), so the model words the filled plan in one more call and the user reads the model's sentence.
+    /// <summary>An empty create_proposal filled by the arrangement is worded again by the model.</summary>
+    [Fact]
+    public async Task RunAsync_EmptyDraftFilledByArrangement_IsWordedAgain()
+    {
+        // STEP-01: Prepare a complete 2-day trip and a model that ranks, then drafts no dish with a reply, then words the filled plan when asked to.
+        var state = new AgentState { Province = "Da Nang", NumDays = 2, BudgetAmount = 99999999, MealSlots = ["breakfast", "lunch", "dinner"] };
+        var context = IntakeContext("lập lịch theo món cộng đồng thích", state);
+        context.IntakeComplete = true;
+        var search = new AgentRecommendationInput(Scope: "full", TagIds: [], ExcludeTagIds: [], ExcludeDishIds: [], TopK: 30);
+        var call = new AgentToolCall("r", "get_recommendation", System.Text.Json.JsonSerializer.SerializeToElement(search, AgentJson.Options));
+        var empty = new AgentLlmStep([], new AgentOutput { Action = "create_proposal", Reply = "Mình chưa thể cập nhật lịch lúc này." });
+        var worded = new AgentLlmStep([], new AgentOutput { Action = "patch_proposal", Reply = "Mình đổi lịch theo ý bạn rồi, tổng khoảng {total} nha." });
+        var steps = 0;
+        var llm = new Mock<IAgentLlmService>();
+        llm.Setup(x => x.RunAsync(context, It.IsAny<bool>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(() => context.WordingNote is not null ? worded : steps++ == 0 ? new AgentLlmStep([call], null) : empty);
+
+        // STEP-02: Prepare a catalog of 20 dishes the ranking returns.
+        var catalog = Enumerable.Range(1, 20).Select(id => AgentTestData.Dish(id)).ToArray();
+        var fixture = AgentTestData.Validator(catalog);
+        fixture.Dishes.Setup(x => x.GetCandidateIdsAsync(It.IsAny<ANGI.Application.Common.Models.Discovery.DishCandidateFilter>(), It.IsAny<int>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(catalog.Select(dish => dish.Id).ToArray());
+        var policy = new AgentConstraintGuard();
+        var limits = new AgentLimits();
+        var telemetry = new Mock<IAgentTelemetry>();
+        var tools = new AgentToolExecutor(fixture.Dishes.Object, fixture.Tags.Object, Mock.Of<IRecommendationService>(), policy, new AgentRouteEstimator(fixture.Routes.Object), limits, telemetry.Object);
+
+        // STEP-03: Run the turn.
+        var result = await new AgentOrchestrator(llm.Object, tools, policy, new(), fixture.Validator, limits, telemetry.Object).RunAsync(context, default);
+
+        // STEP-04: Assert the filled plan holds every meal and the reply is the model's new sentence with its total filled.
+        result.Validation!.Errors.Should().BeEmpty();
+        result.Snapshot!.Items.Should().HaveCount(6);
+        result.Reply.Should().StartWith("Mình đổi lịch theo ý bạn rồi").And.NotContain("{").And.NotContain("chưa thể cập nhật");
+        telemetry.Verify(x => x.Record("model_worded", It.IsAny<long>(), It.IsAny<long?>(), It.IsAny<long?>(), It.IsAny<object?>()), Times.Once);
+    }
 }

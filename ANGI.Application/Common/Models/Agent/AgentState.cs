@@ -209,8 +209,10 @@ public sealed record AgentItem(string ItemKey, long? SourceItemId, short DayNumb
 /// <summary>Backend-issued candidate provenance restricted to a day and meal.</summary>
 /// <param name="Basis">How these dishes were ranked: "personalized" (reco ranked them by the user's taste), "community" (most liked first,
 /// sortBy='likes', and every plan with no taste to follow), "rating" (no taste ranking, only in older previews). Null in the oldest previews.</param>
+/// <param name="Named">True when the user named this dish for this meal in an edit: the trip's area, price cap, tags, opening hours and budget do not
+/// reject it, because the user asked for it.</param>
 public sealed record AgentCandidateGrant(short? DayNumber, string? MealSlot, int[] DishIds, Guid? RequestId,
-    AgentState Constraints, string? Basis = null);
+    AgentState Constraints, string? Basis = null, bool Named = false);
 
 /// <summary>Full immutable itinerary and trusted provenance, independent of any saved roadmap.</summary>
 public sealed record AgentSnapshot(AgentState State, AgentItem[] Items, AgentCandidateGrant[] Grants,
@@ -362,6 +364,19 @@ public sealed class AgentContext
     /// "nội thành Hà Nội" is planned in Hà Nội instead of asking the province three times.
     /// </summary>
     public string? SuggestionProvince { get; set; }
+    /// <summary>True when the suggestion's area is a whole province (areaKind province), so the trip's own area does not narrow it.</summary>
+    public bool SuggestionWholeProvince { get; set; }
+    /// <summary>True once this turn told the model that a whole-trip ranking with a side kind (drinks, desserts) makes every meal that kind.</summary>
+    public bool SideKindPlanChecked { get; set; }
+    /// <summary>True while an edit searches for a dish the user named: the trip's area, price cap, opening hours and repeat rule do not filter it out.</summary>
+    public bool NamedEditUnbounded { get; set; }
+    /// <summary>
+    /// When a suggestion found nothing inside the trip's own area: that area ("1 km quanh Đống Đa") and how many matching dishes the whole province has,
+    /// so the reply says where it looked instead of "the province has none".
+    /// </summary>
+    public string? SuggestionTripArea { get; set; }
+    /// <summary>The matching dishes in the whole province when nothing was found inside the trip's own area; null otherwise.</summary>
+    public int? SuggestionProvinceCount { get; set; }
     /// <summary>What suggest_dish found; the turn ends once the model has worded it, because no plan is involved.</summary>
     public AgentDishSuggestion? DishSuggestion { get; set; }
     /// <summary>A long plan cut to the days this message names, sent to the model instead of Source; null sends Source whole.</summary>

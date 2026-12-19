@@ -495,7 +495,8 @@ public sealed class AgentToolExecutorTests
         context.State = context.State with { MealSlots = ["lunch"] };
         var tools = new AgentToolExecutor(fixture.Dishes.Object, fixture.Tags.Object, Mock.Of<IRecommendationService>(), new(), new(fixture.Routes.Object), new(), Mock.Of<IAgentTelemetry>());
 
-        // STEP-02: Run ExecuteAsync.
+        // STEP-02: Run ExecuteAsync twice: a side kind over the whole trip is first sent back once, and the same call again runs.
+        await tools.ExecuteAsync(context, Call(Input() with { TagIds = [tagId] }), CancellationToken.None);
         await tools.ExecuteAsync(context, Call(Input() with { TagIds = [tagId] }), CancellationToken.None);
 
         // STEP-03: Assert the result of seen!.TagIds.Contains.
@@ -3636,17 +3637,19 @@ public sealed class AgentToolExecutorTests
     }
 
     // TEST-131: The backend, not the model, decides the taste/community/AI groups, so "gợi ý bữa trưa 100k" sent with mixed=false still keeps them.
-    // Every suggestion is grouped, a dish name or a price order included; only a suggestion over several meals keeps its per-meal lists.
-    /// <summary>Broad for meal/price/taste/wish/name/sort, narrow only for several meals.</summary>
+    // Every suggestion is grouped, a dish name included; a suggestion over several meals keeps its per-meal lists, and a ranking question (likes,
+    // rating) is one list in that order.
+    /// <summary>Broad for meal/price/taste/wish/name, narrow for several meals and for a likes or rating order.</summary>
     [Fact]
-    public void IsBroadSuggestion_OnlySeveralMealsNarrow()
+    public void IsBroadSuggestion_SeveralMealsAndRankingNarrow()
     {
         // STEP-01: Assert the result of AgentToolExecutor.IsBroadSuggestion.
         AgentToolExecutor.IsBroadSuggestion(new AgentSuggestionInput(MealSlot: "lunch", MaxPrice: 100000, Count: 10)).Should().BeTrue();
         AgentToolExecutor.IsBroadSuggestion(new AgentSuggestionInput(Count: 10, TasteTargets: [new AgentTasteTarget("sweet", 0.75)])).Should().BeTrue();
         AgentToolExecutor.IsBroadSuggestion(new AgentSuggestionInput(Count: 10, NameQuery: "phở")).Should().BeTrue();
         AgentToolExecutor.IsBroadSuggestion(new AgentSuggestionInput(Count: 10, MealSlots: ["breakfast", "lunch"])).Should().BeFalse();
-        AgentToolExecutor.IsBroadSuggestion(new AgentSuggestionInput(Count: 10, SortBy: "likes")).Should().BeTrue();
+        AgentToolExecutor.IsBroadSuggestion(new AgentSuggestionInput(Count: 10, SortBy: "likes")).Should().BeFalse();
+        AgentToolExecutor.IsBroadSuggestion(new AgentSuggestionInput(Count: 10, SortBy: "rating")).Should().BeFalse();
         AgentToolExecutor.IsBroadSuggestion(new AgentSuggestionInput(Count: 10, Wish: "món Huế")).Should().BeTrue();
     }
 
@@ -5199,5 +5202,227 @@ public sealed class AgentToolExecutorTests
             result.GetProperty("webSearch").GetBoolean().Should().BeTrue();
             context.NoDataWebOpening.Should().Be("ANGI chưa có quán nào trong vòng 2 km quanh Long Biên, mình tìm tham khảo trên web cho bạn nè:");
         }
+    }
+
+    // TEST-192: Over a trip with a 1 km area, a suggestion with no place stays in that area, and when it finds nothing the result names the area searched
+    // and how many matching dishes the whole province has; areaKind=province beside the trip's province searches the whole province with no circle.
+    /// <summary>suggest_dish reports the trip area it searched and covers the whole province only when the model asks for it.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ExecuteAsync_SuggestDishOverTripArea_ReportsAreaOrSearchesProvince(bool wholeProvince)
+    {
+        // STEP-01: Create fixture where the trip's circle holds nothing and the province holds dish 221, and capture every filter.
+        var fixture = AgentTestData.Validator(AgentTestData.Dish(221));
+        var filters = new List<DishCandidateFilter>();
+        fixture.Dishes.Setup(x => x.GetCandidateIdsAsync(Capture.In(filters), It.IsAny<int>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((DishCandidateFilter filter, int _, CancellationToken _) => filter.Area is null ? new[] { 221 } : Array.Empty<int>());
+        var context = AgentTestData.Context();
+        context.State = new AgentState { Province = "Hà Nội", OriginMode = "pinned", OriginLatitude = 21.01m, OriginLongitude = 105.82m, OriginLabel = "Đống Đa",
+            RadiusKm = 1m, NamedAreaLabel = "Đống Đa" };
+
+        // STEP-02: Run suggest_dish with no place, or with the trip's province read as areaKind=province.
+        var call = new AgentToolCall("s", "suggest_dish", JsonSerializer.SerializeToElement(new AgentSuggestionInput(TagIds: [], ExcludeTagIds: [], TasteTargets: [],
+            Province: wholeProvince ? "Hà Nội" : null, AreaKind: wholeProvince ? "province" : null), AgentJson.Options));
+        var result = await PlaceTools(fixture.Dishes.Object, fixture.Tags.Object, fixture.Routes.Object).ExecuteAsync(context, call, CancellationToken.None);
+
+        // STEP-03: Assert the whole province was searched without a circle, or the empty result names the trip area and the province count.
+        if (wholeProvince)
+        {
+            filters.Should().OnlyContain(filter => filter.Area == null);
+            result.GetProperty("status").GetString().Should().Be("suggested");
+        }
+        else
+        {
+            filters.First().Area.Should().NotBeNull();
+            result.GetProperty("status").GetString().Should().Be("nothing_found");
+            result.GetProperty("searchedTripArea").GetString().Should().Be("1 km quanh Đống Đa");
+            result.GetProperty("matchesInProvince").GetInt32().Should().Be(1);
+        }
+    }
+
+    // TEST-193: A ranking question ("món cộng đồng thích", sortBy=likes) is one list in likes order, with no taste group on top and no AI group,
+    // even with ten dishes asked and mixed=false sent by the model.
+    /// <summary>suggest_dish with sortBy=likes returns a single community list.</summary>
+    [Fact]
+    public async Task ExecuteAsync_SuggestDishByLikes_ReturnsOneCommunityList()
+    {
+        // STEP-01: Create fixture with two dishes and a trip in Hà Nội.
+        var fixture = AgentTestData.Validator(AgentTestData.Dish(221), AgentTestData.Dish(222));
+        fixture.Dishes.Setup(x => x.GetCandidateIdsAsync(It.IsAny<DishCandidateFilter>(), It.IsAny<int>(), It.IsAny<CancellationToken>())).ReturnsAsync(new[] { 221, 222 });
+        var context = AgentTestData.Context();
+        context.State = new AgentState { Province = "Hà Nội" };
+
+        // STEP-02: Run suggest_dish with sortBy=likes and ten dishes.
+        var call = new AgentToolCall("s", "suggest_dish", JsonSerializer.SerializeToElement(new AgentSuggestionInput(TagIds: [], ExcludeTagIds: [], TasteTargets: [],
+            Count: 10, SortBy: "likes"), AgentJson.Options));
+        var result = await PlaceTools(fixture.Dishes.Object, fixture.Tags.Object, fixture.Routes.Object).ExecuteAsync(context, call, CancellationToken.None);
+
+        // STEP-03: Assert one community list, no mixed groups and no AI group wanted.
+        result.GetProperty("basis").GetString().Should().NotBe("mixed");
+        result.GetProperty("aiDishesWanted").ValueKind.Should().Be(JsonValueKind.Null);
+        result.GetProperty("dishes").EnumerateArray().Should().NotBeEmpty().And.OnlyContain(dish => dish.GetProperty("basis").GetString() == AgentSuggestionBasis.Community);
+    }
+
+    // TEST-194: A day or meal answer split over two messages ("bữa sáng", then "ngày 1" after "ngày nào?") counts as the user's words when each piece of the
+    // quote, two words or more, stands whole in one message; a piece of one word, or words the user never wrote, does not count.
+    /// <summary>OfferedQuoted accepts a quote joined from the previous and the current message.</summary>
+    [Fact]
+    public void OfferedQuoted_QuoteSplitOverTwoMessages_Counts()
+    {
+        // STEP-01: Prepare a context whose previous message names the meal and whose current message names the day.
+        var context = new AgentContext
+        {
+            ConversationId = 1, UserId = 1, State = new AgentState(),
+            Request = new ANGI.Application.DTOs.Agent.SendAgentMessageRequestDto { ClientMessageId = 1, ExpectedConversationVersion = 1, Content = "ngày 1" }
+        };
+        context.History.Add(new("user", "thêm đồ uống vào bữa sáng"));
+
+        // STEP-02: Assert the joined quote counts, while a one-word piece or unwritten words do not.
+        AgentToolExecutor.OfferedQuoted(context, "bữa sáng ngày 1").Should().BeTrue();
+        AgentToolExecutor.OfferedQuoted(context, "ngày 1").Should().BeTrue();
+        AgentToolExecutor.OfferedQuoted(context, "bữa sáng 1").Should().BeFalse();
+        AgentToolExecutor.OfferedQuoted(context, "bữa tối ngày 1").Should().BeFalse();
+    }
+
+    // TEST-195: A side kind (drinks) newly sent on a whole-trip ranking is sent back once with the way to add it to one meal, and the trip keeps its tags;
+    // the same call sent again runs, for a user who does want every meal that kind.
+    /// <summary>get_recommendation scope=full with a drink tag is refused once, then runs.</summary>
+    [Fact]
+    public async Task ExecuteAsync_SideKindOnWholePlan_IsSentBackOnce()
+    {
+        // STEP-01: Prepare fixture with the production tags and a one-day lunch trip.
+        var fixture = AgentTestData.Validator(ProdDishes);
+        fixture.Tags.Setup(x => x.GetTagsAsync(null, It.IsAny<CancellationToken>())).ReturnsAsync(ProdTags.All);
+        fixture.Dishes.Setup(x => x.GetCandidateIdsAsync(It.IsAny<DishCandidateFilter>(), It.IsAny<int>(), It.IsAny<CancellationToken>())).ReturnsAsync(new[] { 5 });
+        var context = AgentTestData.Context();
+        context.State = context.State with { MealSlots = ["lunch"] };
+        var tools = new AgentToolExecutor(fixture.Dishes.Object, fixture.Tags.Object, Mock.Of<IRecommendationService>(), new(), new(fixture.Routes.Object), new(), Mock.Of<IAgentTelemetry>());
+
+        // STEP-02: Run the whole-trip ranking with the drink tag, then the same call again.
+        var first = await tools.ExecuteAsync(context, Call(Input() with { TagIds = [ProdTags.Drink.Id] }), CancellationToken.None);
+        var tagsAfterRefusal = context.State.TagIds;
+        var second = await tools.ExecuteAsync(context, Call(Input() with { TagIds = [ProdTags.Drink.Id] }), CancellationToken.None);
+
+        // STEP-03: Assert the first call is sent back naming edit_plan with the trip's tags untouched, and the second runs.
+        first.GetProperty("status").GetString().Should().Be("invalid_arguments");
+        System.Text.RegularExpressions.Regex.Unescape(first.GetRawText()).Should().Contain("edit_plan op add");
+        tagsAfterRefusal.Should().NotContain(ProdTags.Drink.Id);
+        second.TryGetProperty("status", out _).Should().BeFalse();
+    }
+
+    // TEST-196: A plan in a named place whose meals are emptied by a side kind the trip asks for is not refused as a place with too few restaurants:
+    // the restaurant count is no reason when the kind is what is missing.
+    /// <summary>A drink-only trip with no drink for a meal gets no "ANGI mới có N quán" refusal.</summary>
+    [Fact]
+    public async Task ExecuteAsync_SideKindEmptiesNamedPlace_IsNotRefusedAsShortPlace()
+    {
+        // STEP-01: Prepare a trip already holding the drink tag in a named place where no meal finds a dish.
+        var fixture = AgentTestData.Validator(ProdDishes);
+        fixture.Tags.Setup(x => x.GetTagsAsync(null, It.IsAny<CancellationToken>())).ReturnsAsync(ProdTags.All);
+        fixture.Dishes.Setup(x => x.GetCandidateIdsAsync(It.IsAny<DishCandidateFilter>(), It.IsAny<int>(), It.IsAny<CancellationToken>())).ReturnsAsync(Array.Empty<int>());
+        var context = AgentTestData.Context();
+        context.State = context.State with { NumDays = 1, MealSlots = ["breakfast", "lunch"], TagIds = [ProdTags.Drink.Id], DayAreas = [new(1, "Đống Đa", 16.05m, 108.2m, 1m)] };
+        var tools = new AgentToolExecutor(fixture.Dishes.Object, fixture.Tags.Object, Mock.Of<IRecommendationService>(), new(), new(fixture.Routes.Object), new(), Mock.Of<IAgentTelemetry>());
+
+        // STEP-02: Run the whole-trip ranking.
+        var result = await tools.ExecuteAsync(context, Call(Input()), CancellationToken.None);
+
+        // STEP-03: Assert no place refusal and no web search.
+        result.TryGetProperty("status", out var status).Should().BeTrue();
+        status.GetString().Should().NotBe("place_too_few_restaurants");
+        context.PlanRefusal.Should().BeNull();
+        context.WebTask.Should().BeNull();
+    }
+
+    // TEST-197: A place refusal states the days the read step heard in this message, even when the model's call state still carries the trip's earlier
+    // duration ("lập lịch 1 ngày ở Sơn Tây" over a 3-day trip, call state numDays 3).
+    /// <summary>The refusal says one day when the read step heard one day.</summary>
+    [Fact]
+    public async Task ExecuteAsync_ShortPlaceWithStaleCallDays_StatesTheHeardDays()
+    {
+        // STEP-01: A three-day trip in a place with no breakfast; the read step heard one day, the call state keeps three.
+        var (tools, _, context) = WideningScenario(filter => filter.CompatibleMealTimeCode == "lunch" ? [2] : []);
+        var stale = context.State with { NumDays = 3, MealSlots = ["breakfast", "lunch"] };
+        context.State = context.State with { NumDays = 3, MealSlots = ["breakfast", "lunch"], DayAreas = [new(1, "Sơn Tây", 16.05m, 108.2m, 3m)] };
+        context.ReadTrip = (null, 1);
+
+        // STEP-02: Run the plan call with the stale three-day state.
+        var result = await tools.ExecuteAsync(context, Call(Input() with { State = stale }), CancellationToken.None);
+
+        // STEP-03: Assert the refusal says one day.
+        result.GetProperty("status").GetString().Should().Be("place_too_few_restaurants");
+        context.PlanRefusal.Should().Contain("lập lịch 1 ngày").And.NotContain("3 ngày");
+    }
+
+    // TEST-198: A whole new plan drops the earlier plan's places unless the read step heard that same place in this message ("lập lịch 3 ngày ở Đống Đa"
+    // over a Đống Đa trip with no locate_places this turn): the place stays; with no place heard it goes as before.
+    /// <summary>newPlan keeps the trip's place only when the message names it again.</summary>
+    [Theory]
+    [InlineData("Đống Đa", true)]
+    [InlineData(null, false)]
+    public async Task ExecuteAsync_NewPlanNamingTheTripPlace_KeepsIt(string? heard, bool kept)
+    {
+        // STEP-01: Prepare a trip with a day place and the place the read step heard.
+        var fixture = AgentTestData.Validator(AgentTestData.Dish(1));
+        fixture.Dishes.Setup(x => x.GetCandidateIdsAsync(It.IsAny<DishCandidateFilter>(), It.IsAny<int>(), It.IsAny<CancellationToken>())).ReturnsAsync(new[] { 1 });
+        var context = AgentTestData.Context();
+        context.State = context.State with { DayAreas = [new(1, "Đống Đa", 16.05m, 108.2m, 5m)] };
+        context.ReadPlace = heard;
+        var tools = new AgentToolExecutor(fixture.Dishes.Object, fixture.Tags.Object, Mock.Of<IRecommendationService>(), new(),
+            new(fixture.Routes.Object), new(), Mock.Of<IAgentTelemetry>());
+
+        // STEP-02: Run a whole new plan without locate_places.
+        await tools.ExecuteAsync(context, Call(Input() with { NewPlan = true }), CancellationToken.None);
+
+        // STEP-03: Assert the day place is kept only when it was heard again.
+        (context.State.DayAreas is { Length: > 0 }).Should().Be(kept);
+    }
+
+    // TEST-199: Adding a dish the named day already holds ("thêm Bún cá cay vào ngày 1" with it on day 1's dinner) changes nothing and says where it is,
+    // instead of a filter reason that does not apply; a dish the day does not hold is added as before.
+    /// <summary>edit_plan add of a dish already on that day returns already_in_plan with its meal.</summary>
+    [Theory]
+    [InlineData(3, "already_in_plan")]
+    [InlineData(6, "ready")]
+    public async Task Add_DishAlreadyOnThatDay_SaysWhereItIs(int dishId, string status)
+    {
+        // STEP-01: Prepare a three-day plan whose day 1 dinner is dish 3, and a message naming day 1.
+        var (tools, context) = Setup();
+        context.State = context.State with { NumDays = 3 };
+        context.Request.Content = "thêm món này vào ngày 1";
+
+        // STEP-02: Add the dish on day 1.
+        var result = await tools.ExecuteAsync(context, Call(new AgentEditOp("add", DayNumber: 1, DishId: dishId, PlaceQuote: "ngày 1")), CancellationToken.None);
+
+        // STEP-03: Assert a dish already on day 1 is reported at its meal with nothing changed, and another dish is added.
+        var got = result.GetProperty("status").GetString() == "ready" ? "ready" : result.GetProperty("results")[0].GetProperty("status").GetString();
+        got.Should().Be(status);
+        if (status == "already_in_plan")
+        {
+            result.GetProperty("results")[0].GetProperty("mealSlot").GetString().Should().Be("dinner");
+            context.PreparedChanges.Should().BeNull();
+        }
+    }
+
+    // TEST-200: sortBy=taste takes a plan ordered by community likes back to the user's taste; a ranking with no sortBy still keeps the likes order.
+    /// <summary>"Sửa lịch hợp khẩu vị" after a likes plan drops PlanSortBy only through sortBy=taste.</summary>
+    [Fact]
+    public async Task ExecuteAsync_PlanSortByTaste_DropsLikes()
+    {
+        // STEP-01: Plan what the community likes.
+        var (_, context, tools, _) = await PlanWish(null, null);
+        context.FirstRecommendation = null;
+        await tools.ExecuteAsync(context, Call(Input() with { SortBy = "likes", NewPlan = true }), CancellationToken.None);
+
+        // STEP-02: Replan without sortBy and assert likes stays.
+        context.FirstRecommendation = null;
+        await tools.ExecuteAsync(context, Call(Input()), CancellationToken.None);
+        context.State.PlanSortBy.Should().Be("likes");
+
+        // STEP-03: Replan with sortBy=taste and assert the plan follows taste again.
+        context.FirstRecommendation = null;
+        await tools.ExecuteAsync(context, Call(Input() with { SortBy = "taste" }), CancellationToken.None);
+        context.State.PlanSortBy.Should().BeNull();
     }
 }

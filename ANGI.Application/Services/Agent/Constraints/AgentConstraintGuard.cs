@@ -52,6 +52,11 @@ public sealed class AgentConstraintGuard(TimeProvider? clock = null)
         if (proposed is null && current.PendingPlanningRequest is null) return current;
         // STEP-02: Set proposed, without the quotes the model cited for its taste levels and budget and without its one-call dropOrigin, tasteReset and tasteRemove signals.
         proposed = WithoutQuotes(proposed ?? current);
+        // dropOrigin means the user stopped using the trip's point: the whole area goes (point, radius and the place the backend located), whatever
+        // origin fields the model copied back next to the signal.
+        var dropOrigin = proposed.DropOrigin;
+        if (dropOrigin)
+            proposed = proposed with { OriginMode = "none", OriginLatitude = null, OriginLongitude = null, OriginLabel = null, RadiusKm = null };
         if (proposed.BudgetQuote is not null || proposed.DropOrigin) proposed = proposed with { BudgetQuote = null, DropOrigin = false };
         if (proposed.TasteReset || proposed.TasteRemove is not { Length: 0 }) proposed = proposed with { TasteReset = false, TasteRemove = [] };
         // STEP-03: When proposed.PendingPlanningRequest is not current.PendingPlanningRequest and more.
@@ -101,6 +106,8 @@ public sealed class AgentConstraintGuard(TimeProvider? clock = null)
         if (proposed.PendingDayArea != current.PendingDayArea || proposed.NamedAreaLabel != current.NamedAreaLabel || !ReferenceEquals(proposed.OriginZone, current.OriginZone) ||
             !ReferenceEquals(proposed.OriginWards, current.OriginWards))
             proposed = proposed with { PendingDayArea = current.PendingDayArea, NamedAreaLabel = current.NamedAreaLabel, OriginZone = current.OriginZone, OriginWards = current.OriginWards };
+        // A dropped point takes the located place with it, so no later search goes back to that place's wards or zone.
+        if (dropOrigin) proposed = proposed with { NamedAreaLabel = null, OriginZone = null, OriginWards = null };
         // STEP-12: The point of a zone the backend located is the backend's: a model copying it back rounded (21.0287 → 21.03) would silently drop the
         // zone to one circle. Its radius stays the model's to narrow, and leaving the pin (none or gps) stays possible.
         if (AgentScopedPlanning.HasZoneOrigin(current) && proposed.OriginMode == "pinned" &&
