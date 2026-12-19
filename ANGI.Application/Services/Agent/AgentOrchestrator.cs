@@ -581,11 +581,27 @@ public sealed class AgentOrchestrator(IAgentLlmService llm, AgentToolExecutor to
                 // Only those meals change; the count is recorded to see how often the model's copy differs.
                 if (output.Action == "create_proposal")
                 {
+                    var modelItems = output.Items.Length;
                     var (aligned, changedRows) = AgentProposalBuilder.AlignToArranged(context, output);
                     if (changedRows > 0)
                     {
                         telemetry.Record("arranged_alignment", context.ConversationId, context.TurnId, context.AttemptId, new { changed = changedRows, items = aligned.Length });
                         output = output with { Items = aligned };
+                    }
+                    // A draft the model sent with no dish, filled whole by the arrangement: its reply was written without the plan it now holds ("chưa thể
+                    // cập nhật" over a plan that changed). The model words that plan in one more call, as for a repeated ranking; only a turn out of model
+                    // calls takes the fixed sentence.
+                    if (modelItems == 0 && changedRows > 0 && aligned.Length > 0)
+                    {
+                        var heldPlan = output with { Reply = context.Source is { Items.Length: > 0 } ? ArrangedUpdateReply : LongTripReply };
+                        if (calls + 1 < limits.MaxLlmCalls)
+                        {
+                            context.DraftToWord = heldPlan;
+                            context.WordingNote = context.Source is { Items.Length: > 0 } ? ArrangedUpdateWordingNote : ArrangedNewWordingNote;
+                            repaired = false;
+                            continue;
+                        }
+                        output = heldPlan;
                     }
                 }
                 // STEP-28: Call telemetry.Record.

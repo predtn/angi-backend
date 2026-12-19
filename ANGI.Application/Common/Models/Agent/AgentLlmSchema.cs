@@ -93,7 +93,7 @@ public static class AgentLlmSchema
             ["maxPricePerMeal"] = Nullable(Scalar("number")), ["radiusKm"] = Nullable(Scalar("number")), ["topK"] = Scalar("integer"),
             ["alternative"] = Scalar("boolean"), ["maxLegKm"] = Nullable(Scalar("number")), ["fromOffered"] = Scalar("boolean"), ["offeredQuote"] = Nullable(Scalar("string")),
             ["priceTier"] = Nullable(Choice("high", "low", "none")), ["offeredListIds"] = Nullable(ArrayOf(Scalar("integer"))), ["offeredMeals"] = Nullable(ArrayOf(Scope)),
-            ["wish"] = Nullable(Scalar("string")), ["sortBy"] = Nullable(Choice("likes")), ["newPlan"] = Scalar("boolean"),
+            ["wish"] = Nullable(Scalar("string")), ["sortBy"] = Nullable(Choice("likes", "taste")), ["newPlan"] = Scalar("boolean"),
             ["mealsQuote"] = Nullable(Scalar("string"))
         }),
         ["estimate_day_route"] = Obj(new()
