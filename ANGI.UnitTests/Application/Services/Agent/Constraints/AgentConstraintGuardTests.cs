@@ -680,6 +680,27 @@ public sealed class AgentConstraintGuardTests
         else accept().StartDate.Should().Be(start);
     }
 
+    // TEST-39: dropOrigin clears the whole trip area even when the model copies the old point and radius next to it: point, radius and the located
+    // place's label and wards all go, so later searches cover the whole province.
+    /// <summary>Ensures a dropped origin leaves no point, radius, label or wards behind.</summary>
+    [Fact]
+    public void Accept_DropOrigin_ClearsTheWholeArea()
+    {
+        // STEP-01: Prepare a trip located at a ward, and a model state that drops the origin while copying the point and the 1 km radius back.
+        var current = AgentTestData.State() with { OriginMode = "pinned", OriginLatitude = 21.01m, OriginLongitude = 105.82m, OriginLabel = "Đống Đa", RadiusKm = 1m,
+            NamedAreaLabel = "Đống Đa", OriginWards = ["Phường Đống Đa"] };
+        var proposed = current with { DropOrigin = true };
+
+        // STEP-02: Run Accept; a loosened area reaches the callers as the state to apply.
+        AgentState accepted;
+        try { accepted = new AgentConstraintGuard().Accept(current, proposed); }
+        catch (AgentStateChangeRequiredException change) { accepted = change.Proposed; }
+
+        // STEP-03: Assert nothing of the old area is left.
+        accepted.Should().Match<AgentState>(state => state.OriginMode == "none" && state.OriginLatitude == null && state.OriginLabel == null && state.RadiusKm == null &&
+            state.NamedAreaLabel == null && state.OriginWards == null && !state.DropOrigin);
+    }
+
     /// <summary>Stops time at a chosen instant.</summary>
     private sealed class FixedClock(DateTimeOffset now) : TimeProvider
     {
