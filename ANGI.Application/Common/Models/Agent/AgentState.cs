@@ -362,6 +362,17 @@ public sealed class AgentContext
     /// "nội thành Hà Nội" is planned in Hà Nội instead of asking the province three times.
     /// </summary>
     public string? SuggestionProvince { get; set; }
+    /// <summary>True when the suggestion's area is a whole province (areaKind province), so the trip's own area does not narrow it.</summary>
+    public bool SuggestionWholeProvince { get; set; }
+    /// <summary>True once this turn told the model that a whole-trip ranking with a side kind (drinks, desserts) makes every meal that kind.</summary>
+    public bool SideKindPlanChecked { get; set; }
+    /// <summary>
+    /// When a suggestion found nothing inside the trip's own area: that area ("1 km quanh Đống Đa") and how many matching dishes the whole province has,
+    /// so the reply says where it looked instead of "the province has none".
+    /// </summary>
+    public string? SuggestionTripArea { get; set; }
+    /// <summary>The matching dishes in the whole province when nothing was found inside the trip's own area; null otherwise.</summary>
+    public int? SuggestionProvinceCount { get; set; }
     /// <summary>What suggest_dish found; the turn ends once the model has worded it, because no plan is involved.</summary>
     public AgentDishSuggestion? DishSuggestion { get; set; }
     /// <summary>A long plan cut to the days this message names, sent to the model instead of Source; null sends Source whole.</summary>
