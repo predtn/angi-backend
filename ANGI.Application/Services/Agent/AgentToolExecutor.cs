@@ -363,7 +363,8 @@ public sealed class AgentToolExecutor(IDishRepository dishes, ITagRepository tag
         var priceTier = input.PriceTier == "none" ? null
             : input.PriceTier ?? (!input.NewPlan && context.State.BudgetAmount == budgetBefore ? context.State.PlanPriceTier : null);
         // The plan's order (likes or rating) stands the same way: a ranking that sends no sortBy keeps the plan's, and a new plan starts from what it says.
-        var sortBy = input.SortBy ?? (!input.NewPlan ? context.State.PlanSortBy : null);
+        // "taste" takes the plan back to the user's taste: the likes order stands until the model reads that change, a ranking with no sortBy keeps it.
+        var sortBy = input.SortBy == "taste" ? null : input.SortBy ?? (!input.NewPlan ? context.State.PlanSortBy : null);
         input = input with { PriceTier = priceTier, SortBy = sortBy };
         context.State = context.State with { PlanWish = planWish, PlanPriceTier = priceTier, PlanSortBy = sortBy };
         // A new plan on its own basis ("lập lịch các món mọi người thích", "bỏ các ràng buộc và lập lịch các món ngọt"): the places of the earlier plan are
@@ -1347,6 +1348,16 @@ public sealed class AgentToolExecutor(IDishRepository dishes, ITagRepository tag
             if (day is not { } dayNumber) { waiting = true; results.Add(new { op = index, status = "needs_day", numDays = state.NumDays }); continue; }
             var dayMeals = AgentStateValidator.Meals.Where(meal => source.Items.Any(item => item.DayNumber == dayNumber && item.MealSlot == meal)).ToArray();
             var mealSlot = keyed?.MealSlot ?? op.MealSlot;
+            // A named dish the day already holds (in the meal named, or in any meal when none is named) is not added again: the result says where it is,
+            // so the model tells the user instead of a filter reason that does not apply ("bán kính 1 km" for a dish already on that dinner).
+            var addedName = AgentScopedPlanning.Normalize(name);
+            if (op.Op == "add" && named > 0 && keyed is null && source.Items.FirstOrDefault(item => item.DayNumber == dayNumber && (mealSlot is null || item.MealSlot == mealSlot) &&
+                (op.DishId is { } addedId ? item.DishId == addedId : addedName is not null && AgentScopedPlanning.Normalize(item.DishName) == addedName)) is { } already)
+            {
+                waiting = true;
+                results.Add(new { op = index, status = "already_in_plan", dayNumber, mealSlot = already.MealSlot, dish = already.DishName });
+                continue;
+            }
             // STEP-06: A replacement needs one dish to replace: the key, or the meal's only dish. Several dishes in the meal are asked about.
             if (op.Op == "replace" && target is null)
             {
@@ -1410,12 +1421,15 @@ public sealed class AgentToolExecutor(IDishRepository dishes, ITagRepository tag
             ScopedRanking ranking;
             context.State = ranked;
             _rankedMeals.Clear();
+            // A dish the user named for this meal goes there whatever the trip's conditions (area, price cap, opening hours, no repeats): the user asked
+            // for it. Facts about it (far, closed then, over budget) are told, never a reason to refuse.
+            context.NamedEditUnbounded = op.DishId is not null || name is not null;
             try
             {
                 ranking = await RankScopeAsync(context, new AgentRecommendationInput(Scope: "slot", DayNumber: dayNumber, MealSlot: mealSlot, TagIds: [], ExcludeTagIds: [],
                     ExcludeDishIds: inMeal, TopK: 5), slot, slot, catalogTags, false, new HashSet<string>(StringComparer.Ordinal), ct);
             }
-            finally { context.State = state; }
+            finally { context.State = state; context.NamedEditUnbounded = false; }
             // The grants of that ranking were issued under the op's request: they are replaced below by one grant under the state the draft is saved with.
             var issued = context.Grants.Skip(grants).ToArray();
             context.Grants.RemoveRange(grants, context.Grants.Count - grants);
@@ -1501,7 +1515,8 @@ public sealed class AgentToolExecutor(IDishRepository dishes, ITagRepository tag
             if (op.Op == "replace" && named > 0 && await IsMainAsync(target!.DishId, ct)) state = ranked;
             chosenNames.Add(AgentScopedPlanning.Normalize(chosen.Name)!);
             var issuedGrant = issued.LastOrDefault(grant => grant.DishIds.Contains(chosen.Id));
-            context.Grants.Add(new AgentCandidateGrant(dayNumber, mealSlot, [chosen.Id], issuedGrant?.RequestId, state, issuedGrant?.Basis));
+            context.Grants.Add(new AgentCandidateGrant(dayNumber, mealSlot, [chosen.Id], issuedGrant?.RequestId, state, issuedGrant?.Basis,
+                op.DishId is not null || name is not null));
             changes.Add(op.Op == "replace"
                 ? new AgentChange("replace", target!.ItemKey, target with { DishId = chosen.Id, SourceItemId = null, RequestId = null, RankingFingerprint = null })
                 : new AgentChange("add", null, new AgentItem("", null, dayNumber, mealSlot, (short)inMeal.Length, chosen.Id)));
@@ -1515,7 +1530,7 @@ public sealed class AgentToolExecutor(IDishRepository dishes, ITagRepository tag
         {
             status = waiting ? "needs_input" : "ready", results,
             instruction = waiting
-                ? "Chưa sửa gì. Hỏi người dùng đúng phần còn thiếu: needs_day thì hỏi ngày nào, needs_meal thì hỏi bữa nào (nêu các bữa trong meals), needs_target thì hỏi đổi món nào (nêu các món trong dishes), nothing_there thì nói bữa đó chưa có món, no_dish thì nói lý do và đề nghị bữa khác hoặc món khác."
+                ? "Chưa sửa gì. Hỏi người dùng đúng phần còn thiếu: needs_day thì hỏi ngày nào, needs_meal thì hỏi bữa nào (nêu các bữa trong meals), needs_target thì hỏi đổi món nào (nêu các món trong dishes), nothing_there thì nói bữa đó chưa có món, already_in_plan thì nói món đó đã có sẵn ở bữa đó của ngày đó và hỏi họ muốn thêm vào bữa hay ngày khác hoặc chọn món khác, no_dish thì nói lý do và đề nghị bữa khác hoặc món khác."
                 : "Lịch đã được sửa đúng các lệnh, mọi món khác giữ nguyên. Trả patch_proposal; reply là một hai câu có {changes} và {total}. {changes} đã gồm tên món và bữa, nên đừng viết lại bữa hay tên món quanh nó (ví dụ: 'Mình đổi {changes} nhé, tổng giờ khoảng {total}.')."
         };
     }
@@ -1698,6 +1713,9 @@ public sealed class AgentToolExecutor(IDishRepository dishes, ITagRepository tag
         // STEP-09: Prepare maxPrice through Min, place from FirstOrDefault, radius through Min, area and 12 more.
         // Hai giới hạn cùng tồn tại thì lấy giá trị nhỏ hơn: tool không được tăng trần giá/bán kính của state.
         var maxPrice = Min(state.MaxPricePerMeal, input.MaxPricePerMeal);
+        // A dish the user named in an edit is placed as asked: no area, price cap, opening hours, repeat rule or trip tag filters it out.
+        var unbounded = context.NamedEditUnbounded && namedDishIds.Length > 0;
+        if (unbounded) { maxPrice = null; excluded = excluded.Except(namedDishIds).ToArray(); tagIds = []; excludeTags = []; }
         // Ngày có nơi đến trong hành trình thì tìm quanh nơi đó, thay cho điểm xuất phát chung của chuyến.
         var place = state.DayAreas?.FirstOrDefault(x => x.DayNumber == day);
         // radiusKm của model chỉ siết thêm khi có tâm để đo (nơi đến của ngày hoặc điểm xuất phát); không có tâm thì bỏ qua thay vì làm hỏng lượt gọi.
@@ -1705,6 +1723,7 @@ public sealed class AgentToolExecutor(IDishRepository dishes, ITagRepository tag
         // A zone keeps all its circles, each no wider than the radius in force.
         var area = radius is { } km && (place?.Latitude ?? state.OriginLatitude) is { } lat && (place?.Longitude ?? state.OriginLongitude) is { } lng
             ? AgentScopedPlanning.Area(state, day)?.Tightened(km) ?? new NearbyArea(lat, lng, km) : null;
+        if (unbounded) area = null;
         // Người dùng nêu tên nơi đến: giữa các món hợp khẩu vị gần bằng nhau thì ưu tiên quán gần hơn. Toàn tỉnh, GPS và điểm chấm trên bản đồ không đi nhánh này.
         var namedCenter = AgentScopedPlanning.NamedArea(state, day);
         var requiredTags = catalogTags.Where(tag => tagIds.Contains(tag.Id)).Select(tag => tag.Name).ToArray();
@@ -1758,7 +1777,7 @@ public sealed class AgentToolExecutor(IDishRepository dishes, ITagRepository tag
             // STEP-11: Prepare mealTags from tagIds.Append.
             // Bữa sáng/trưa/tối mặc định chỉ xếp hạng món chính, trừ khi người dùng đã chọn loại món/món/quán cho bữa đó
             // (ví dụ "bữa sáng chỉ đồ uống") hoặc model đang tìm món phụ bằng tagIds loại món.
-            var mealTags = mainTag is not null && mealSlot is not null && !tagIds.Contains(mainTag.Id) &&
+            var mealTags = !unbounded && mainTag is not null && mealSlot is not null && !tagIds.Contains(mainTag.Id) &&
                 AgentScopedPlanning.RequiresMain(state, slots.First(x => x.Meal == mealSlot).Day, mealSlot, catalogTags, input.TagIds)
                 ? tagIds.Append(mainTag.Id).ToArray() : tagIds;
             // A side kind goes on any meal its restaurant is open for (AgentScopedPlanning.AnyMeal); the in-memory checks follow the SQL filter on this,
@@ -1774,7 +1793,7 @@ public sealed class AgentToolExecutor(IDishRepository dishes, ITagRepository tag
                     RequireAllTags = true, CompatibleMealTimeCode = mealRule,
                     // The restaurant must serve this meal on every weekday the meal falls on in this scope, so one grant fits each of its days;
                     // with no start date it must serve the meal on some day of the week. A restaurant without business hours stays.
-                    OpenForMeal = mealSlot, OpenOnDays = MealHours.Weekdays(state.StartDate, slots.Where(x => x.Meal == mealSlot).Select(x => x.Day)) };
+                    OpenForMeal = unbounded ? null : mealSlot, OpenOnDays = unbounded ? [] : MealHours.Weekdays(state.StartDate, slots.Where(x => x.Meal == mealSlot).Select(x => x.Day)) };
                 // Backend lọc catalog TRƯỚC, chỉ gửi tối đa MaxCandidates IDs hợp lệ sang Recommendation.
                 // Recommendation xếp hạng tập được gửi; không tự tìm món từ schema core hoặc gọi ngược backend.
                 // Catalog có rất nhiều bản cùng tên ở nhiều quán: lấy rộng rồi gom theo tên, giữ quán đứng đầu thứ tự rating,

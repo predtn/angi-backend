@@ -5378,4 +5378,51 @@ public sealed class AgentToolExecutorTests
         // STEP-03: Assert the day place is kept only when it was heard again.
         (context.State.DayAreas is { Length: > 0 }).Should().Be(kept);
     }
+
+    // TEST-199: Adding a dish the named day already holds ("thêm Bún cá cay vào ngày 1" with it on day 1's dinner) changes nothing and says where it is,
+    // instead of a filter reason that does not apply; a dish the day does not hold is added as before.
+    /// <summary>edit_plan add of a dish already on that day returns already_in_plan with its meal.</summary>
+    [Theory]
+    [InlineData(3, "already_in_plan")]
+    [InlineData(6, "ready")]
+    public async Task Add_DishAlreadyOnThatDay_SaysWhereItIs(int dishId, string status)
+    {
+        // STEP-01: Prepare a three-day plan whose day 1 dinner is dish 3, and a message naming day 1.
+        var (tools, context) = Setup();
+        context.State = context.State with { NumDays = 3 };
+        context.Request.Content = "thêm món này vào ngày 1";
+
+        // STEP-02: Add the dish on day 1.
+        var result = await tools.ExecuteAsync(context, Call(new AgentEditOp("add", DayNumber: 1, DishId: dishId, PlaceQuote: "ngày 1")), CancellationToken.None);
+
+        // STEP-03: Assert a dish already on day 1 is reported at its meal with nothing changed, and another dish is added.
+        var got = result.GetProperty("status").GetString() == "ready" ? "ready" : result.GetProperty("results")[0].GetProperty("status").GetString();
+        got.Should().Be(status);
+        if (status == "already_in_plan")
+        {
+            result.GetProperty("results")[0].GetProperty("mealSlot").GetString().Should().Be("dinner");
+            context.PreparedChanges.Should().BeNull();
+        }
+    }
+
+    // TEST-200: sortBy=taste takes a plan ordered by community likes back to the user's taste; a ranking with no sortBy still keeps the likes order.
+    /// <summary>"Sửa lịch hợp khẩu vị" after a likes plan drops PlanSortBy only through sortBy=taste.</summary>
+    [Fact]
+    public async Task ExecuteAsync_PlanSortByTaste_DropsLikes()
+    {
+        // STEP-01: Plan what the community likes.
+        var (_, context, tools, _) = await PlanWish(null, null);
+        context.FirstRecommendation = null;
+        await tools.ExecuteAsync(context, Call(Input() with { SortBy = "likes", NewPlan = true }), CancellationToken.None);
+
+        // STEP-02: Replan without sortBy and assert likes stays.
+        context.FirstRecommendation = null;
+        await tools.ExecuteAsync(context, Call(Input()), CancellationToken.None);
+        context.State.PlanSortBy.Should().Be("likes");
+
+        // STEP-03: Replan with sortBy=taste and assert the plan follows taste again.
+        context.FirstRecommendation = null;
+        await tools.ExecuteAsync(context, Call(Input() with { SortBy = "taste" }), CancellationToken.None);
+        context.State.PlanSortBy.Should().BeNull();
+    }
 }
