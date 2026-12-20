@@ -16,8 +16,8 @@ namespace ANGI.Application.UseCases.Roadmap.Generate;
 /// <summary>
 /// Runs one RM-10 job: (1) the origin and radius stored when it was queued, (2) candidates filtered by the constraints
 /// and the province, inside the radius when there is an origin (the whole province when no restaurant is inside),
-/// (3) reco ranking with context = roadmap_ai, (4) one geographic cluster per day, (5) the AI schedules each day from its
-/// cluster (the job's own schedule when the AI is unavailable or unusable), (6) the items are written. A succeeded job
+/// (3) reco ranking with context = roadmap_ai, (4) one geographic cluster per day, (5) the AI schedules each day from a
+/// shortlist of its cluster (the job's own schedule when the AI is unavailable or unusable), (6) the items are written. A succeeded job
 /// notifies the traveler (ROADMAP_GENERATED) and reports the dishes it added to reco as shown (RECO-06).
 /// </summary>
 public sealed class ProcessRoadmapGenerationJobUseCase : IProcessRoadmapGenerationJobUseCase
@@ -42,8 +42,10 @@ public sealed class ProcessRoadmapGenerationJobUseCase : IProcessRoadmapGenerati
     private readonly IRoadmapPlannerService _plannerService;
     private readonly IUnitOfWork _unitOfWork;
     private readonly TimeProvider _timeProvider;
+    private readonly RoadmapClusterOptions _clusterOptions;
+    private readonly Random _random;
 
-    /// <summary>Initializes persistence, reco, AI, transaction and clock dependencies.</summary>
+    /// <summary>Initializes persistence, reco, AI, transaction, clock, clustering and random dependencies.</summary>
     public ProcessRoadmapGenerationJobUseCase(
         IRoadmapGenerationRepository generationRepository,
         IRoadmapRepository roadmapRepository,
@@ -51,7 +53,9 @@ public sealed class ProcessRoadmapGenerationJobUseCase : IProcessRoadmapGenerati
         IRecommendationService recommendationService,
         IRoadmapPlannerService plannerService,
         IUnitOfWork unitOfWork,
-        TimeProvider timeProvider)
+        TimeProvider timeProvider,
+        RoadmapClusterOptions clusterOptions,
+        Random random)
     {
         _generationRepository = generationRepository;
         _roadmapRepository = roadmapRepository;
@@ -60,6 +64,8 @@ public sealed class ProcessRoadmapGenerationJobUseCase : IProcessRoadmapGenerati
         _plannerService = plannerService;
         _unitOfWork = unitOfWork;
         _timeProvider = timeProvider;
+        _clusterOptions = clusterOptions;
+        _random = random;
     }
 
     /// <inheritdoc />
@@ -124,6 +130,11 @@ public sealed class ProcessRoadmapGenerationJobUseCase : IProcessRoadmapGenerati
             .Distinct()
             .ToArray();
 
+        // Generating again asks for something else: the dishes being replaced only come back when nothing else fits.
+        var replacedDishIds = replace
+            ? days.SelectMany(day => day.Items.Where(item => meals.Contains(item.MealSlot))).Select(item => item.DishId).ToHashSet()
+            : [];
+
         IReadOnlyList<int> candidates = [];
         var radiusDropped = false;
         RecommendationResult? ranked = null;
@@ -161,10 +172,25 @@ public sealed class ProcessRoadmapGenerationJobUseCase : IProcessRoadmapGenerati
             var candidateSet = candidates.ToHashSet();
             var rankedIds = ranked.DishIds.Where(candidateSet.Contains).Distinct().ToArray();
             var dishes = (await _dishRepository.GetCardDishesAsync(rankedIds, ct)).ToDictionary(dish => dish.Id);
-            var ordered = rankedIds.Where(dishes.ContainsKey).Select(id => dishes[id]).ToList();
+            var scores = Scores(ranked);
+            var ordered = rankedIds
+                .Where(dishes.ContainsKey)
+                .Select(id => new RoadmapRankedDish(dishes[id], scores[id], replacedDishIds.Contains(id)))
+                .OrderBy(dish => dish.IsReplaced)
+                .ToArray();
+            var keptDishes = keptDishIds.Length == 0
+                ? []
+                : (await _dishRepository.GetCardDishesAsync(keptDishIds, ct)).ToDictionary(dish => dish.Id);
+            // Where each day is spent: the meals it keeps, then the center planned for it.
+            var centersByDay = roadmap.Days.ToDictionary(
+                day => day.DayNumber,
+                day => (IReadOnlyList<Domain.Entities.Restaurant>)day.Items
+                    .Where(item => !(replace && targetDayIds.Contains(day.Id) && meals.Contains(item.MealSlot)) && keptDishes.ContainsKey(item.DishId))
+                    .Select(item => keptDishes[item.DishId].Restaurant)
+                    .ToArray());
             var preferredTagIds = (request.TagIds ?? []).ToHashSet();
             var preferredTags = ordered
-                .SelectMany(dish => dish.DishTags)
+                .SelectMany(dish => dish.Dish.DishTags)
                 .Where(dishTag => preferredTagIds.Contains(dishTag.TagId))
                 .Select(dishTag => dishTag.Tag.Name)
                 .Distinct()
@@ -175,11 +201,11 @@ public sealed class ProcessRoadmapGenerationJobUseCase : IProcessRoadmapGenerati
             var longTrip = targets.Length > AgentScopedPlanning.LongTripDays;
             foreach (var (day, dayMeals) in targets)
             {
-                var available = ordered.Where(dish => !used.Contains(dish.Id)).ToArray();
+                var available = ordered.Where(dish => !used.Contains(dish.Dish.Id)).ToArray();
                 if (longTrip && available.Length < dayMeals.Count)
                 {
                     used.Clear();
-                    available = ordered.ToArray();
+                    available = ordered;
                 }
 
                 if (available.Length == 0)
@@ -187,27 +213,41 @@ public sealed class ProcessRoadmapGenerationJobUseCase : IProcessRoadmapGenerati
                     break;
                 }
 
-                var cluster = RoadmapDayPlanner.Cluster(available, dayMeals.Count);
-                var anchor = cluster[0];
+                var keptRestaurants = centersByDay[day.DayNumber];
+                var previousCenters = centersByDay
+                    .Where(entry => entry.Key < day.DayNumber && entry.Value.Count > 0)
+                    .OrderByDescending(entry => entry.Key)
+                    .Select(entry => entry.Value)
+                    .FirstOrDefault() ?? [];
+                var cluster = RoadmapDayPlanner.Cluster(
+                    available.Where(dish => !dish.IsReplaced).ToArray(), keptRestaurants, previousCenters, dayMeals, preferredTagIds, _clusterOptions, _random);
+                if (cluster.Dishes.Count < dayMeals.Count && replacedDishIds.Count > 0)
+                {
+                    cluster = RoadmapDayPlanner.Cluster(available, keptRestaurants, previousCenters, dayMeals, preferredTagIds, _clusterOptions, _random);
+                }
+
+                centersByDay[day.DayNumber] = cluster.Centers;
+                var shortlist = RoadmapDayPlanner.Shortlist(cluster.Dishes, dayMeals, preferredTagIds);
                 var plan = longTrip ? null : await _plannerService.PlanDayAsync(new RoadmapPlanRequest(
                     day.DayNumber,
                     dayMeals,
-                    cluster.Select(dish => new RoadmapPlanCandidate(
-                        dish.Id,
-                        dish.Name,
-                        dish.Restaurant.Name,
-                        dish.Price,
-                        dish.DishTags.Select(dishTag => dishTag.Tag.Name).ToArray(),
-                        Math.Round(RoadmapDayPlanner.DistanceKm(anchor, dish), 2))).ToArray(),
+                    shortlist.Select(entry => new RoadmapPlanCandidate(
+                        entry.Dish.Id,
+                        entry.Dish.Name,
+                        entry.Dish.Restaurant.Name,
+                        entry.Dish.Price,
+                        entry.Dish.DishTags.Select(dishTag => dishTag.Tag.Name).ToArray(),
+                        Math.Round(entry.DistanceKm, 2),
+                        Math.Round(entry.Score, 3))).ToArray(),
                     preferredTags,
                     request.Note), ct);
-                var accepted = RoadmapDayPlanner.Accept(plan, dayMeals, cluster.Select(dish => dish.Id).ToArray());
+                var accepted = RoadmapDayPlanner.Accept(plan, dayMeals, shortlist.Select(entry => entry.Dish.Id).ToArray());
                 if (accepted is not null)
                 {
                     modelName = plan!.ModelName;
                 }
 
-                var assignments = accepted ?? RoadmapDayPlanner.Fallback(cluster, dayMeals, preferredTagIds);
+                var assignments = accepted ?? RoadmapDayPlanner.Fallback(shortlist, dayMeals, preferredTagIds);
                 used.UnionWith(assignments.Select(assignment => assignment.DishId));
                 plannedDays.Add((day, accepted is null ? FallbackPlanner : plan!.ModelName, assignments));
             }
@@ -220,6 +260,13 @@ public sealed class ProcessRoadmapGenerationJobUseCase : IProcessRoadmapGenerati
             CandidateDishIds = candidates
         }, replace, targetDayIds, meals, ranked?.RequestId, modelName, plannedDays, ct);
     }
+
+    /// <summary>Reco's score of each ranked dish; without scores (reco fallback) the position, from 1 for the first down towards 0.</summary>
+    private static Dictionary<int, double> Scores(RecommendationResult ranked) =>
+        ranked.DishIds
+            .Select((id, index) => (Id: id, Score: ranked.Scores?[index] ?? 1 - (double)index / ranked.DishIds.Count))
+            .DistinctBy(entry => entry.Id)
+            .ToDictionary(entry => entry.Id, entry => entry.Score);
 
     /// <summary>Step 6 in one transaction holding the roadmap lock: replace or add the items, finish the job, notify.</summary>
     private async Task WriteAsync(
