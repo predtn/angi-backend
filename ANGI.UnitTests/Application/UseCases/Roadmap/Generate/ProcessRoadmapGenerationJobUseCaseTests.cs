@@ -44,7 +44,7 @@ public sealed class ProcessRoadmapGenerationJobUseCaseTests
 
         var job = fixture.Tracked;
         (job.Status, job.ModelName, job.PromptVersion, job.RecoRequestId, job.FinishedAt).Should()
-            .Be((GenerationJobStatus.Succeeded, "fallback", "rm10-v1", (Guid?)RequestId, (DateTime?)Now));
+            .Be((GenerationJobStatus.Succeeded, "fallback", "rm10-v2", (Guid?)RequestId, (DateTime?)Now));
         using var output = JsonDocument.Parse(job.RawOutput!);
         output.RootElement.GetProperty("createdItemIds").EnumerateArray().Select(id => id.GetInt64())
             .Should().Equal(fixture.Created.Select(item => item.Id));
@@ -102,21 +102,56 @@ public sealed class ProcessRoadmapGenerationJobUseCaseTests
         fixture.Removed.Should().BeEmpty();
     }
 
-    // TEST-04: With replaceExisting, replace the items of the targeted meals and allow their dishes again.
-    /// <summary>Ensures replace mode rewrites only the targeted meals.</summary>
+    // TEST-04: With replaceExisting, replace the items of the targeted meals with other dishes, even when the replaced one ranks first.
+    /// <summary>Ensures replace mode rewrites only the targeted meals and suggests something else.</summary>
     [Fact]
     public async Task ExecuteAsync_WithReplace_ShouldRemoveTargetedItems()
     {
         var fixture = new Fixture(
             new GenerateRoadmapRequestDto { Scope = "slot", DayId = 301, MealSlot = "lunch", ReplaceExisting = true, Province = "Huế" },
-            existingLunchDishId: 2);
+            existingLunchDishId: 1);
 
         await fixture.UseCase.ExecuteAsync(77, CancellationToken.None);
 
         fixture.Removed.Select(item => item.Id).Should().Equal(900);
         fixture.Filters.Single().ExcludeDishIds.Should().BeEmpty();
         var item = fixture.Created.Should().ContainSingle().Subject;
-        (item.MealSlot, item.SortOrder).Should().Be((MealSlot.Lunch, (short)0));
+        (item.MealSlot, item.SortOrder, item.DishId).Should().Be((MealSlot.Lunch, (short)0, 2));
+    }
+
+    // TEST-11: The replaced dish comes back when it is the only one that fits, rather than leaving the meal empty.
+    /// <summary>Ensures replacing a meal never empties it.</summary>
+    [Fact]
+    public async Task ExecuteAsync_WithReplaceAndNoOtherDish_ShouldReuseReplacedDish()
+    {
+        var fixture = new Fixture(
+            new GenerateRoadmapRequestDto { Scope = "slot", DayId = 301, MealSlot = "lunch", ReplaceExisting = true, Province = "Huế" },
+            existingLunchDishId: 1,
+            dishCount: 1);
+
+        await fixture.UseCase.ExecuteAsync(77, CancellationToken.None);
+
+        fixture.Created.Should().ContainSingle().Which.DishId.Should().Be(1);
+    }
+
+    // TEST-12: The AI gets each dish's score after the distance penalty, using reco's scores when it sends them.
+    /// <summary>Ensures a nearer dish is offered before a farther one that reco scored only slightly higher.</summary>
+    [Fact]
+    public async Task ExecuteAsync_WithRecoScores_ShouldOfferDishesByScoreAndDistance()
+    {
+        var fixture = new Fixture(new GenerateRoadmapRequestDto { Scope = "slot", DayId = 301, MealSlot = "lunch", Province = "Huế" });
+        fixture.Recommendation.Setup(value => value.RecommendAsync(
+                12, It.IsAny<IReadOnlyList<int>>(), It.IsAny<int?>(), It.IsAny<RecommendationContext>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new RecommendationResult(RequestId, [1, 8, 2], [], [0.9, 0.8, 0.75]));
+        RoadmapPlanRequest? sent = null;
+        fixture.Planner.Setup(value => value.PlanDayAsync(It.IsAny<RoadmapPlanRequest>(), It.IsAny<CancellationToken>()))
+            .Callback((RoadmapPlanRequest request, CancellationToken _) => sent = request)
+            .ReturnsAsync((RoadmapPlanResult?)null);
+
+        await fixture.UseCase.ExecuteAsync(77, CancellationToken.None);
+
+        sent!.Candidates.Select(candidate => candidate.DishId).Should().Equal(1, 2, 8);
+        sent.Candidates.Select(candidate => candidate.Score).Should().BeInDescendingOrder().And.HaveElementAt(0, 0.9);
     }
 
     // TEST-05: A slot that is already filled and not replaced finishes the job without asking reco.
@@ -227,6 +262,23 @@ public sealed class ProcessRoadmapGenerationJobUseCaseTests
         fixture.Tracked.Status.Should().Be(GenerationJobStatus.Succeeded);
     }
 
+    // TEST-13: The next day is planned near the previous one, whether that day was planned by this job or already had its dishes.
+    /// <summary>Ensures the previous day's place reaches the choice of the next day's area.</summary>
+    [Theory]
+    [InlineData("full", null)]
+    [InlineData("day", 1)]
+    public async Task ExecuteAsync_WithAnotherDay_ShouldStayNearPreviousDay(string scope, int? existingLunchDishId)
+    {
+        var fixture = new Fixture(
+            new GenerateRoadmapRequestDto { Scope = scope, DayId = scope == "day" ? 302 : null, Province = "Huế", MealSlots = ["lunch"] },
+            existingLunchDishId: existingLunchDishId,
+            farDishId: 2);
+
+        await fixture.UseCase.ExecuteAsync(77, CancellationToken.None);
+
+        fixture.Created.Single(item => item.RoadmapDayId == 302).DishId.Should().Be(3, "dish 2 ranks higher but is 50 km away");
+    }
+
     private sealed class Fixture
     {
         private readonly int _days;
@@ -238,7 +290,9 @@ public sealed class ProcessRoadmapGenerationJobUseCaseTests
             bool emptyInsideArea = false,
             bool noCandidate = false,
             bool deleted = false,
-            int days = 2)
+            int days = 2,
+            int dishCount = 8,
+            int? farDishId = null)
         {
             _days = days;
             var input = new RoadmapGenerationInput { Request = request, Origin = origin, RadiusKm = origin is null ? null : 10 };
@@ -255,13 +309,14 @@ public sealed class ProcessRoadmapGenerationJobUseCaseTests
             };
             Tracked = new RoadmapGenerationJob { Id = 77, Input = snapshot.Input, Status = GenerationJobStatus.Running };
 
-            // Eight dishes about 100 m apart, so one cluster covers every meal.
-            var dishes = Enumerable.Range(1, 8).Select(id => new Dish
+            // Dishes of different restaurants about 100 m apart, so one cluster covers every meal.
+            var dishes = Enumerable.Range(1, dishCount).Select(id => new Dish
             {
                 Id = id,
                 Name = $"Món {id}",
                 Price = 30000,
-                Restaurant = new Domain.Entities.Restaurant { Name = $"Quán {id}", Latitude = 16.46m + id * 0.001m, Longitude = 107.59m }
+                RestaurantId = id,
+                Restaurant = new Domain.Entities.Restaurant { Id = id, Name = $"Quán {id}", Latitude = 16.46m + id * 0.001m + (id == farDishId ? 0.45m : 0), Longitude = 107.59m }
             }).ToDictionary(dish => dish.Id);
 
             Jobs.Setup(value => value.GetJobSnapshotAsync(77, It.IsAny<CancellationToken>())).ReturnsAsync(snapshot);
@@ -285,7 +340,7 @@ public sealed class ProcessRoadmapGenerationJobUseCaseTests
                     12, It.IsAny<IReadOnlyList<int>>(), ProcessRoadmapGenerationJobUseCase.MaxRanked, RecommendationContext.RoadmapAi, It.IsAny<CancellationToken>()))
                 .ReturnsAsync((int? _, IReadOnlyList<int> ids, int? _, RecommendationContext _, CancellationToken _) =>
                     new RecommendationResult(RequestId, ids, []));
-            Planner.SetupGet(value => value.PromptVersion).Returns("rm10-v1");
+            Planner.SetupGet(value => value.PromptVersion).Returns("rm10-v2");
             UnitOfWork.Setup(value => value.BeginTransactionAsync(It.IsAny<CancellationToken>())).ReturnsAsync(Transaction.Object);
             var nextId = 1510L;
             UnitOfWork.Setup(value => value.SaveChangesAsync(It.IsAny<CancellationToken>()))
@@ -293,7 +348,8 @@ public sealed class ProcessRoadmapGenerationJobUseCaseTests
                 .ReturnsAsync(1);
 
             UseCase = new ProcessRoadmapGenerationJobUseCase(
-                Jobs.Object, Roadmaps.Object, Dishes.Object, Recommendation.Object, Planner.Object, UnitOfWork.Object, new FixedTimeProvider(Now));
+                Jobs.Object, Roadmaps.Object, Dishes.Object, Recommendation.Object, Planner.Object, UnitOfWork.Object, new FixedTimeProvider(Now),
+                new RoadmapClusterOptions(1, 2), new FirstDrawRandom());
         }
 
         public ProcessRoadmapGenerationJobUseCase UseCase { get; }
@@ -327,6 +383,12 @@ public sealed class ProcessRoadmapGenerationJobUseCaseTests
 
             return roadmap;
         }
+    }
+
+    /// <summary>Always draws the best-ranked area, so the planned dishes are deterministic.</summary>
+    private sealed class FirstDrawRandom : Random
+    {
+        public override int Next(int maxValue) => 0;
     }
 
     /// <summary>Clock fixed at one instant so job timestamps are deterministic.</summary>
