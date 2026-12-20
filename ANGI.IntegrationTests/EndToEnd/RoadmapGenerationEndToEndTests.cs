@@ -76,7 +76,7 @@ public sealed class RoadmapGenerationEndToEndTests : IClassFixture<PostgresApiFa
             stored.RequestedBy.Should().Be(traveler.User.Id);
             stored.Scope.Should().Be(GenerationScope.Day);
             stored.ModelName.Should().Be("fallback");
-            stored.PromptVersion.Should().Be("rm10-v1");
+            stored.PromptVersion.Should().Be("rm10-v2");
             using var input = JsonDocument.Parse(stored.Input);
             input.RootElement.GetProperty("origin").GetProperty("mode").GetString().Should().Be("pinned");
             input.RootElement.GetProperty("radiusKm").GetDecimal().Should().Be(10);
@@ -104,8 +104,8 @@ public sealed class RoadmapGenerationEndToEndTests : IClassFixture<PostgresApiFa
             .Where(item => item.MealSlot == "lunch").Should().ContainSingle().Subject;
         lunch.Source.Should().Be("ai");
         lunch.Id.Should().Be(replaced.CreatedItemIds.Single());
-        // A replaced dish may come back: the public dish is the only one tagged lunch, so the fallback picks it again.
-        lunch.Dish.Id.Should().Be(seed.PublicDishId);
+        // The replaced public dish is the only one tagged lunch, but another dish is free, so it does not come back.
+        lunch.Dish.Id.Should().Be(seed.ExtraDishIds.Except(aiItems.Select(item => item.Dish.Id)).Single());
         (await _factory.ExecuteDbAsync(context => context.Notifications.CountAsync(value => value.RecipientId == traveler.User.Id)))
             .Should().Be(2);
     }

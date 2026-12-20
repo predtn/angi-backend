@@ -17,8 +17,8 @@ public sealed class OpenAiRoadmapPlannerServiceTests
         2,
         [MealSlot.Breakfast, MealSlot.LateNight],
         [
-            new RoadmapPlanCandidate(1501, "Bún bò Huế", "Bún bò O Cương", 45000, ["Món nước"], 0),
-            new RoadmapPlanCandidate(1502, "Chè Huế", "Chè Hẻm", 20000, ["Tráng miệng"], 0.42)
+            new RoadmapPlanCandidate(1501, "Bún bò Huế", "Bún bò O Cương", 45000, ["Món nước"], 0, 0.91),
+            new RoadmapPlanCandidate(1502, "Chè Huế", "Chè Hẻm", 20000, ["Tráng miệng"], 0.42, 0.78)
         ],
         ["Món nước"],
         "Ít cay");
@@ -52,6 +52,7 @@ public sealed class OpenAiRoadmapPlannerServiceTests
         day.RootElement.GetProperty("day_number").GetInt32().Should().Be(2);
         day.RootElement.GetProperty("note").GetString().Should().Be("Ít cay");
         day.RootElement.GetProperty("candidates")[1].GetProperty("distance_km_from_anchor").GetDouble().Should().Be(0.42);
+        day.RootElement.GetProperty("candidates")[1].GetProperty("score").GetDouble().Should().Be(0.78);
     }
 
     // TEST-02: Return no plan, without throwing, whenever the AI cannot answer usefully or is not configured.

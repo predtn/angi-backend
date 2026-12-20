@@ -37,14 +37,21 @@ public sealed record RoadmapGenerationOutput(
     IReadOnlyList<RoadmapGenerationDay> Days,
     IReadOnlyList<long> CreatedItemIds);
 
-/// <summary>A candidate dish of one day's cluster, in reco rank order.</summary>
+/// <summary>
+/// How close RM-10 keeps a roadmap: the radius tried first around a day's center (RoadmapGeneration:ClusterRadiusKm) and
+/// the distance tried first between the centers of consecutive days (RoadmapGeneration:NextDayKm).
+/// </summary>
+public sealed record RoadmapClusterOptions(double RadiusKm, double NextDayKm);
+
+/// <summary>A shortlisted dish of one day's cluster, best score first. Score is the reco score minus the distance penalty.</summary>
 public sealed record RoadmapPlanCandidate(
     int DishId,
     string DishName,
     string RestaurantName,
     decimal Price,
     IReadOnlyList<string> Tags,
-    double DistanceFromAnchorKm);
+    double DistanceFromAnchorKm,
+    double Score);
 
 /// <summary>What the AI planner receives to schedule one day (RM-10 step 5).</summary>
 public sealed record RoadmapPlanRequest(
